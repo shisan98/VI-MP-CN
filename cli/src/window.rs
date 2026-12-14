@@ -457,7 +457,7 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
                     let d = if i.version != VERSION {
                         format!("This server speaks protocol version {}, this client {VERSION}: update one of them.", i.version)
                     } else if i.spawn.is_some() {
-                        "Freeroam: you start at the server's spawn point, with no save game and no police.".to_string()
+                        "自由模式：从服务器指定的出生点开始，无警察。".to_string()
                     } else {
                         "Freeroam, from where the game puts you.".to_string()
                     };

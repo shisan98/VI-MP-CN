@@ -1,4 +1,4 @@
-// voice_ui.h: voice chat on screen (kit::voiceHud, on the right above the game's prompts).
+﻿// voice_ui.h: voice chat on screen (kit::voiceHud, on the right above the game's prompts).
 //
 // - Ourselves: a chip with the push-to-talk key while we are quiet; while we talk, TALKING, the microphone's
 //   level, and what the server says became of our voice (VOICE_ACK): how many players it went to, nobody in
@@ -25,7 +25,7 @@ std::string status(uint64_t now, uint32_t& colour) {
     if (fresh && a.muted) { colour = kit::kDanger; return "THE SERVER MUTED YOU"; }
     if (fresh && a.heardBy > 0) {
         colour = kit::kOk;
-        return "HEARD BY " + std::to_string(a.heardBy) + (a.heardBy == 1 ? " PLAYER" : " PLAYERS");
+        return "能听到：" + std::to_string(a.heardBy) + " 人";
     }
     if (fresh) { colour = kit::kWarn; return "NOBODY IN RANGE HEARS YOU"; }
     if (now - g_talkSince < 900) return "SENDING";
@@ -48,7 +48,7 @@ void draw(uint64_t now) {
     if (v.level > 0.004f) g_loudAt = now;
     if (v.talking && !g_talkSince) { g_talkSince = now; g_loudAt = now; }
     if (!v.talking) g_talkSince = 0;
-    v.idle = g_cfg.voiceOpen ? "OPEN MIC" : "PUSH " + settings::keyName(g_cfg.voiceKey) + " TO TALK";
+    v.idle = g_cfg.voiceOpen ? "常开麦克风" : "按住 " + settings::keyName(g_cfg.voiceKey) + " 说话";
     if (v.talking) v.status = status(now, v.statusColour);
     if (v.talking && now - g_talkSince > 1200 && now - g_loudAt > 1200) v.warn = "THE MICROPHONE HEARS NOTHING";
     if (sc.active && sc.muted) v.warn = "MUTED BY A SCRIPT";

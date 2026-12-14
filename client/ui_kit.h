@@ -1,4 +1,4 @@
-// ui_kit.h: how VI:MP's in-game interface looks (the identity in docs/IDENTITY.md, design/brand.html).
+﻿// ui_kit.h: how VI:MP's in-game interface looks (the identity in docs/IDENTITY.md, design/brand.html).
 //
 // ViceHook's overlay draws rectangles, Segoe UI text and PNG images, nothing else. The identity needs its own
 // typeface (Barlow Condensed) and slanted shapes, so this file renders each string and each shape once with
@@ -27,6 +27,8 @@ namespace Gdiplus { using std::max; using std::min; }
 #include <map>
 #include <string>
 #include <vector>
+
+#include "i18n.h"
 
 namespace kit {
 
@@ -75,6 +77,19 @@ inline bool g_ready = false, g_failed = false;
 inline Gdiplus::PrivateFontCollection* g_fonts = nullptr;
 inline Gdiplus::FontFamily* g_family[kFonts] = {};
 inline int g_style[kFonts] = {};
+inline Gdiplus::FontFamily* g_cjk = nullptr;   // a system face with Chinese glyphs; 0: Barlow for everything
+
+inline bool hasCjk(const std::wstring& w) {
+    for (wchar_t c : w)
+        if (c > 0x7F) return true;
+    return false;
+}
+inline Gdiplus::FontFamily* face(Font f, const std::wstring& w) {
+    return (g_cjk && hasCjk(w)) ? g_cjk : g_family[f];
+}
+inline INT styleFor(Font f, const std::wstring& w) {
+    return (g_cjk && hasCjk(w)) ? Gdiplus::FontStyleRegular : g_style[f];
+}
 inline Gdiplus::Bitmap* g_scratch = nullptr;
 inline Gdiplus::Graphics* g_measure = nullptr;
 inline std::wstring g_tmp;
@@ -135,6 +150,17 @@ inline bool init() {
         g_family[i] = f;
         g_style[i] = want[i].style;
     }
+    // Chinese text is drawn with a system face: the shipped Barlow Condensed has no CJK glyphs at all.
+    for (const wchar_t* name : {L"Microsoft YaHei UI", L"Microsoft YaHei", L"SimHei", L"SimSun"}) {
+        auto* f = new Gdiplus::FontFamily(name);
+        if (f->GetLastStatus() == Gdiplus::Ok && f->IsStyleAvailable(Gdiplus::FontStyleRegular)) {
+            g_cjk = f;
+            say("ui: Chinese face: " + narrow(name));
+            break;
+        }
+        delete f;
+    }
+    if (!g_cjk) say("ui: no Chinese face found; Chinese text will be boxes");
     UINT n = 0, bytes = 0;
     Gdiplus::GetImageEncodersSize(&n, &bytes);
     std::vector<BYTE> buf(bytes);
@@ -189,7 +215,7 @@ inline bool mayRender() { return g_made < kPerFrame && g_textures < kMaxTextures
 // ---- text ---------------------------------------------------------------------------------------------
 // The advance of each character (with `track`, extra space after each, in thousandths of the size).
 inline float layout(const std::wstring& w, Font f, int px, int track, std::vector<float>* xs) {
-    Gdiplus::Font font(g_family[f], static_cast<Gdiplus::REAL>(px), g_style[f], Gdiplus::UnitPixel);
+    Gdiplus::Font font(face(f, w), static_cast<Gdiplus::REAL>(px), styleFor(f, w), Gdiplus::UnitPixel);
     Gdiplus::StringFormat fmt(Gdiplus::StringFormat::GenericTypographic());
     fmt.SetFormatFlags(fmt.GetFormatFlags() | Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
     Gdiplus::RectF box;
@@ -214,7 +240,8 @@ inline std::string key(const std::string& s, Font f, int px, int track) {
 }
 
 // The width of `s` at `size` pixels.
-inline float measure(const std::string& s, float size, Font f, int track = 0) {
+inline float measure(const std::string& in, float size, Font f, int track = 0) {
+    const std::string s = i18n::tr(in);
     int px = std::max(6, static_cast<int>(size + 0.5f));
     if (s.empty()) return 0;
     if (!init()) return 0.46f * px * static_cast<float>(wide(s).size());
@@ -247,11 +274,11 @@ inline const Tex* textTex(const std::string& s, Font f, int px, int track, uint3
     Gdiplus::GraphicsPath path;
     auto em = static_cast<Gdiplus::REAL>(px);
     if (!track) {
-        path.AddString(w.c_str(), static_cast<INT>(w.size()), g_family[f], g_style[f], em,
+        path.AddString(w.c_str(), static_cast<INT>(w.size()), face(f, w), styleFor(f, w), em,
                        Gdiplus::PointF(static_cast<Gdiplus::REAL>(t.pad), 0), &fmt);
     } else {
         for (size_t i = 0; i < w.size(); ++i)
-            path.AddString(&w[i], 1, g_family[f], g_style[f], em, Gdiplus::PointF(t.pad + xs[i], 0), &fmt);
+            path.AddString(&w[i], 1, face(f, w), styleFor(f, w), em, Gdiplus::PointF(t.pad + xs[i], 0), &fmt);
     }
     if (shadow) {
         // A hard edge one step down and a soft halo, as in the design's text-shadow.
@@ -274,8 +301,9 @@ inline const Tex* textTex(const std::string& s, Font f, int px, int track, uint3
 }
 
 // Draws `s` with its line box's top left at (x, y) (align 1: centred on x; 2: ending at x). Returns its width.
-inline float text(const std::string& s, float x, float y, float size, Font f, uint32_t rgb, float a = 1.0f, int align = 0,
+inline float text(const std::string& in, float x, float y, float size, Font f, uint32_t rgb, float a = 1.0f, int align = 0,
                   bool shadow = true, int track = 0) {
+    const std::string s = i18n::tr(in);
     if (s.empty()) return 0;
     int px = std::max(6, static_cast<int>(size + 0.5f));
     float adv = measure(s, static_cast<float>(px), f, track);
@@ -421,8 +449,8 @@ inline void begin(int w, int h, float scale, uint64_t now) {
 
 inline std::string metres(float m) {
     char b[32];
-    if (m < 1000) snprintf(b, sizeof b, "%.0f m", m);
-    else snprintf(b, sizeof b, "%.1f km", m / 1000);
+    if (m < 1000) snprintf(b, sizeof b, "%.0f 米", m);
+    else snprintf(b, sizeof b, "%.1f 公里", m / 1000);
     return b;
 }
 
@@ -557,7 +585,7 @@ inline void playerList(const std::vector<RowView>& rows, size_t more, const std:
     }
     if (more) {
         char b[48];
-        snprintf(b, sizeof b, "AND %zu MORE", more);
+        snprintf(b, sizeof b, "还有 %zu 人", more);
         text(b, x + pad, ry + u(5), u(15), SEMI, kMist2, 1, 0, false, 80);
     }
 }
@@ -937,7 +965,7 @@ inline void chat(bool typing, const std::string& entry) {
         rect(x, y, w, h, kNight0, 0.84f);
         rect(x, y + h - u(3), w, u(3), kFlamingo, 1);
         float tx = x + u(12), ty = y + (h - u(3) - size * 1.2f) / 2;
-        tx += text("SAY", tx, ty + u(3), u(16), XBOLD, kFlamingo, 1, 0, false, 100) + u(10);
+        tx += text("说", tx, ty + u(3), u(16), XBOLD, kFlamingo, 1, 0, false, 100) + u(10);
         tx += plain(entry, tx, ty + u(1), std::round(size * 0.86f), kSand, 1);
         if ((g_now / 500) % 2 == 0) rect(tx + u(5), y + u(8), u(2), u(20), kSand, 1);
         text("ENTER SEND · ESC CLOSE", x + w - u(12), ty + u(4), u(14), SEMI, kMist2, 1, 2, false, 100);
@@ -1472,7 +1500,7 @@ inline void menu(const MenuView& v) {
     rect(x, fy - u(2), w, u(1), kMist2, 0.5f);
     if (v.sel >= 0 && v.sel < static_cast<int>(v.rows.size()) && !v.rows[v.sel].hint.empty())
         text(v.rows[v.sel].hint, x + pad, fy + u(6), u(17), SEMI, kMist, 1, 0, false);
-    text("↑↓ CHOOSE · ←→ CHANGE · ESC CLOSE" + (v.pages.empty() ? std::string() : " · " + v.pages), x + pad, fy + u(30),
+    text("↑↓ 选择 · ←→ 修改 · Esc 关闭" + (v.pages.empty() ? std::string() : " · " + v.pages), x + pad, fy + u(30),
          u(14), SEMI, kMist2, 1, 0, false, 100);
     if (!v.status.empty()) text(upper(v.status), x + w - pad, fy + u(30), u(14), BOLD, kOk, 1, 2, false, 100);
 }

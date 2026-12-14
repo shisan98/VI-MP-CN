@@ -1,4 +1,4 @@
-// settings.h: the in-game settings menu, and settings that change while playing.
+﻿// settings.h: the in-game settings menu, and settings that change while playing.
 //
 // menu_key (F2 by default; Esc is the game's own menu) opens it: up and down choose a row, left and right
 // (or Enter) change it, Esc or menu_key close it. A pad works too: the D-pad, A and B. A change shows at
@@ -494,7 +494,7 @@ void watch(uint64_t now) {
 bool g_open = false;
 int g_page = 0;           // 0 settings, 1 debug and tests
 int g_sels[2] = {0, 0};   // the chosen row of each page, an index into rows(page)
-const char* kPageTitle[2] = {"SETTINGS", "DEBUG · TESTS"};
+const char* kPageTitle[2] = {"设置", "调试 · 测试"};
 
 // The rows of a page, as indexes into opts().
 std::vector<int> rows(int page) {

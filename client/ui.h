@@ -1,4 +1,4 @@
-// ui.h: what VI:MP shows on screen while playing (not the F11 debug panel).
+﻿// ui.h: what VI:MP shows on screen while playing (not the F11 debug panel).
 //
 // - Name tags over each remote player: a dark plate with a slanted edge, the name, a health bar, and under it
 //   the state and the distance; it shrinks and fades with distance, the edge turns orange for an armed
@@ -546,8 +546,8 @@ void playerList(const std::vector<Row>& rows, bool meValid) {
         out.push_back(r);
     }
     char sum[48], key[8];
-    if (g_rosterOn) snprintf(sum, sizeof sum, "%zu online · %zu near", g_roster.size(), inRange);
-    else snprintf(sum, sizeof sum, "%zu near", inRange);
+    if (g_rosterOn) snprintf(sum, sizeof sum, "%zu 在线 · %zu 附近", g_roster.size(), inRange);
+    else snprintf(sum, sizeof sum, "%zu 附近", inRange);
     snprintf(key, sizeof key, "F%d", s.listKey - VK_F1 + 1);
     kit::playerList(out, rows.size() - n, "PLAYERS", sum, key);
 }

@@ -1,7 +1,7 @@
 // The server going quiet: after conn_lost_after seconds (3) with nothing from it, a box counts down
 // conn_lost_countdown seconds (15); anything from the server before 0 takes it away (the client already joins again
 // by itself after 8 s of silence, and a server that restarted lets it back in); at 0 we leave cleanly: a BYE, the
-// other players' copies taken away, no more HELLOs. conn_lost_quit=1 closes the game at 0 instead.
+// other players' copies taken away, no more HELLOs.
 //
 // The decision needs no game (netlost_test.exe); vimp.cpp sends the BYE, clears the world and draws the box
 // (ui_kit.h, lostBox). Log lines start "net:".
@@ -9,7 +9,7 @@
 // From elaaabozak's VI-MP (https://github.com/elaaabozak/VI-MP, commit 6a80b04, plugin/vimp_sync.cpp: the 15 s
 // countdown box and closing the game when the server is gone), GPL-3.0-or-later, Copyright (c) elaaabozak and the
 // VI-MP contributors. Changed: written as a state machine of its own, the box shows after a few seconds of silence
-// on our UDP link (not a lost TCP connection), and at 0 we disconnect and stay in the game unless conn_lost_quit=1.
+// on our UDP link (not a lost TCP connection), and at 0 we disconnect and stay in the game.
 #pragma once
 #include <cstdint>
 

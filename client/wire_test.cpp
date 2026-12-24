@@ -2,14 +2,20 @@
 //
 //   vimp-server --bind 127.0.0.1:7799        (and, optionally, vimp-bot --server 127.0.0.1:7799 ...)
 //   wire_test [127.0.0.1:7799] [loss 0.3]
+//   wire_test --tuning-test [127.0.0.1:7799] [loss 0]  (two peers, requires the tuning handshake)
 //
 // Two clients, A and B, in this process, each on its own socket, and datagrams dropped at random
 // both ways (`loss`). A says its model, walks and jumps 10 times; B must learn A's name and model,
 // get A's poses on the shared clock and all 10 jumps, once each and in order. Then A leaves and B
 // must be told. Exit code 0 when everything held.
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#pragma comment(lib, "ws2_32.lib")
+#else
+#include "posix_net.h"
+#endif
 
 #include <cstdio>
 #include <random>
@@ -21,14 +27,13 @@
 #include "vehstate.h"
 #include "outfit.h"
 
-#pragma comment(lib, "ws2_32.lib")
-
 using namespace wire;
 
 namespace {
 
 std::mt19937 g_rng(12345);
 double g_loss = 0.3;
+bool g_phase0 = false;
 bool lose() { return std::uniform_real_distribution<double>(0, 1)(g_rng) < g_loss; }
 uint64_t nowMs() { return GetTickCount64(); }
 
@@ -47,7 +52,7 @@ struct Remote {
 };
 
 struct Client {
-    const char* label;
+    const char* label = "";
     SOCKET s = INVALID_SOCKET;
     sockaddr_in server{};
     int id = -1;
@@ -60,7 +65,14 @@ struct Client {
     uint16_t car = 0;  // the network id of our claimed car (A)
     // Vehicles the server hands over (blob kinds 10 HELLO_VEHICLES, 11 OWNER, 13 SEAT): only with a server that
     // answers; an older one ignores our HELLO_VEHICLES and the rest of the test runs as before.
-    bool vehicles = false;
+    bool vehicles = false, plates = false;
+    bool tuningReady = false, badTuning = false;
+    std::vector<uint8_t> tuningPart;
+    std::vector<std::vector<uint8_t>> tuningIn;
+    // C12 (blob kinds 68 HELLO_VEH_HITS, 69 VEH_HIT): the server answered, and the hits it passed us.
+    bool vehHits = false;
+    std::vector<std::vector<uint8_t>> vehHitsIn;
+    std::map<uint16_t, std::pair<uint16_t, std::string>> plate;
     int badTails = 0;  // snapshots whose spin tail did not read
     std::map<uint16_t, std::pair<uint16_t, uint16_t>> owners;  // net -> (owner, epoch)
     std::map<std::pair<uint16_t, int>, uint16_t> seats;         // (net, seat) -> player
@@ -72,6 +84,12 @@ struct Client {
     // PvP (blob kinds 16 HELLO_COMBAT, 17 HIT, 18 HURT; docs/PROTOCOL.md): the server's rule, and the hurts we got.
     bool combat = false;
     uint8_t pvpRule = 0xFF;
+    // Phase 0 (N1/N2/N3/N4/N12): negotiated via KIND_HELLO_NET (41) when --phase0 is passed.
+    uint8_t netCaps = 0;
+    uint32_t sessionToken = 0;
+    QuantDecoder qdec;
+    uint32_t quantSnaps = 0, batchRx = 0, tokenRx = 0;
+    uint64_t session = 0;
     struct Hurt { uint16_t from, damage; uint64_t weapon; };
     std::vector<Hurt> hurts;
     void hit(uint16_t target, uint16_t damage, uint64_t weapon) {
@@ -109,12 +127,30 @@ struct Client {
         tx.push(it);
     }
 
-    void blob(uint8_t kind, const std::vector<uint8_t>& b) {
+    void sendPlate(uint16_t net, uint16_t version, const std::string& text) {
         Item it;
-        it.kind = ITEM_BLOB;
-        it.blobKind = kind;
-        it.data = b;
+        it.kind = ITEM_NODE;
+        it.net = net;
+        it.node = NODE_PLATE;
+        it.version = version;
+        it.data.push_back(0);
+        it.data.insert(it.data.end(), text.begin(), text.end());
         tx.push(it);
+    }
+
+    void blob(uint8_t kind, const std::vector<uint8_t>& b) {
+        // Same fragment size and empty hello as vimp.cpp's sendBlob.
+        size_t off = 0;
+        do {
+            const size_t end = std::min(off + kMaxData, b.size());
+            Item it;
+            it.kind = ITEM_BLOB;
+            it.blobKind = kind;
+            it.more = end != b.size();
+            it.data.assign(b.begin() + off, b.begin() + end);
+            tx.push(it);
+            off = end;
+        } while (off < b.size());
     }
     uint16_t epochOf(uint16_t net) const {
         auto f = owners.find(net);
@@ -123,6 +159,23 @@ struct Client {
 
     void send(const Writer& w) {
         if (lose()) return;
+        if (sessionToken != 0 && w.b.size() >= 3 && w.b[2] != HELLO) {
+            auto wrapped = wrapToken(sessionToken, w.b);
+            sendto(s, reinterpret_cast<const char*>(wrapped.data()), static_cast<int>(wrapped.size()), 0,
+                   reinterpret_cast<const sockaddr*>(&server), sizeof server);
+            return;
+        }
+        sendto(s, reinterpret_cast<const char*>(w.b.data()), static_cast<int>(w.b.size()), 0,
+               reinterpret_cast<const sockaddr*>(&server), sizeof server);
+    }
+
+    void sendRaw(const Writer& w) {
+        if (sessionToken != 0 && w.b.size() >= 3 && w.b[2] != HELLO) {
+            auto wrapped = wrapToken(sessionToken, w.b);
+            sendto(s, reinterpret_cast<const char*>(wrapped.data()), static_cast<int>(wrapped.size()), 0,
+                   reinterpret_cast<const sockaddr*>(&server), sizeof server);
+            return;
+        }
         sendto(s, reinterpret_cast<const char*>(w.b.data()), static_cast<int>(w.b.size()), 0,
                reinterpret_cast<const sockaddr*>(&server), sizeof server);
     }
@@ -141,6 +194,8 @@ struct Client {
             gone.insert(it.net);
             break;
         case ITEM_NODE: {
+            if (it.node == NODE_PLATE && plates && it.data.size() >= 2 && it.data.front() == 0)
+                plate[it.net] = {it.version, std::string(it.data.begin() + 1, it.data.end())};
             vehstate::State st;
             if (it.node == vehstate::NODE_VEHSTATE && vehstate::read(it.data, st)) veh[it.net] = {it.version, st};
             outfit::List whole;
@@ -164,10 +219,30 @@ struct Client {
                 f->second.events.push_back({it.t, static_cast<uint8_t>(it.data.empty() ? 0 : it.data[0])});
             break;
         }
-        case ITEM_BLOB: {  // the vehicle blobs are one piece each
+        case ITEM_BLOB: {
             const auto& d = it.data;
             auto u16 = [&](size_t at) { return static_cast<uint16_t>(d[at] | d[at + 1] << 8); };
+            if (it.blobKind == KIND_HELLO_TUNING && d.empty() && !it.more) tuningReady = true;
+            if (it.blobKind == KIND_TUNING) {
+                if (!tuningReady || tuningPart.size() + d.size() > kMaxTuning) {
+                    badTuning = true;
+                    break;
+                }
+                tuningPart.insert(tuningPart.end(), d.begin(), d.end());
+                if (it.more) break;
+                uint16_t net, epoch;
+                uint32_t revision;
+                tuning::Equipment kit;
+                if (!readVehicleTuning(tuningPart, net, epoch, revision, kit) ||
+                    vehicleTuning(net, epoch, revision, kit) != tuningPart) badTuning = true;
+                tuningIn.emplace_back();
+                tuningPart.swap(tuningIn.back());
+                break;
+            }
             if (it.blobKind == 10) vehicles = true;
+            if (it.blobKind == KIND_HELLO_VEH_HITS && d.empty()) vehHits = true;
+            if (it.blobKind == KIND_VEH_HIT) vehHitsIn.push_back(d);
+            if (it.blobKind == KIND_HELLO_PLATES && d.empty()) plates = true;
             if (it.blobKind == 16) {
                 combat = true;
                 pvpRule = d.empty() ? 0xFF : d[0];
@@ -186,6 +261,10 @@ struct Client {
                 else if (u16(3)) seats[{u16(0), static_cast<int8_t>(d[2])}] = u16(3);
                 else seats.erase({u16(0), static_cast<int8_t>(d[2])});
             }
+            if (it.blobKind == 41 && !d.empty()) {
+                netCaps = d[0];
+                if ((netCaps & NET_TOKEN) && d.size() >= 5) std::memcpy(&sessionToken, d.data() + 1, 4);
+            }
             break;
         }
         }
@@ -197,8 +276,20 @@ struct Client {
             int n = recv(s, reinterpret_cast<char*>(buf), sizeof buf, 0);
             if (n <= 0) break;
             if (lose() || n < 3) continue;
-            Reader r{buf + 3, static_cast<size_t>(n - 3)};
-            switch (buf[2]) {
+            const uint8_t* ptr = buf;
+            size_t len = static_cast<size_t>(n);
+            std::vector<uint8_t> unwrapped;
+            if (ptr[2] == TOKEN_WRAP) {
+                uint32_t tok = 0;
+                if (!unwrapToken(ptr, len, tok, unwrapped)) continue;
+                if (sessionToken != 0 && tok != sessionToken) continue;
+                ++tokenRx;
+                ptr = unwrapped.data();
+                len = unwrapped.size();
+                if (len < 3) continue;
+            }
+            Reader r{ptr + 3, len - 3};
+            switch (ptr[2]) {
             case WELCOME: {
                 uint16_t got = r.get<uint16_t>();
                 r.get<uint16_t>();
@@ -246,11 +337,34 @@ struct Client {
                     }
                     if (!r.ok) ++badTails;
                 }
+                if (r.ok && r.n >= 9 && r.p[0] == SNAP_ACK) {
+                    r.get<uint8_t>();
+                    uint32_t au = r.get<uint32_t>(), am = r.get<uint32_t>();
+                    if (r.ok) tx.onAck(au, am, now);
+                }
                 for (auto& [net, tp] : got) {
                     auto f = remotes.find(net);
                     if (f != remotes.end()) {
                         f->second.samples.push_back(tp);
                         if (f->second.samples.size() > 64) f->second.samples.pop_front();
+                    }
+                }
+                break;
+            }
+            case SNAPSHOT_QUANT: {
+                uint32_t tick = 0, au = 0, am = 0;
+                bool hasAck = false;
+                std::vector<QuantEntry> entries;
+                if (qdec.decode(ptr, len, tick, hasAck, au, am, entries)) {
+                    ++quantSnaps;
+                    if (hasAck) tx.onAck(au, am, now);
+                    if (netCaps & NET_DELTA) rx.ackDue = true;
+                    for (const auto& e : entries) {
+                        auto f = remotes.find(e.net);
+                        if (f != remotes.end()) {
+                            f->second.samples.push_back({e.t, e.pose});
+                            if (f->second.samples.size() > 64) f->second.samples.pop_front();
+                        }
                     }
                 }
                 break;
@@ -262,9 +376,24 @@ struct Client {
                     for (const Item& got : rx.onRel(sq, std::move(it))) onItem(got);
                 break;
             }
+            case REL_BATCH: {
+                uint32_t au = r.get<uint32_t>(), am = r.get<uint32_t>();
+                uint8_t count = r.get<uint8_t>();
+                if (r.ok) {
+                    ++batchRx;
+                    tx.onAck(au, am, now);
+                    for (uint8_t i = 0; i < count && r.ok; ++i) {
+                        uint32_t sq = r.get<uint32_t>();
+                        Item it = r.item();
+                        if (r.ok)
+                            for (const Item& got : rx.onRel(sq, std::move(it))) onItem(got);
+                    }
+                }
+                break;
+            }
             case ACK: {
                 uint32_t upto = r.get<uint32_t>(), mask = r.get<uint32_t>();
-                if (r.ok) tx.onAck(upto, mask);
+                if (r.ok) tx.onAck(upto, mask, now);
                 break;
             }
             }
@@ -275,9 +404,18 @@ struct Client {
         static uint64_t lastHello[3] = {0, 0, 0}, lastPing[3] = {0, 0, 0};
         int k = label[0] - 'A';
         if (id < 0 && now - lastHello[k] >= 300) {
+            if (!session) session = (static_cast<uint64_t>(now) << 8) ^ static_cast<uint64_t>(k + 1);
             Writer w(HELLO);
             w.put<uint16_t>(kVersion);
             w.str(std::string("cpp") + label);
+            w.put<uint8_t>(0);  // install key (empty)
+            w.put<uint8_t>(0);  // password (empty)
+            w.put<uint64_t>(session);
+            // Our version, as vimp.asi sends it: a server with vimp_min_client_version (its own version by
+            // default) turns one that says none or an older one away.
+            const char* ver = VIMP_VERSION_STR;
+            w.put<uint8_t>(static_cast<uint8_t>(std::strlen(ver)));
+            for (const char* p = ver; *p; ++p) w.put<uint8_t>(static_cast<uint8_t>(*p));
             send(w);
             lastHello[k] = now;
         }
@@ -287,9 +425,18 @@ struct Client {
             send(w);
             lastPing[k] = now;
         }
-        if (id >= 0) tx.due(now, 32, [this](const Writer& w) { send(w); });
-        if (rx.ackDue) {
-            send(rx.ack());
+        bool piggybacked = false;
+        if (id >= 0) {
+            if (netCaps & NET_BATCH) {
+                uint32_t au = 0, am = 0;
+                rx.ackPair(au, am);
+                if (tx.dueBatches(now, 32, 1200, au, am, [this](const Writer& w) { send(w); }) > 0) piggybacked = true;
+            } else {
+                tx.due(now, 32, [this](const Writer& w) { send(w); });
+            }
+        }
+        if (rx.ackDue && (!piggybacked || ((netCaps & NET_DELTA) && qdec.hasSnapTick))) {
+            send((netCaps & NET_DELTA) && qdec.hasSnapTick ? rx.ackWithSnap(qdec.lastSnapTick) : rx.ack());
             rx.ackDue = false;
         }
     }
@@ -311,13 +458,17 @@ struct Client {
 
 bool open(Client& c, const char* host, const char* port) {
     c.s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+#ifdef _WIN32
     u_long nb = 1;
     ioctlsocket(c.s, FIONBIO, &nb);
     BOOL off = FALSE;
     DWORD ret = 0;
     WSAIoctl(c.s, _WSAIOW(IOC_VENDOR, 12), &off, sizeof off, nullptr, 0, &ret, nullptr, nullptr);
+#else
+    if (c.s == INVALID_SOCKET || fcntl(c.s, F_SETFL, O_NONBLOCK) != 0) return false;
+#endif
     c.server.sin_family = AF_INET;
-    c.server.sin_port = htons(static_cast<u_short>(atoi(port)));
+    c.server.sin_port = htons(static_cast<uint16_t>(atoi(port)));
     return inet_pton(AF_INET, host, &c.server.sin_addr) == 1;
 }
 
@@ -355,6 +506,176 @@ void spinChecks() {
     check(back[0] == kSpinMax && back[1] == -kSpinMax && back[2] == 0.0f, "spin: held within an i16, not a number sent as 0");
 }
 
+void phase0AndPolishChecks() {
+    // N12: session token wrap & unwrap round-trip.
+    Writer ping(PING);
+    ping.put<uint64_t>(123456ull);
+    auto wrapped = wrapToken(0xCAFEBABEu, ping.b);
+    uint32_t tok = 0;
+    std::vector<uint8_t> inner;
+    check(wrapped.size() == ping.b.size() + 5 && unwrapToken(wrapped.data(), wrapped.size(), tok, inner) &&
+              tok == 0xCAFEBABEu && inner == ping.b,
+          "N12: session token wrap/unwrap round-trip");
+
+    // N1: RelSend::dueBatches packs multiple items with piggybacked ACK into <= 1200 bytes.
+    RelSend tx;
+    for (uint16_t i = 1; i <= 10; ++i) {
+        Item it;
+        it.kind = ITEM_NODE;
+        it.net = i;
+        it.node = 9;
+        it.version = 1;
+        it.data.assign(180, 0x5A);
+        tx.push(it);
+    }
+    size_t batches = 0, unpacked = 0;
+    bool allFit = true, ackOk = true;
+    tx.dueBatches(100, 32, 1200, 7, 0b101, [&](const Writer& w) {
+        ++batches;
+        if (w.b.size() > 1200 || w.b.size() < 12 || w.b[2] != REL_BATCH) allFit = false;
+        Reader r{w.b.data() + 3, w.b.size() - 3};
+        uint32_t u = r.get<uint32_t>(), m = r.get<uint32_t>();
+        uint8_t c = r.get<uint8_t>();
+        if (u != 7 || m != 0b101) ackOk = false;
+        for (uint8_t i = 0; i < c && r.ok; ++i) {
+            r.get<uint32_t>();
+            r.item();
+            ++unpacked;
+        }
+        if (!r.ok) allFit = false;
+    });
+    check(batches >= 2 && batches <= 4 && unpacked == 10 && allFit && ackOk, "N1: REL_BATCH packing + piggybacked ACK");
+
+    // N2: Jacobson/Karels RTO + fast retransmit on ACK gap.
+    RelSend rtoTx;
+    rtoTx.rtoMode = true;
+    rtoTx.fastRetransmit = true;
+    Item g1, g2;
+    g1.kind = ITEM_GONE; g1.net = 1;
+    g2.kind = ITEM_GONE; g2.net = 2;
+    rtoTx.push(g1);
+    rtoTx.push(g2);
+    size_t sent0 = 0;
+    rtoTx.due(100, 16, [&](const Writer&) { ++sent0; });
+    rtoTx.onAck(0, 1, 140);  // seq 2 acked, seq 1 missing
+    size_t fastCount = 0;
+    rtoTx.due(140, 16, [&](const Writer&) { ++fastCount; });
+    check(sent0 == 2 && fastCount == 1 && rtoTx.fastResents == 1, "N2: fast retransmit on ACK mask gap");
+
+    // N3/N4: QuantDecoder decodes full quantized snapshot and delta snapshot against base_tick.
+    QuantDecoder qdec;
+    Writer q1(SNAPSHOT_QUANT);
+    q1.put<uint32_t>(10u);           // tick
+    q1.put<uint8_t>(1);              // count
+    q1.put<uint8_t>(1);              // flags: bit 0 = ack
+    q1.put<uint32_t>(3u);            // ack_upto
+    q1.put<uint32_t>(0b10u);         // ack_mask
+    q1.put<uint16_t>(7);             // net
+    q1.put<uint32_t>(1000u);         // t
+    q1.put<uint8_t>(Q_POS | Q_HEADING | Q_VEL | Q_FLAGS);
+    auto putI24 = [&](int32_t v) {
+        q1.b.push_back(static_cast<uint8_t>(v & 0xFF));
+        q1.b.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+        q1.b.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+    };
+    putI24(12345); putI24(-54321); putI24(2500);  // pos (12.345, -54.321, 2.500)
+    q1.put<uint16_t>(16384);         // heading 90.0 deg
+    q1.put<int16_t>(500); q1.put<int16_t>(-250); q1.put<int16_t>(0);  // vel (5.0, -2.5, 0)
+    q1.put<uint8_t>(5);              // flags
+    uint32_t tickOut = 0, au = 0, am = 0;
+    bool hasAck = false;
+    std::vector<QuantEntry> entries;
+    bool ok1 = qdec.decode(q1.b.data(), q1.b.size(), tickOut, hasAck, au, am, entries);
+    check(ok1 && tickOut == 10 && hasAck && au == 3 && am == 2 && entries.size() == 1 &&
+              std::fabs(entries[0].pose.pos[0] - 12.345f) < 0.002f && std::fabs(entries[0].pose.heading - 90.0f) < 0.02f,
+          "N3: SNAPSHOT_QUANT full quantized decode");
+
+    // Same two-entry fixture as the Rust encoder test.
+    const uint8_t packed[] = {'V', 'M', SNAPSHOT_PACKED, 8, 0, 0, 0, 2, 0,
+                              0x45, 0, 0, 0, 7, 42, 29, 1, 0, 0, 0, 8};
+    QuantDecoder packedDec;
+    check(packedDec.decode(packed, sizeof(packed), tickOut, hasAck, au, am, entries) &&
+              tickOut == 8 && !hasAck && entries.size() == 2 && entries[0].net == 7 &&
+              entries[1].net == 8 && entries[1].t == 42, "packed snapshot");
+    for (size_t n = 0; n < sizeof(packed); ++n)
+        check(!packedDec.decode(packed, n, tickOut, hasAck, au, am, entries), "truncated packed snapshot");
+
+    Writer q2(SNAPSHOT_QUANT);
+    q2.put<uint32_t>(11u);
+    q2.put<uint8_t>(1);
+    q2.put<uint8_t>(2);              // flags: bit 1 = base_tick
+    q2.put<uint32_t>(10u);           // base_tick
+    q2.put<uint16_t>(7);
+    q2.put<uint32_t>(1050u);
+    q2.put<uint8_t>(Q_POS_DELTA);
+    q2.put<int16_t>(1500); q2.put<int16_t>(0); q2.put<int16_t>(0);  // +1.5 m on x
+    bool ok2 = qdec.decode(q2.b.data(), q2.b.size(), tickOut, hasAck, au, am, entries);
+    check(ok2 && tickOut == 11 && entries.size() == 1 &&
+              std::fabs(entries[0].pose.pos[0] - 13.845f) < 0.003f && std::fabs(entries[0].pose.vel[0] - 5.0f) < 0.02f,
+          "N4: SNAPSHOT_QUANT delta decode against base_tick");
+
+    // Multi-chunk same-tick SNAPSHOT_QUANT merges both chunks into history[11] without losing chunk 1.
+    Writer q2b(SNAPSHOT_QUANT);
+    q2b.put<uint32_t>(11u);
+    q2b.put<uint8_t>(1);
+    q2b.put<uint8_t>(0);
+    q2b.put<uint16_t>(8);
+    q2b.put<uint32_t>(1050u);
+    q2b.put<uint8_t>(Q_POS | Q_HEADING | Q_VEL | Q_FLAGS);
+    auto putI24b = [&](int32_t v) {
+        q2b.b.push_back(static_cast<uint8_t>(v & 0xFF));
+        q2b.b.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+        q2b.b.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+    };
+    putI24b(2000); putI24b(3000); putI24b(4000);
+    q2b.put<uint16_t>(0);
+    q2b.put<int16_t>(0); q2b.put<int16_t>(0); q2b.put<int16_t>(0);
+    q2b.put<uint8_t>(0);
+    bool ok2b = qdec.decode(q2b.b.data(), q2b.b.size(), tickOut, hasAck, au, am, entries);
+    Pose p7, p8;
+    check(ok2b && qdec.lookup(11u, 7, p7) && qdec.lookup(11u, 8, p8) &&
+              std::fabs(p7.pos[0] - 13.845f) < 0.003f && std::fabs(p8.pos[0] - 2.0f) < 0.003f,
+          "N4: multi-chunk same-tick SNAPSHOT_QUANT preserves both chunks in history");
+
+    // S6/S7/S8: vehstate flags2 + radioStation round-trip and backwards compatibility.
+    vehstate::State vs, vsBack;
+    vs.flags2 = vehstate::kHorn | vehstate::kEngineOn | vehstate::kDoorsLocked | vehstate::kRadioKnown;
+    vs.radioStation = 42u;
+    auto vb = vehstate::data(vs);
+    check(vb.size() == vehstate::kSize + 5 && vehstate::read(vb, vsBack) && vsBack == vs &&
+              (vsBack.flags2 & vehstate::kRadioKnown) && vsBack.radioStation == 42u,
+          "S6-S8: vehstate flags2 + radioStation round-trip");
+
+    // D15/D17: dirt and the roof after the radio, or straight after flags2; an older reader stops before them.
+    vehstate::State body, bodyBack;
+    body.flags2 = vehstate::kHorn | vehstate::kRadioKnown | vehstate::kBodyKnown;
+    body.radioStation = 7u;
+    body.dirt = 9;
+    body.flags3 = vehstate::kRoofDown;
+    auto bb = vehstate::data(body);
+    check(bb.size() == vehstate::kSize + 7 && bb[vehstate::kSize + 5] == 9 && bb[vehstate::kSize + 6] == vehstate::kRoofDown &&
+              vehstate::read(bb, bodyBack) && bodyBack == body,
+          "D15/D17: dirt and roof after the radio, both ways");
+    vehstate::State noRadio, noRadioBack;
+    noRadio.flags2 = vehstate::kBodyKnown;
+    noRadio.dirt = 15;
+    auto nb = vehstate::data(noRadio);
+    check(nb.size() == vehstate::kSize + 3 && vehstate::read(nb, noRadioBack) && noRadioBack == noRadio,
+          "D15/D17: dirt and roof without a radio");
+    std::vector<uint8_t> cut(bb.begin(), bb.end() - 2);
+    vehstate::State cutBack;
+    check(vehstate::read(cut, cutBack) && !(cutBack.flags2 & vehstate::kBodyKnown) && cutBack.radioStation == 7u && cutBack.dirt == 0,
+          "D15/D17: a node cut before them reads as not said");
+    vehstate::State dirtier = body;
+    dirtier.dirt = 10;
+    check(vehstate::differs(body, dirtier), "D17: a step of dirt is sent");
+    vehstate::State fire = body, fireBack;
+    fire.flags3 = vehstate::kRoofDown | vehstate::kOnFire;
+    check(vehstate::differs(body, fire) && vehstate::read(vehstate::data(fire), fireBack) && fireBack == fire &&
+              (fireBack.flags3 & vehstate::kOnFire),
+          "D14: a vehicle on fire is sent, both ways");
+}
+
 // vehstate.h alone: the node's bytes, what is worth sending and when only a repair will do.
 void vehStateChecks() {
     vehstate::State a, b;
@@ -366,6 +687,13 @@ void vehStateChecks() {
     check(!vehstate::read(std::vector<uint8_t>(10), b), "veh state: short data refused");
     vehstate::State whole, hurt;
     check(vehstate::intact(whole) && !vehstate::intact(a), "veh state: intact");
+    // C12: broken here, not put there by us, not said by its owner, not told yet; only the six a VEHSTATE carries.
+    check(vehstate::brokenHere(0b0111, 0b0001, 0b0010, 0) == 0b0100, "C12: only what broke here is told");
+    check(vehstate::brokenHere(0b0100, 0, 0, 0b0100) == 0, "C12: told once");
+    check(vehstate::brokenHere(0b0001, 0b0001, 0, 0) == 0, "C12: a window its owner just repaired is not a hit");
+    check(vehstate::brokenHere(0xC0, 0, 0, 0) == 0, "C12: windows a VEHSTATE does not carry are not told");
+    check(!vehstate::smashLive(1500) && vehstate::smashLive(vehstate::kSmashAfterMs),
+          "C12: a copy just made has its windows removed, a live one smashed");
     vehstate::State lit, back;
     lit.flags = vehstate::kLightsKnown | vehstate::kLights | vehstate::kHighBeams;
     check(vehstate::data(lit)[6] == 0x46 && vehstate::read(vehstate::data(lit), back) && back == lit, "veh state: the lights bits");
@@ -394,6 +722,21 @@ void vehStateChecks() {
     vehstate::State plain;
     check(vehstate::data(plain).size() == vehstate::kSize && vehstate::read(vehstate::data(plain), wback) && wback.flags2 == 0,
           "veh state: not wrecked, the 11 bytes as before");
+    // Paint: what the game's slot reader answers, both items on the wire, and when a copy is painted.
+    const uint32_t slot = 0xFDB508CBu;
+    check(vehstate::paintItem(0x11223344u, slot) == 0x11223344u && vehstate::paintItem(0, slot) == 0 &&
+              vehstate::paintItem(0xFFFFFFFFu, slot) == 0 && vehstate::paintItem(slot, slot) == 0,
+          "veh paint: an empty slot, no vehicle and no answer are not items");
+    vehstate::State painted, pback;
+    painted.paintPri = 0x11223344u;
+    painted.paintSec = 0x99AABBCCu;
+    wd = vehstate::data(painted);
+    check(wd.size() == vehstate::kSizePaint && vehstate::read(wd, pback) && pback.paintPri == painted.paintPri &&
+              pback.paintSec == painted.paintSec && vehstate::differs(whole, painted),
+          "veh paint: both items, 19 bytes both ways");
+    check(vehstate::paintDiffers(0, 0, 1, 0) && vehstate::paintDiffers(1, 3, 1, 2) && !vehstate::paintDiffers(1, 2, 1, 2) &&
+              !vehstate::paintDiffers(1, 2, 1, 0) && !vehstate::paintDiffers(1, 2, 0, 0),
+          "veh paint: a copy is painted only for an item its driver has");
 }
 
 // latent.h alone (the same cases as proto/src/latent.rs): whole, at the rate, and bad pieces dropped.
@@ -417,27 +760,164 @@ void latentChecks() {
     check(p.size() > 2 && !in.push(p[0], got) && !in.push(p[2], got) && !in.push(p[1], got), "latent: a gap drops the transfer");
 }
 
+// A two-socket round trip dedicated to tuning. B delays its hello until A has
+// a confirmed revision, then takes the wheel without changing the network ID.
+void tuningTest(Client& a, Client& b) {
+    tuning::Equipment kit{0x4892BE1F9E76DE37ull, 0x03033181u, 0, {0xAFF3DE1Bu, 0x6AB34D2Du, 0x97D0038Bu}};
+    // Synthetic payloads. Exercise high-bit IDs, strict lengths and the 2048-part limit.
+    for (uint32_t i = 1; kit.installed.size() < tuning::kMaxInstalled; ++i) kit.installed.push_back(i);
+    auto packet = vehicleTuning(12, 0, 1, kit);
+    uint16_t net, epoch;
+    uint32_t revision;
+    tuning::Equipment decoded;
+    auto parse = [&] { return readVehicleTuning(packet, net, epoch, revision, decoded); };
+    check(packet.size() == 8218 && parse() && net == 12 && epoch == 0 && revision == 1 &&
+          decoded.installed == kit.installed, "tuning: maximum packet preserves part order");
+    packet.pop_back();
+    check(!parse(), "tuning: truncated packet rejected");
+    kit.installed.resize(153);
+    packet = vehicleTuning(12, 0, 1, kit);
+    std::memcpy(packet.data() + 30, packet.data() + 26, 4);
+    check(!parse(), "tuning: duplicate installed hash rejected");
+
+    uint64_t lastMove = 0;
+    auto waitFor = [&](const char* description, auto ready) {
+        const uint64_t deadline = nowMs() + 7000;
+        while (!ready() && nowMs() < deadline) {
+            const uint64_t now = nowMs();
+            a.receive(now);
+            b.receive(now);
+            if (now - lastMove >= 50) {
+                Pose p{};
+                p.pos[0] = -2023; p.pos[1] = -5686; p.pos[2] = 3;
+                a.move(p, now);
+                b.move(p, now);
+                if (a.car) {
+                    Client& owner = b.owners.count(a.car) && b.owners.at(a.car).first == b.id ? b : a;
+                    owner.move(p, now, a.car);
+                }
+                lastMove = now;
+            }
+            a.tick(now);
+            b.tick(now);
+            Sleep(5);
+        }
+        bool ok = ready() && !a.badTuning && !b.badTuning;
+        check(ok, description);
+        return ok;
+    };
+    if (!waitFor("tuning: both clients joined", [&] { return a.id >= 0 && b.id >= 0; })) return;
+    for (Client* peer : {&a, &b}) {
+        if (g_phase0) peer->blob(41, {static_cast<uint8_t>(NET_BATCH | NET_QUANT | NET_DELTA | NET_TOKEN)});
+        peer->blob(10, {}); // HELLO_VEHICLES
+    }
+    if (!waitFor("tuning: both negotiated vehicles", [&] { return a.vehicles && b.vehicles; })) return;
+    a.blob(KIND_HELLO_TUNING, {});
+    Item claim;
+    claim.kind = ITEM_CLAIM;
+    claim.local = 1;
+    claim.entityKind = ENTITY_VEHICLE;
+    a.tx.push(claim);
+    if (!waitFor("tuning: owner negotiated and claimed car", [&] { return a.tuningReady && a.car; })) return;
+    Item appearance;
+    appearance.kind = ITEM_NODE;
+    appearance.net = a.car;
+    appearance.node = NODE_APPEARANCE;
+    appearance.version = 1;
+    appearance.data.resize(16);
+    std::memcpy(appearance.data.data(), &kit.model, 8);
+    a.tx.push(appearance);
+    if (!waitFor("tuning: B sees the car before negotiation", [&] {
+        auto it = b.remotes.find(a.car);
+        return it != b.remotes.end() && it->second.model == kit.model && !it->second.samples.empty();
+    })) return;
+
+    const auto first = vehicleTuning(a.car, 0, 1, kit);
+    a.blob(KIND_TUNING, first);
+    if (!waitFor("tuning: owner received the 153-part echo", [&] {
+        return !a.tuningIn.empty() && a.tuningIn.back() == first;
+    })) return;
+    check(b.tuningIn.empty() && b.tuningPart.empty(), "tuning: no unsolicited data for a legacy peer");
+    b.blob(KIND_HELLO_TUNING, {});
+    if (!waitFor("tuning: delayed negotiation replays the current revision", [&] {
+        return b.tuningReady && !b.tuningIn.empty() && b.tuningIn.back() == first;
+    })) return;
+
+    b.blob(KIND_TUNING, vehicleTuning(a.car, 0, 2, kit)); // not the owner
+    a.blob(KIND_TUNING, vehicleTuning(a.car, 1, 2, kit)); // wrong epoch
+    a.blob(KIND_TUNING, vehicleTuning(a.car, 0, 3, kit)); // skipped revision
+    auto other = kit;
+    other.model ^= 1;
+    a.blob(KIND_TUNING, vehicleTuning(a.car, 0, 2, other));
+    if (!waitFor("tuning: server acknowledged rejected inputs", [&] {
+        return a.tx.pending.empty() && b.tx.pending.empty();
+    })) return;
+    for (uint32_t i = 1000; kit.installed.size() < 512; ++i) kit.installed.push_back(i);
+    const auto large = vehicleTuning(a.car, 0, 2, kit);
+    a.blob(KIND_TUNING, large);
+    if (!waitFor("tuning: only the valid 512-part revision reached both peers", [&] {
+        return a.tuningIn.back() == large && b.tuningIn.back() == large;
+    })) return;
+    for (Client* peer : {&a, &b})
+        check(std::all_of(peer->tuningIn.begin(), peer->tuningIn.end(),
+                          [&](const auto& m) { return m == first || m == large; }),
+              "tuning: no invalid revision entered the stream");
+
+    b.blob(12, {static_cast<uint8_t>(a.car), static_cast<uint8_t>(a.car >> 8), 0xFF, 1}); // driver seat
+    if (!waitFor("tuning: new owner gets equipment before publishing", [&] {
+        return b.epochOf(a.car) && b.owners.at(a.car).first == b.id &&
+               b.tuningIn.back() == vehicleTuning(a.car, b.epochOf(a.car), 2, kit);
+    })) return;
+    kit.installed.resize(152);
+    const auto finalState = vehicleTuning(a.car, b.epochOf(a.car), 3, kit);
+    b.blob(KIND_TUNING, finalState);
+    waitFor("tuning: new owner's removal reaches previous owner and echoes back", [&] {
+        return a.tuningIn.back() == finalState && b.tuningIn.back() == finalState;
+    });
+}
+
 }  // namespace
 
 constexpr uint64_t kPistol = 0x1B06D571;
 
 int main(int argc, char** argv) {
-    std::string addr = argc > 1 ? argv[1] : "127.0.0.1:7799";
-    if (argc > 2) g_loss = atof(argv[2]);
+    std::string addr = "127.0.0.1:7799";
+    bool testTuning = false, explicitLoss = false;
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--phase0") g_phase0 = true;
+        else if (arg == "--tuning-test") testTuning = true;
+        else if (arg.find(':') != std::string::npos) addr = arg;
+        else if (arg != "loss") { g_loss = atof(arg.c_str()); explicitLoss = true; }
+    }
     std::string host = addr.substr(0, addr.find(':')), port = addr.substr(addr.find(':') + 1);
+#ifdef _WIN32
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
-    Client a{"A"}, b{"B"}, joiner{"C"};  // C joins at 10 s
+#endif
+    Client a, b, joiner;  // C joins at 10 s
+    a.label = "A", b.label = "B", joiner.label = "C";
     if (!open(a, host.c_str(), port.c_str()) || !open(b, host.c_str(), port.c_str()) || !open(joiner, host.c_str(), port.c_str())) return 2;
+    if (testTuning && !explicitLoss) g_loss = 0;
     printf("wire_test against %s, %.0f %% loss each way\n", addr.c_str(), g_loss * 100);
+    if (testTuning) {
+        tuningTest(a, b);
+        for (Client* peer : {&a, &b}) {
+            if (peer->id >= 0) peer->sendRaw(Writer(BYE));
+        }
+        return fails ? 1 : 0;
+    }
     latentChecks();
     vehStateChecks();
     spinChecks();
+    phase0AndPolishChecks();
 
     const uint64_t model = 0xFBF1DAE41545B75Dull;
     uint64_t start = nowMs(), lastMove = 0;
     int jumps = 0;
     bool modelSet = false;
+    int plateSent = 0;
+    const std::pair<uint16_t, std::string> firstPlate{1, "A 0001"};
     std::vector<uint32_t> jumpTimes;
     while (nowMs() - start < 15000) {
         uint64_t now = nowMs();
@@ -460,8 +940,28 @@ int main(int argc, char** argv) {
             modelSet = true;
         }
         static bool helloV[2] = {false, false};
-        if (a.id >= 0 && !helloV[0]) { a.blob(10, {}); a.blob(16, {}); helloV[0] = true; }
-        if (b.id >= 0 && !helloV[1]) { b.blob(10, {}); b.blob(16, {}); helloV[1] = true; }
+        if (a.id >= 0 && !helloV[0]) {
+            if (g_phase0) {
+                a.tx.rtoMode = a.tx.fastRetransmit = true;
+                a.blob(41, {static_cast<uint8_t>(NET_BATCH | NET_QUANT | NET_DELTA | NET_TOKEN)});
+            }
+            a.blob(KIND_HELLO_PLATES, {});
+            a.blob(10, {});
+            a.blob(KIND_HELLO_VEH_HITS, {});
+            a.blob(16, {});
+            helloV[0] = true;
+        }
+        if (b.id >= 0 && !helloV[1]) {
+            if (g_phase0) {
+                b.tx.rtoMode = b.tx.fastRetransmit = true;
+                b.blob(41, {static_cast<uint8_t>(NET_BATCH | NET_QUANT | NET_DELTA | NET_TOKEN)});
+            }
+            b.blob(KIND_HELLO_PLATES, {});
+            b.blob(10, {});
+            b.blob(KIND_HELLO_VEH_HITS, {});
+            b.blob(16, {});
+            helloV[1] = true;
+        }
         // PvP (only with a server that answered HELLO_COMBAT): at 11 s A hits B twice (the second over the cap),
         // itself, and C (who never said HELLO_COMBAT).
         static bool hitsSent = false;
@@ -471,6 +971,15 @@ int main(int argc, char** argv) {
             a.hit(static_cast<uint16_t>(b.id), 900, kPistol);
             if (joiner.id >= 0) a.hit(static_cast<uint16_t>(joiner.id), 30, kPistol);
             hitsSent = true;
+        }
+        // C12 (only with a server that answered): at 4 s, while A owns its car, B breaks window 0 and tyre 1 on its copy
+        // and tells the server; A "breaks" window 2 on its own car the same way (no one to tell).
+        static bool vehHitSent = false;
+        if (!vehHitSent && a.vehHits && b.vehHits && a.car && now - start > 4000) {
+            const uint8_t lo = static_cast<uint8_t>(a.car & 0xFF), hi = static_cast<uint8_t>(a.car >> 8);
+            b.blob(KIND_VEH_HIT, {lo, hi, 0x01, 0x02});
+            a.blob(KIND_VEH_HIT, {lo, hi, 0x04, 0x00});
+            vehHitSent = true;
         }
         // Vehicles handed over (only with a server that answered): at 5 s B asks for the wheel of A's car (A drives:
         // refused) and for seat 0 (given); at 8 s A gets out and B gets up and asks for the wheel (given: B drives it).
@@ -578,6 +1087,8 @@ int main(int argc, char** argv) {
                 me.phase = phase;
                 me.target = static_cast<uint16_t>(b.id);
                 me.weapon = 0xA2719263ull;
+                me.action = phase ? 0x25DB9DECu : 0;  // the blow, and the animations its game plays it from
+                me.clips = phase ? 0x74B3B3EFu : 0;
                 Item ev;
                 ev.kind = ITEM_EVENT;
                 ev.net = static_cast<uint16_t>(a.id);
@@ -605,6 +1116,16 @@ int main(int argc, char** argv) {
             b.sendState(a.car, st);
             vehSent = 2;
         }
+        // Under loss the plate handshake or the initial plate can arrive after VEHSTATE.
+        if (plateSent == 0 && a.car && a.plates) {
+            a.sendPlate(a.car, firstPlate.first, firstPlate.second);
+            plateSent = 1;
+        }
+        if (plateSent == 1 && b.plates && b.owners.count(a.car) && b.owners[a.car].first == b.id
+            && a.plate[a.car] == firstPlate && b.plate[a.car] == firstPlate) {
+            b.sendPlate(a.car, 2, "B 0002");
+            plateSent = 2;
+        }
         // OUTFIT: A says what it wears (40 items, two nodes) once it has an id, and 5 s in, a list of 3 (one node).
         static int outfitSent = 0;
         if (a.id >= 0 && outfitSent == 0 && now - start > 1500) {
@@ -621,6 +1142,11 @@ int main(int argc, char** argv) {
         b.tick(now);
         if (now - start > 10000) {
             joiner.receive(now);
+            static bool asked = false;
+            if (joiner.id >= 0 && !asked) {
+                joiner.blob(KIND_HELLO_PLATES, {});
+                asked = true;
+            }
             joiner.tick(now);
         }
         Sleep(5);
@@ -630,6 +1156,20 @@ int main(int argc, char** argv) {
     if (b.vehicles) {
         uint16_t car = a.car;
         check(a.vehicles, "both are told the server hands vehicles over");
+        if (a.vehHits || b.vehHits) {
+            const std::vector<uint8_t> hit{static_cast<uint8_t>(car & 0xFF), static_cast<uint8_t>(car >> 8), 0x01, 0x02};
+            check(a.vehHits && b.vehHits, "C12: both are told the server passes vehicle hits on");
+            check(a.vehHitsIn.size() == 1 && a.vehHitsIn[0] == hit, "C12: A, the car's owner, is told what B broke on it");
+            check(b.vehHitsIn.empty(), "C12: B is told nothing, nor is A of its own");
+        } else {
+            printf("  (the server does not pass vehicle hits on: those checks skipped)\n");
+        }
+        if (a.plates || b.plates || joiner.plates) {
+            const std::pair<uint16_t, std::string> latest{2, "B 0002"};
+            check(a.plates && b.plates && joiner.plates, "all three clients negotiated vehicle plates");
+            check(a.plate[car] == latest && b.plate[car] == latest, "B inherits A's plate and changes it for both");
+            check(joiner.plate[car] == latest, "C joins after handover with the latest plate");
+        }
         bool takenRefused = false;
         for (auto& r : b.refused) takenRefused |= r.first == -1 && r.second == 1;
         check(takenRefused, "B is refused the wheel while A drives");
@@ -673,6 +1213,9 @@ int main(int argc, char** argv) {
         check(r.melee.size() == 2 && r.melee[0].phase == 1 && r.melee[1].phase == 0 && r.melee[0].target == b.id &&
                   r.melee[0].weapon == 0xA2719263ull,
               "B got A's punch, start and end (EVENT_MELEE)");
+        check(r.melee.size() == 2 && r.melee[0].action == 0x25DB9DECu && r.melee[0].clips == 0x74B3B3EFu && !r.melee[1].action &&
+                  !r.melee[1].clips,
+              "with the move and its animations as they were sent");
         int32_t worst = 0;
         for (size_t i = 0; i < r.events.size() && i < jumpTimes.size(); ++i)
             worst = std::max(worst, std::abs(tdiff(r.events[i].first, jumpTimes[i])));
@@ -715,15 +1258,24 @@ int main(int argc, char** argv) {
         check(lateWorn != joiner.outfits.end() && lateWorn->second.size() == 3 && lateWorn->second[0].hash == 0xBEEF0001u,
               "C, who joined later, gets A's OUTFIT (its stale second part set apart)");
         Writer quit(BYE);
-        sendto(joiner.s, reinterpret_cast<const char*>(quit.b.data()), static_cast<int>(quit.b.size()), 0,
-               reinterpret_cast<const sockaddr*>(&joiner.server), sizeof joiner.server);
+        joiner.sendRaw(quit);
+    }
+
+    if (g_phase0) {
+        // A legacy request still includes NET_DELTA. The server reserves that bit and never answers it.
+        const uint8_t want = NET_BATCH | NET_QUANT | NET_TOKEN;
+        check(a.netCaps == want && b.netCaps == want, "Phase 0: both negotiated NET_BATCH|NET_QUANT|NET_TOKEN without NET_DELTA");
+        check(a.sessionToken != 0 && b.sessionToken != 0 && a.sessionToken != b.sessionToken,
+              "Phase 0: distinct non-zero per-session tokens assigned");
+        check(a.tokenRx > 0 && b.tokenRx > 0, "Phase 0: TOKEN_WRAP datagrams exchanged live");
+        check(a.quantSnaps > 0 && b.quantSnaps > 0, "Phase 0: SNAPSHOT_QUANT datagrams decoded live");
+        check(a.batchRx > 0 && b.batchRx > 0, "Phase 0: REL_BATCH datagrams decoded live");
     }
 
     // A leaves (BYE three times: it may be lost): B is told.
     for (int i = 0; i < 3; ++i) {
         Writer w(BYE);
-        sendto(a.s, reinterpret_cast<const char*>(w.b.data()), static_cast<int>(w.b.size()), 0,
-               reinterpret_cast<const sockaddr*>(&a.server), sizeof a.server);
+        a.sendRaw(w);
     }
     uint64_t t0 = nowMs();
     while (nowMs() - t0 < 4000 && !b.gone.count(static_cast<uint16_t>(a.id))) {
@@ -736,8 +1288,7 @@ int main(int argc, char** argv) {
         printf("        B also sees %u '%s' model 0x%016llX, %zu poses\n", net, r.name.c_str(), (unsigned long long)r.model,
                r.samples.size());
     Writer bye(BYE);
-    sendto(b.s, reinterpret_cast<const char*>(bye.b.data()), static_cast<int>(bye.b.size()), 0,
-           reinterpret_cast<const sockaddr*>(&b.server), sizeof b.server);
+    b.sendRaw(bye);
     printf(fails ? "wire_test: %d FAILED\n" : "wire_test: all ok\n", fails);
     return fails ? 1 : 0;
 }

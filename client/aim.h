@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 
 namespace aim {
 
@@ -30,7 +31,7 @@ constexpr uint64_t kFireHoldMs = 400;          // no aim order this long after a
 constexpr float kRetaskTurn = 0.05f;           // the aim order is given again when the aim turns this much (~3 deg)
 constexpr uint64_t kRetaskEveryMs = 3000;      // ... or after this long
 constexpr uint64_t kRetaskMinMs = 300;         // ... and never sooner than this
-constexpr uint64_t kAimFreshMs = 1000;         // an aim point older than this no longer counts (5 a second come)
+constexpr uint64_t kAimFreshMs = 1000;         // an aim point older than this no longer counts (10 a second come)
 constexpr uint64_t kAimLingerMs = 600;         // the weapon stays up this long after its player stops aiming: the
                                                // sender's "aiming" flickers (7 ups and downs in 2 s, 2026-12-11)
 constexpr uint64_t kShotAimMs = 800;           // a copy keeps its weapon up this long after a shot
@@ -55,8 +56,9 @@ inline void params(uint8_t b[kBlockSize], uint32_t mode, const float at[3], int3
 
 // Whether an aiming copy's order is given again: its aim turned by kRetaskTurn seen from `from` (the copy), or
 // kRetaskEveryMs passed; never within kRetaskMinMs.
-inline bool retaskDue(const float was[3], const float at[3], const float from[3], uint64_t sinceMs) {
-    if (sinceMs < kRetaskMinMs) return false;
+inline bool retaskDue(const float was[3], const float at[3], const float from[3], uint64_t sinceMs, float turnRad = kRetaskTurn,
+                      uint64_t minMs = kRetaskMinMs) {
+    if (sinceMs < minMs) return false;
     if (sinceMs >= kRetaskEveryMs) return true;
     float a[3], b[3], la = 0, lb = 0, dot = 0;
     for (int i = 0; i < 3; ++i) {
@@ -71,7 +73,28 @@ inline bool retaskDue(const float was[3], const float at[3], const float from[3]
     if (la < 0.01f || lb < 0.01f) return true;
     float c = dot / (la * lb);
     c = c > 1.0f ? 1.0f : (c < -1.0f ? -1.0f : c);
-    return std::acos(c) > kRetaskTurn;
+    return std::acos(c) > turnRad;
+}
+
+// A copy that walks or runs while it aims is re-ordered as GotTwoApples does (crates/gottwoapples-game/src/ped/
+// state.rs, AimStateMachine, GPL-3.0-or-later, https://github.com/TideOPL/GotTwoApples): three movement classes (still,
+// walk, run), the order's blend ratio 1 (walk) or 2 (run), the wanted blend ratio held every frame (clamped 0..2) with no
+// move rate override, and a new order only after 6 frames and a turn of ~20 degrees of the aim or ~25 of the way (or a
+// change of class): every order restarts the walk-while-aiming task's stride. (The walk-while-aiming task keeps its own
+// pace, ~2.2 m/s, whatever the blend ratio, so the blend ratio is what sets the speed.)
+constexpr float kRunStillMps = 0.35f;    // under this: still
+constexpr float kRunWalkMps = 2.4f;      // under this: a walk, above: a run
+constexpr uint64_t kRunMinMs = 100;      // 6 frames at 60 fps
+constexpr float kRunAimTurn = 0.349066f; // 20 degrees
+constexpr float kRunMoveCos = 0.906308f; // cos 25 degrees
+inline uint8_t moveClass(float speedMps) { return speedMps < kRunStillMps ? 0 : (speedMps < kRunWalkMps ? 1 : 2); }
+inline float classBlend(uint8_t cls) { return cls == 0 ? 0.0f : (cls == 1 ? 1.0f : 2.0f); }
+inline float heldBlend(float mbr) { return mbr < 0.0f ? 0.0f : (mbr > 2.0f ? 2.0f : mbr); }
+// Whether the walking aim order is given again: after kRunMinMs, when the class changed, the way turned 25 degrees
+// (`cosMove` is the cosine between the last order's way and now), its end is near, or 2.5 s passed.
+inline bool runOrderDue(uint8_t cls, uint8_t lastCls, float cosMove, bool endNear, uint64_t sinceMs) {
+    if (sinceMs < kRunMinMs) return false;
+    return cls != lastCls || cosMove < kRunMoveCos || endNear || sinceMs > 2500;
 }
 
 // Where a bullet starts when the muzzle bone is not found: `back` m from the weapon's origin toward the target.
@@ -117,21 +140,55 @@ inline void inputFrom(bool armed, bool aiming, const float aimAt[3], uint64_t ai
     }
 }
 
-// Where the copy should point: wants(), then a short extrapolation along the aim path while its player still aims
-// (the weapon node comes 5 times a second; between nodes the crosshair keeps moving).
-inline bool resolvedAt(const Input& in, const float prevAt[3], uint64_t prevWhen, uint64_t now, int extrapMs, float at[3]) {
+// A receipt gap is not the capture gap: reliable delivery can bunch consecutive
+// samples. Do not infer a faster rate than the configured aim cadence or
+// project more than one observed step. A large change of ray (a snap/reversal,
+// or a target changing depth very close to the ped) is a raw sample, not a
+// trend. Use the existing walking aim re-order angle as the conservative
+// ceiling for both the observed and projected angular step.
+inline bool resolvedAt(const Input& in, const float prevAt[3], uint64_t prevWhen, uint64_t now, int extrapMs,
+                       double aimEveryMs, const float origin[3], float at[3]) {
     if (!wants(in, now, at)) return false;
     if (extrapMs <= 0 || !in.aiming || !prevWhen || prevWhen >= in.aimAtWhen) return true;
-    float dt = static_cast<float>(in.aimAtWhen - prevWhen);
-    if (dt < 20.f) return true;
-    float age = static_cast<float>(now > in.aimAtWhen ? now - in.aimAtWhen : 0);
-    float ext = age < static_cast<float>(extrapMs) ? age : static_cast<float>(extrapMs);
-    if (ext <= 0.f) return true;
-    float t = ext / dt;
-    const bool fromAim = in.aimAtWhen && (!in.shotAtWhen || in.aimAtWhen >= in.shotAtWhen);
-    if (!fromAim) return true;
-    for (int i = 0; i < 3; ++i) at[i] += (in.aimAt[i] - prevAt[i]) * t;
-    return std::isfinite(at[0]) && std::isfinite(at[1]) && std::isfinite(at[2]);
+    const uint64_t receivedGap = in.aimAtWhen - prevWhen;
+    if (receivedGap >= kAimFreshMs || !std::isfinite(aimEveryMs) || aimEveryMs <= 0.0) return true;
+    const double dt = std::fmax(static_cast<double>(receivedGap), aimEveryMs);
+    const double age = static_cast<double>(now > in.aimAtWhen ? now - in.aimAtWhen : 0);
+    const double t = std::fmin(1.0, std::fmin(age, static_cast<double>(extrapMs)) / dt);
+    if (t <= 0.0 || (in.shotAtWhen && in.aimAtWhen < in.shotAtWhen)) return true;
+
+    double raw[3], prev[3], next[3], point[3];
+    for (int i = 0; i < 3; ++i) {
+        raw[i] = static_cast<double>(in.aimAt[i]) - origin[i];
+        prev[i] = static_cast<double>(prevAt[i]) - origin[i];
+        point[i] = static_cast<double>(in.aimAt[i]) + (static_cast<double>(in.aimAt[i]) - prevAt[i]) * t;
+        next[i] = point[i] - origin[i];
+        if (!std::isfinite(point[i]) || std::fabs(point[i]) > std::numeric_limits<float>::max()) return true;
+    }
+    auto gradual = [&](const double ray[3]) {
+        double dot = 0.0, a2 = 0.0, b2 = 0.0;
+        for (int i = 0; i < 3; ++i) {
+            dot += raw[i] * ray[i];
+            a2 += raw[i] * raw[i];
+            b2 += ray[i] * ray[i];
+        }
+        constexpr double kMinAimRaySquared = 0.0001;  // same 1 cm zero-ray guard as retaskDue
+        return a2 > kMinAimRaySquared && b2 > kMinAimRaySquared &&
+               dot >= std::cos(kRunAimTurn) * std::sqrt(a2 * b2);
+    };
+    if (gradual(prev) && gradual(next))
+        for (int i = 0; i < 3; ++i) at[i] = static_cast<float>(point[i]);
+    return true;  // retain the already validated raw point if the preview is unsafe
+}
+
+// A copy's reload (EVENT_RELOAD: TASK_RELOAD_WEAPON, which gives the ped task 163 in place of its aim task: game+0x44C7F90
+// calls game+0x44DF610, the task giver game+0x1A5F680 with 0xA3). An aim order given again (its aim turned 3 degrees,
+// or "the gun task is off": the reload is not the gun task) ended it at once. So a standing copy's aim orders wait while
+// it reloads: kReloadCheckMs in any case, then while the game says it reloads (IS_PED_RELOADING), kReloadHoldMs at most.
+// A walking copy is not held: its walk orders would stop.
+constexpr uint64_t kReloadCheckMs = 400, kReloadHoldMs = 2500;
+inline bool reloadHolds(uint64_t sinceMs, bool standing, bool reloading) {
+    return standing && sinceMs < kReloadHoldMs && (sinceMs < kReloadCheckMs || reloading);
 }
 
 struct State {
@@ -151,7 +208,8 @@ enum Action {
 
 // One frame of a copy on foot. `want`/`at` from wants(); `moving`: the copy follows walk orders now (not standing);
 // `walkOrder`: this frame would give a walk order (it must become the walking aim order, or the weapon comes down).
-inline Action decide(State& s, bool want, const float at[3], bool moving, bool walkOrder, const float from[3], uint64_t now) {
+inline Action decide(State& s, bool want, const float at[3], bool moving, bool walkOrder, const float from[3], uint64_t now,
+                     float aimTurn = kRetaskTurn, uint64_t minMs = kRetaskMinMs) {
     if (!want) {
         if (!s.on) return NONE;
         s = State{};
@@ -162,7 +220,7 @@ inline Action decide(State& s, bool want, const float at[3], bool moving, bool w
         s.fired = 0;
         s.given = 0;  // the fire task replaced the aim: given again now
     }
-    bool give = !s.on || s.walking != moving || !s.given || (moving && walkOrder) || retaskDue(s.was, at, from, now - s.given);
+    bool give = !s.on || s.walking != moving || !s.given || (moving && walkOrder) || retaskDue(s.was, at, from, now - s.given, aimTurn, minMs);
     if (!give) return NONE;
     s.on = true;
     s.walking = moving;
@@ -194,6 +252,57 @@ struct OwnAim {
     }
     // No weapon in hand: off at once.
     void drop() { out = raw = false; }
+};
+
+// Our own weapon as it is sent. As a passenger the game's current weapon can flip between the gun and nothing every
+// frame (seen 2026-12-17 in a car flown at 90 m/s: the server logged ~20 changes a second for 2 minutes): sent as it
+// is, every flip is a reliable node, a script event and a server log line, and the copies draw and holster. A new
+// value is sent once the game has said it for kWeaponSettleMs in a row; a value that comes back before is a flip.
+constexpr uint64_t kWeaponSettleMs = 200;
+constexpr uint64_t kWeaponAimGraceMs = 500;
+constexpr uint64_t kWeaponAimBit = uint64_t{1} << 63;
+constexpr uint64_t kNoSentWeapon = ~uint64_t{0};
+
+struct WeaponUpdate {
+    bool send;
+    uint64_t packed;
+};
+
+// Unknown/pending must never update the held item or start/refresh aim. A STOP
+// can use the last published item, either on explicit release or once it ages out.
+constexpr WeaponUpdate weaponUpdate(bool confirmed, bool recent, uint64_t held, bool aiming,
+                                    bool aimDue, uint64_t lastSent) {
+    if (confirmed) {
+        const uint64_t packed = (held & ~kWeaponAimBit) | (aiming ? kWeaponAimBit : 0);
+        return {packed != lastSent || (aiming && aimDue), packed};
+    }
+    if (lastSent != kNoSentWeapon && (lastSent & kWeaponAimBit) && (!aiming || !recent))
+        return {true, lastSent & ~kWeaponAimBit};
+    return {false, lastSent};
+}
+struct OwnWeapon {
+    uint64_t out = 0;       // what is sent
+    uint64_t cand = 0;      // what the game says now, waiting to settle
+    uint64_t since = 0;     // when the game first said cand
+    uint32_t flips = 0;     // values that did not last kWeaponSettleMs
+
+    // A failed sample interrupts settling; an unreadable hand is not an empty hand.
+    void unknown() { cand = out; }
+
+    uint64_t step(uint64_t raw, uint64_t now) {
+        if (raw == out) {
+            if (cand != out) ++flips;
+            cand = out;
+            return out;
+        }
+        if (raw != cand) {
+            if (cand != out) ++flips;
+            cand = raw;
+            since = now;
+        }
+        if (now - since >= kWeaponSettleMs) out = cand;
+        return out;
+    }
 };
 
 }  // namespace aim

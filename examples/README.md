@@ -13,3 +13,7 @@ Each one runs the same `vimp-server` (`vimp-server --help`): the game on a UDP p
 
 To add one (Docker Compose, a systemd service, another panel...): a new folder here with a README that
 says what it is for, what it needs and how to set it up, and a line in the table above.
+
+## Resource examples
+
+- [Native prompt arbitration](prompt-arbitration/): optional client resource for overlapping interactions.

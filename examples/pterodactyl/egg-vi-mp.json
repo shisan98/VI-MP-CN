@@ -32,7 +32,7 @@
             "name": "Git repository",
             "description": "The VI:MP repository the server is built from.",
             "env_variable": "GIT_REPO",
-            "default_value": "https://github.com/bcortezf/VI-MP.git",
+            "default_value": "https://github.com/VI-MP/VI-MP.git",
             "user_viewable": true,
             "user_editable": true,
             "rules": "required|string|max:256",
@@ -100,7 +100,7 @@
         },
         {
             "name": "Tick rate",
-            "description": "Snapshots a second (10 to 30). Clients send 20 a second.",
+            "description": "Snapshots a second (10 to 128). Clients send 20 poses a second unless server.cfg sets setr vimp_pose_hz (10 to 128).",
             "env_variable": "TICK_HZ",
             "default_value": "20",
             "user_viewable": true,

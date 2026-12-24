@@ -128,7 +128,7 @@ bool command(const std::string& line) {
     if (l.rfind("scripts kill ", 0) == 0) {
         size_t before = g.kill.size();
         addKills(l.substr(13));
-        kit::chatLine("scripts", g.kill.size() > before ? "ending it now and whenever it comes back" : "not a hash or a name",
+        kit::chatNote("scripts", g.kill.size() > before ? "ending it now and whenever it comes back" : "not a hash or a name",
                       kit::kSun);
         g.lastKill = 0;
         return true;
@@ -149,10 +149,10 @@ void list(bool toChat) {
         if (isNew) ++fresh;
         if (isNew || toChat)
             logf("game scripts: thread %d %s%s", id, label(h).c_str(), id == g.self ? " [ours]" : "");
-        if (toChat) kit::chatLine("scripts", std::to_string(id) + "  " + label(h) + (id == g.self ? "  ours" : ""), kit::kSun);
+        if (toChat) kit::chatNote("scripts", std::to_string(id) + "  " + label(h) + (id == g.self ? "  ours" : ""), kit::kSun);
     }
     logf("game scripts: %zu running, %d not seen before", all.size(), fresh);
-    if (toChat) kit::chatLine("scripts", std::to_string(all.size()) + " running (list in " + g_logName + ")", kit::kSun);
+    if (toChat) kit::chatNote("scripts", std::to_string(all.size()) + " running (list in " + g_logName + ")", kit::kSun);
 }
 
 void killStep() {

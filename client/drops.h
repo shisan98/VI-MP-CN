@@ -1,10 +1,10 @@
-// Weapons dropped and picked up between players (weapon_drop_sync=1, the default; docs/PROTOCOL.md, "Weapons on the
-// ground"). The server holds the list and decides who gets a weapon (server/src/drops.rs); this side says what we
+// Weapons dropped and picked up between players (always on with a server that has vimp_weapon_drops on, the default;
+// docs/PROTOCOL.md, "Weapons on the ground"). The server holds the list and decides who gets a weapon (server/src/drops.rs); this side says what we
 // drop, shows what lies on the ground, asks for one, and gives it to our ped when the server says it is ours.
 //
 // - After WELCOME we send blob HELLO_DROPS; a server that takes part answers the same and sends what lies on the
 //   ground. Until then (an older server, or vimp_weapon_drops off) nothing here runs.
-// - Dropping. weapon_drop_on_death=1: when our ped dies, the weapon it last held (not fists or a melee weapon) is
+// - Dropping. When our ped dies, the weapon it last held (not fists or a melee weapon) is
 //   dropped where it fell. weapon_drop_key (none by default): the weapon in hand is let go with the game's
 //   MAKE_PED_DROP_WEAPON; only when the game really took it out of our inventory (HAS_PED_GOT_WEAPON says no) is the
 //   drop sent, and the object the game made for it here is deleted (the server's list is the one everybody sees).
@@ -13,11 +13,11 @@
 //   pickup or a weapon object of a hash (CREATE_PICKUP's arguments are not known).
 // - Picking up: weapon_pickup_key (E) within 1.5 m, on foot and alive, asks the server; the first to ask gets it and
 //   everyone else sees it go. Ours: given to our ped with the inventory's own add (as GiveWeaponToPed does), and the
-//   game's give-weapon steps as a second way (weapon_give_internal).
+//   game's give-weapon steps as a second way (weaponsync.h's giveInternal).
 //
-// What the game does not let us do (logged once): a weapon given away on death stays in our own inventory too (no
-// native or function is known that takes one weapon out of it), so a death drop is a copy of it, and the weapon is not
-// taken back when it respawns. MAKE_PED_DROP_WEAPON is RDR2's signature, called under a guard: if it faults or the
+// What this does not do yet (logged once): a weapon given away on death stays in our own inventory too, so a death drop
+// is a copy of it (weaponsync.h's removeWeaponItems, which RemoveWeaponFromPed uses, could take it out; not tried on
+// death yet). MAKE_PED_DROP_WEAPON is RDR2's signature, called under a guard: if it faults or the
 // weapon stays, weapon_drop_key does nothing and says so.
 //
 // Included by vimp.cpp inside its namespace, after ui.h. Log lines start "drops:". VI:MP's own.
@@ -63,7 +63,7 @@ void reset() {
 
 void hello() {
     reset();
-    if (g_cfg.weaponDropSync) sendBlob(KIND_HELLO_DROPS, {});
+    sendBlob(KIND_HELLO_DROPS, {});
 }
 
 void sendDrop(uint64_t weapon, uint16_t ammo, const Vector3& at, const char* why) {
@@ -90,7 +90,7 @@ void give(const Ground& g) {
         if (inv && wsync::addWeaponItem(inv, item, ammo)) ok = true, how = "inventory add";
         if (!ok && wsync::giveInternalAny(me, item, nullptr) > 0) ok = true, how = "the game's give steps";
     } else if (me.valid()) {
-        how = !wsync::on() ? "weapon_give is off or not this build" : "this game has no such weapon";
+        how = !wsync::on() ? "this build's inventory is not the dump's" : "this game has no such weapon";
     }
     if (ok) ++g_n.given;
     logf("drops: picked up #%u, %s (0x%08X, %u rounds): %s", g.id, nameOf(g.weapon).c_str(), item, ammo, how);
@@ -102,8 +102,8 @@ bool onBlob(uint8_t kind, const std::vector<uint8_t>& b, uint64_t now) {
     (void)now;
     if (kind == KIND_HELLO_DROPS) {
         g_srv = true;
-        logf("drops: the server keeps weapons on the ground (weapon_drop_on_death %d, weapon_drop_key %s, weapon_pickup_key %s)",
-             (int)g_cfg.weaponDropOnDeath, g_cfg.weaponDropKey ? "set" : "none", g_cfg.weaponPickupKey ? "set" : "none");
+        logf("drops: the server keeps weapons on the ground (weapon_drop_key %s, weapon_pickup_key %s)",
+             g_cfg.weaponDropKey ? "set" : "none", g_cfg.weaponPickupKey ? "set" : "none");
         return true;
     }
     if (kind == KIND_DROPPED) {
@@ -201,7 +201,7 @@ void draw(Vector3 mePos, const ui::Cam& cam, uint64_t now);
 void step(Ped me, uint64_t now) {
     static bool said = false;
     ui::g_extraTags = draw;
-    if (!g_srv || !g_cfg.weaponDropSync || g_myId < 0 || !me.valid()) return;
+    if (!g_srv || g_myId < 0 || !me.valid()) return;
     bool dead = ENTITY::IS_ENTITY_DEAD(me) != 0;
     static uint64_t lastLook = 0;
     if (!dead && now - lastLook >= 250) {
@@ -210,10 +210,10 @@ void step(Ped me, uint64_t now) {
         if (held && !combat::isMelee(arm::normalize(held))) g_held = held;
     }
     if (dead && !g_wasDead) {
-        if (g_cfg.weaponDropOnDeath && g_held) {
+        if (g_held) {
             if (!said) {
                 said = true;
-                logf("drops: a weapon dropped on death stays in our own inventory too (no way known to take it out)");
+                logf("drops: a weapon dropped on death stays in our own inventory too (not taken out on death yet)");
             }
             sendDrop(g_held, 0, ENTITY::GET_ENTITY_COORDS(me, FALSE), "we died");
         }
@@ -253,7 +253,7 @@ void step(Ped me, uint64_t now) {
 // ui::g_extraTags, from ui::draw (kit::begin done): a tag at each weapon on the ground near us.
 void draw(Vector3 mePos, const ui::Cam& cam, uint64_t now) {
     (void)now;
-    if (!g_srv || !g_cfg.weaponDropSync || g_ground.empty()) return;
+    if (!g_srv || g_ground.empty()) return;
     if (g_srvUi.part[serverui::kDrops]) return;  // the server draws its own (setr vimp_ui_drops off)
     for (auto& [id, g] : g_ground) {
         float dx = g.pos[0] - mePos.x, dy = g.pos[1] - mePos.y, dz = g.pos[2] - mePos.z;

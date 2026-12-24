@@ -3,7 +3,7 @@
 // after our KIND_HELLO_CACHE) sends each file's hash; a file found here is taken without a download, the rest are
 // asked for (KIND_FILE_WANT). A cached file is taken only when its bytes give its hash back.
 //
-// A server with a key (KIND_FILE_KEY) seals its files for the cache (proto/src/seal.rs): the hashes are those of the
+// A server with a key (KIND_FILE_KEY, or KIND_FILE_KEY_SEALED under the session's key: sessionseal.h) seals its files for the cache (proto/src/seal.rs): the hashes are those of the
 // sealed files, and a file is opened in memory only. A file the server sends whole is sealed here before it is kept,
 // to the same bytes the server would give (the nonce is the plain file's hash).
 //

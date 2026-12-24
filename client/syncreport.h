@@ -77,7 +77,7 @@ void summary() {
     uint64_t own = (static_cast<uint64_t>(g_ownShots.sent) << 40) ^ (static_cast<uint64_t>(g_ownShots.capped) << 20) ^ g_ownAim.blips;
     if (own != g_ownSaid) {
         g_ownSaid = own;
-        logf("sync: ours: %u shots sent, %u more fired under 120 ms after one and not sent (at most 8 a second go out); aim flag: %u drops of the "
+        logf("sync: ours: %u shots sent, %u more fired under 120 ms after one, counted in the next SHOOT (at most 8 a second go out); aim flag: %u drops of the "
              "game's held over (not sent)", g_ownShots.sent, g_ownShots.capped, g_ownAim.blips);
     }
     for (auto& [id, rm] : g_remotes) {

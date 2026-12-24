@@ -3,7 +3,11 @@
 #include <cstdio>
 #include <string>
 
+#include <limits>
+
 #include "outfit.h"
+#include "outfit_reader.h"
+#include <map>
 
 namespace {
 
@@ -36,7 +40,70 @@ bool roundTrip(const outfit::List& l, size_t parts, const char* what) {
 }  // namespace
 
 int main() {
+    {
+        const outfit::Item piece{1, 2, 3};
+        check(outfit::exactWornPiece({{4, 5, 6}, piece}, piece), "unique NPC garment");
+        check(!outfit::exactWornPiece({}, piece), "missing garment");
+        check(!outfit::exactWornPiece({piece}, {1, 9, 3}), "changed variant");
+        check(!outfit::exactWornPiece({piece}, {1, 2, 9}), "changed category");
+        check(!outfit::exactWornPiece({piece, {4, 5, 3}}, piece), "layered category");
+        check(!outfit::exactWornPiece({piece, {1, 2, 6}}, piece), "ambiguous hash");
+        check(!outfit::exactWornPiece({piece, piece}, piece), "duplicate item");
+    }
+    {
+        // Synthetic addresses. Four rows spanning two blocks with a repeated category.
+        std::map<uintptr_t, uint64_t> words = {{0x1160, 4}, {0x1168, 0x2000}, {0x1170, 0x3000},
+            {0x2000, 0x4000}, {0x2028, 0x4100}, {0x2050, 0x4200}, {0x3000, 0x4300}};
+        for (unsigned i = 0; i < 4; ++i) {
+            words[0x4050 + i * 256] = 0x80000000u + i;
+            words[0x4054 + i * 256] = 7;
+        }
+        auto read32 = [&](uintptr_t at, uint32_t& value) {
+            if (!words.count(at)) return false;
+            value = static_cast<uint32_t>(words.at(at));
+            return true;
+        };
+        auto read64 = [&](uintptr_t at, uint64_t& value) {
+            if (!words.count(at)) return false;
+            value = words.at(at);
+            return true;
+        };
+        outfit::Snapshot rows;
+        check(outfit::components(0x1000, rows, read32, read64) && rows.size() == 4 &&
+                  rows.front()[2] == 7 && rows.back()[2] == 7 && rows.back()[0] == 0x80000003u,
+              "preserve repeated categories and component block order");
+        words.erase(0x1170);
+        check(!outfit::components(0x1000, rows, read32, read64) && rows.empty(), "discard partial component reads");
+        words[0x1160] = 0;
+        check(outfit::components(0x1000, rows, read32, read64) && rows.empty(), "valid empty component list");
+        words[0x1160] = 513;
+        check(!outfit::components(0x1000, rows, read32, read64), "reject excessive component count");
+        check(!outfit::components(0, rows, read32, read64), "reject missing MetaPed");
+    }
+    check(outfit::piecePack(0x44E21C90u) == 0 && outfit::piecePack(0) == 0, "piece default pack");
+    check(outfit::poolVariant(0) == 0x44E21C90u && outfit::poolVariant(0xCF0F312Fu) == 0xCF0F312Fu, "pool default variant");
+    check(outfit::piecePack(0xCF0F312Fu) == 0xCF0F312Fu, "piece preserves explicit pack");
+    check(!outfit::pieceExpired(100, 99) && !outfit::pieceExpired(100, 8099) &&
+          outfit::pieceExpired(100, 8100), "piece timeout and earlier frame timestamp");
     using namespace outfit;
+    {
+        const List body{{1, 11, 101}, {2, 22, 102}};
+        const List before{{2, 22, 102}, {3, 0xC6AAD2B1u, 103}, {4, 0xFF123456u, 104}};
+        const Item shirt{5, 0xFEDCBA98u, 103};
+        List worn = before;
+        check(!replaceWornItem(body, worn, shirt) &&
+              worn == List{body[0], body[1], shirt, before[2]}, "replace just the shirt and restore missing body layer");
+        worn = before;
+        check(replaceWornItem(body, worn, {6, 0, 102}) && worn == before, "refuse to edit a body layer");
+        check(replaceWornItem(body, worn, {6, 0, 105}) && worn == before, "refuse an absent slot");
+        check(replaceWornItem({}, worn, shirt) && worn == before, "refuse a missing body capture");
+        check(replaceWornItem({{2, 23, 102}}, worn, shirt) && worn == before, "refuse conflicting variants");
+        worn.push_back({7, 1, 103});
+        check(replaceWornItem(body, worn, shirt) != nullptr, "refuse ambiguous shirt slot");
+        worn = before;
+        worn.resize(kMax, {9, 1, 109});
+        check(replaceWornItem(body, worn, shirt) && worn.size() == kMax, "never truncate the combined outfit");
+    }
     check(isNode(9) && isNode(11) && !isNode(8) && !isNode(12), "nodes 9, 10 and 11 are the outfit's");
     check(fold(list(3)) != fold(list(3, 1)) && fold(list(3)) == fold(list(3)) && fold({}) != 0, "the fold tells lists apart");
     {
@@ -117,6 +184,59 @@ int main() {
         check(d.next(7000) == NOTHING && d.next(13016) == RELEASE, "kept 8 s, then released");
         d.released(13016);
         check(d.next(13016) == DONE && d.ok() && d.pass == 1, "one pass, everything on");
+    }
+    // The turn: free once the outfit was read back, needed again for another pass.
+    {
+        Dress d;
+        check(d.waits() && !d.settled(), "a dressing starts with the turn");
+        d.built(true, 0);
+        check(!d.waits() && !d.settled(), "it has it while it loads");
+        d.polled(true);
+        d.applied(true, 200);
+        check(!d.settled(), "and until it is read back");
+        d.verified(3);
+        check(d.settled() && !d.waits() && d.next(1700) == NOTHING, "then it only keeps its outfit: the next copy starts");
+        d.released(200 + Dress::kKeep);
+        check(d.waits() && d.next(200 + Dress::kKeep) == BUILD, "its next pass needs the turn again");
+    }
+    // Who is next.
+    {
+        check(turn(5, 0, false) < turn(60, 0, false), "the nearest first");
+        check(turn(150, 0, false) < turn(5, 0, true), "a copy never dressed before one that changes clothes");
+        check(turn(150, 40000, true) < turn(5, 0, false), "but none waits forever");
+        check(itemsOn(14, 21) == 0 && itemsOn(24, 9) == 15 && itemsOn(24, 0) == 24 && itemsOn(5, -1) == 5, "items on, never below 0");
+    }
+    // Twenty copies, 200 ms to load each: all dressed in the time of loading and reading back, not of keeping.
+    {
+        std::vector<Dress> all(20);
+        int active = -1, most = 0;
+        uint64_t firstOn = 0, now = 0;
+        for (; now < 200000; now += 16) {
+            int kept = 0, on = 0;
+            for (int i = 0; i < 20; ++i) {
+                Dress& d = all[static_cast<size_t>(i)];
+                if (d.phase == Dress::FINISHED) { ++on; continue; }
+                if (i != active && d.waits()) {
+                    if (active >= 0 || kept >= kMaxKept) continue;
+                    active = i;
+                }
+                switch (d.next(now)) {
+                case BUILD: d.built(true, now); break;
+                case POLL: d.polled(now - d.at >= 200); break;
+                case APPLY: d.applied(true, now); break;
+                case VERIFY: d.verified(0); break;
+                case RELEASE: d.released(now); break;
+                default: break;
+                }
+                if (active == i && (d.settled() || d.phase == Dress::FINISHED)) active = -1;
+                if (d.phase == Dress::APPLIED || d.phase == Dress::STREAMING) ++kept;
+                if (d.pass) ++on;
+            }
+            most = most > kept ? most : kept;
+            if (on == 20) { firstOn = now; break; }
+        }
+        check(firstOn > 0 && firstOn < 45000, "20 copies dressed in under 45 s (it was 190 s)");
+        check(most <= kMaxKept, "never more outfits kept than the limit");
     }
     // Not loaded in 10 s: released and tried again 2 s later, three attempts in all.
     {
@@ -219,6 +339,94 @@ int main() {
         for (int i = 0; i < 9; ++i) many.refs.push_back({{static_cast<uint32_t>(i + 1), 0, 0xFF070404u}});
         check(keepPlausible(many).refs.size() == static_cast<size_t>(kMaxRefs) && packRefs(many).size() == 8 + 12 * kMaxRefs,
               "at most 6 references");
+    }
+    {
+        Refs r;
+        r.scale = 1.0f;
+        r.refs = {{{0x1234ABCDu, 7u, 0xFF070404u}}, {{0x0BADF00Du, 3u, 0xFF030404u}}};
+        constexpr uint32_t build = 0xffffffffu;
+        constexpr uint64_t model = 0x0123456789abcdefull;
+        const auto token = refsToken(build, model, r);
+        check(token == "v1:ffffffff:0123456789abcdef:010200000000803fcdab341207000000040407ff0df0ad0b03000000040403ff",
+              "resource token preserves model, build, float and ordered references");
+        check(refsToken(build, model, r) == token, "same outfit snapshot is deterministic");
+        {
+            Refs back;
+            check(!refsFromToken(token, build, model, back) && back == r && back.scale == r.scale, "a snapshot reads back as it was taken");
+            Refs kept = back;
+            check(refsFromToken(token, build - 1, model, kept) && refsFromToken(token, build, model + 1, kept), "another build's or model's snapshot is refused");
+            check(refsFromToken("", build, model, kept) && refsFromToken("v1:", build, model, kept) &&
+                  refsFromToken(token.substr(0, token.size() - 1), build, model, kept) &&
+                  refsFromToken(token.substr(0, token.size() - 24), build, model, kept) &&
+                  refsFromToken(token + "00", build, model, kept) && refsFromToken(token + std::string(400, '0'), build, model, kept),
+                  "a cut or padded snapshot is refused");
+            std::string bad = token;
+            bad[2] = '-';
+            check(refsFromToken(bad, build, model, kept), "another format is refused");
+            bad = token;
+            bad[bad.size() - 1] = 'x';
+            check(refsFromToken(bad, build, model, kept), "a snapshot that is not hex is refused");
+            bad = token;
+            bad[bad.size() - 1] = '0';  // the last reference's top byte: not one the game gives
+            check(refsFromToken(bad, build, model, kept), "an implausible reference is refused");
+            check(kept == r, "a refused snapshot leaves the output alone");
+        }
+        check(refsToken(build - 1, model, r) != token && refsToken(build, model + 1, r) != token, "token is bound to build and model");
+        std::swap(r.refs[0], r.refs[1]);
+        check(refsToken(build, model, r) != token, "order is meaningful");
+        r.refs[1].w[2] = 0;
+        check(refsToken(build, model, r).empty(), "invalid refs are refused rather than dropping parts of the look");
+        r.refs.resize(1);
+        r.scale = std::numeric_limits<float>::quiet_NaN();
+        check(refsToken(build, model, r).empty(), "nonfinite scale is refused");
+        r.scale = 1.0f;
+        r.refs.resize(kMaxRefs + 1, r.refs[0]);
+        check(refsToken(build, model, r).empty(), "oversize capture is refused rather than truncated");
+        check(refsToken(build, model, {}).empty(), "empty capture is not a snapshot");
+    }
+    // A later pass with nothing to add is not applied: the copy stays as the pass before left it.
+    {
+        outfit::List want = list(31), worn = list(20), put = list(20);
+        check(outfit::nothingToAdd(put, worn), "a pass of only worn items has nothing to add");
+        check(!outfit::nothingToAdd(want, worn), "a pass with items the copy lacks has something to add");
+        check(!outfit::nothingToAdd(outfit::List{}, worn), "an empty pass is not kept by this rule");
+        outfit::Dress d(0);
+        check(d.next(0) == outfit::BUILD, "pass 1 builds");
+        d.built(true, 0);
+        d.polled(true);
+        d.applied(true, 100);
+        d.verified(11);
+        check(d.again, "11 missing after pass 1: another pass is due");
+        d.released(100 + outfit::Dress::kKeep);
+        check(d.next(100 + outfit::Dress::kKeep) == outfit::BUILD, "pass 2 would build");
+        d.keep();
+        check(d.next(100 + outfit::Dress::kKeep) == outfit::DONE && d.pass == 1 && d.last == 11 && !d.ok(),
+              "kept: done after 1 pass, 11 missing, not counted as whole");
+    }
+    // What an outfit left off and goes on one piece at a time: a beard with no slot, a head the game refused.
+    {
+        const outfit::Item shirt{10, 1, 100}, beard{20, 1, 0}, head{30, 1, 300}, hatA{40, 1, 400}, hatB{41, 1, 400};
+        const outfit::Item otherHead{31, 1, 300};
+        outfit::List left = outfit::leftOff({shirt, beard, head}, {shirt});
+        check(left.size() == 2 && left[0] == beard && left[1] == head, "the slotless beard and the refused head are left off");
+        check(outfit::leftOff({shirt, beard}, {shirt, beard}).empty(), "nothing left off");
+        left = outfit::leftOff({hatA, hatB}, {hatA});
+        check(left.empty(), "the game chose one of two items for a slot: the other stays off");
+        left = outfit::leftOff({head}, {otherHead});
+        check(left.size() == 1 && left[0] == head, "a head that is not on the list does not keep the listed one off");
+        check(outfit::leftOff({beard, beard, {0, 0, 0}}, {}).size() == 1, "once each, and never item 0");
+        check(outfit::leftOff(list(60), {}).size() == outfit::kMaxLoose, "bounded");
+    }
+    // An asset asked for in the middle of a frame starts after the frame's own time.
+    check(outfit::since(108, 100) == 0 && outfit::since(100, 163) == 63, "time since a start ahead of the frame is none");
+    check(!outfit::refsExpired(108, 100) && !outfit::refsExpired(100, 15100) && outfit::refsExpired(100, 15101), "asset timeout");
+    {
+        uint8_t key[16];
+        outfit::plainPieceKey(key, 0x378AD10Cu, 0, 1);
+        const uint8_t want[16] = {0x0C, 0xD1, 0x8A, 0x37, 0x90, 0x1C, 0xE2, 0x44, 0x11, 0x04, 0x0F, 0xFF};
+        check(std::memcmp(key, want, 16) == 0, "hand-made key: default pack, first body, every LOD");
+        outfit::plainPieceKey(key, 1, 7, 0);
+        check(key[0] == 1 && key[4] == 7 && key[8] == 1, "hand-made key: its own pack, second body");
     }
     printf("%s\n", fails ? "outfit_test: FAILED" : "outfit_test: all passed");
     return fails ? 1 : 0;

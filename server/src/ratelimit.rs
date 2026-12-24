@@ -15,6 +15,7 @@
 
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::net::IpAddr;
 
 /// Tokens a second and the most saved up.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -71,6 +72,11 @@ impl<K: Hash + Eq + Copy> KeyedRateLimiter<K> {
 
     pub fn forget(&mut self, key: K) {
         self.buckets.remove(&key);
+    }
+
+    /// Forgets the buckets not used for `idle_ms` (they would be full again).
+    pub fn prune(&mut self, now: u64, idle_ms: u64) {
+        self.buckets.retain(|_, b| now.saturating_sub(b.at) < idle_ms);
     }
 }
 
@@ -149,6 +155,184 @@ impl EventLimits {
     }
 }
 
+/// What the flood limits let through (server.cfg: `vimp_flood_*`, `vimp_unauth_reply_*`). A rate of 0 is no limit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FloodConfig {
+    /// MOVE datagrams a second from one player, over all it owns (its own entity, its vehicle, the people it shares).
+    pub move_rate: f64,
+    /// MOVE datagrams a second for one entity: more than the 128 poses a second a client may send is a flood.
+    pub move_entity_rate: f64,
+    /// NODE items a second from one player.
+    pub node_rate: f64,
+    /// NODE items a second for one (entity, node): a node changes a few times a second at most.
+    pub node_key_rate: f64,
+    /// Bytes a second of replies (PING, INFO, repeated REFUSE) to one address that is not in a session.
+    pub unauth_ip_bps: f64,
+    /// Bytes a second of such replies, to everyone together.
+    pub unauth_total_bps: f64,
+}
+
+impl Default for FloodConfig {
+    fn default() -> Self {
+        FloodConfig {
+            move_rate: 1000.0,
+            move_entity_rate: 150.0,
+            node_rate: 600.0,
+            node_key_rate: 30.0,
+            unauth_ip_bps: 4096.0,
+            unauth_total_bps: 262_144.0,
+        }
+    }
+}
+
+/// How long drops are counted before they are told in the log: once for each player and window.
+pub const FLOOD_LOG_MS: u64 = 10_000;
+/// A bucket idle this long is forgotten (it would be full again).
+const FLOOD_IDLE_MS: u64 = 60_000;
+
+/// Anti-flood: token buckets for MOVE and NODE, and for what is answered to addresses that are not in a session
+/// (a spoofed source would have the reply sent to its victim: a reply no bigger than the request is free, a bigger
+/// one is paid for in bytes).
+#[derive(Debug)]
+pub struct Flood {
+    cfg: FloodConfig,
+    moves: KeyedRateLimiter<u16>,
+    move_entity: KeyedRateLimiter<u16>,
+    nodes: KeyedRateLimiter<u16>,
+    node_key: KeyedRateLimiter<(u16, u8)>,
+    unauth_ip: KeyedRateLimiter<IpAddr>,
+    unauth_all: KeyedRateLimiter<()>,
+    /// Dropped since the window began, by player: (moves, nodes).
+    dropped: HashMap<u16, (u32, u32)>,
+    unauth_dropped: u32,
+    window_at: u64,
+    pruned_at: u64,
+    /// All drops so far, for the stats and the tests.
+    pub moves_dropped: u64,
+    pub nodes_dropped: u64,
+    pub unauth_refused: u64,
+}
+
+impl Default for Flood {
+    fn default() -> Self {
+        Flood::new(FloodConfig::default())
+    }
+}
+
+fn burst_of(rate: f64, secs: f64, least: f64) -> f64 {
+    (rate * secs).max(least)
+}
+
+impl Flood {
+    pub fn new(cfg: FloodConfig) -> Flood {
+        let mut f = Flood {
+            cfg,
+            moves: KeyedRateLimiter::new(1.0, 1.0),
+            move_entity: KeyedRateLimiter::new(1.0, 1.0),
+            nodes: KeyedRateLimiter::new(1.0, 1.0),
+            node_key: KeyedRateLimiter::new(1.0, 1.0),
+            unauth_ip: KeyedRateLimiter::new(1.0, 1.0),
+            unauth_all: KeyedRateLimiter::new(1.0, 1.0),
+            dropped: HashMap::new(),
+            unauth_dropped: 0,
+            window_at: 0,
+            pruned_at: 0,
+            moves_dropped: 0,
+            nodes_dropped: 0,
+            unauth_refused: 0,
+        };
+        f.apply();
+        f
+    }
+
+    fn apply(&mut self) {
+        let c = self.cfg;
+        self.moves.update(c.move_rate.max(0.02), burst_of(c.move_rate, 0.5, 50.0));
+        self.move_entity.update(c.move_entity_rate.max(0.02), burst_of(c.move_entity_rate, 0.25, 30.0));
+        self.nodes.update(c.node_rate.max(0.02), burst_of(c.node_rate, 0.5, 100.0));
+        self.node_key.update(c.node_key_rate.max(0.02), burst_of(c.node_key_rate, 1.0, 20.0));
+        self.unauth_ip.update(c.unauth_ip_bps.max(0.02), burst_of(c.unauth_ip_bps, 1.0, 512.0));
+        self.unauth_all.update(c.unauth_total_bps.max(0.02), burst_of(c.unauth_total_bps, 1.0, 4096.0));
+    }
+
+    /// Takes new limits (a no-op while they are what it has).
+    pub fn set(&mut self, cfg: FloodConfig) {
+        if cfg != self.cfg {
+            self.cfg = cfg;
+            self.apply();
+        }
+    }
+
+    /// Whether `from` may send a MOVE for entity `net` now.
+    pub fn mov(&mut self, from: u16, net: u16, now: u64) -> bool {
+        let ok = (self.cfg.move_rate <= 0.0 || self.moves.consume(from, 1.0, now))
+            && (self.cfg.move_entity_rate <= 0.0 || self.move_entity.consume(net, 1.0, now));
+        if !ok {
+            self.moves_dropped += 1;
+            self.dropped.entry(from).or_default().0 += 1;
+        }
+        ok
+    }
+
+    /// Whether `from` may send a NODE of entity `net` now.
+    pub fn node(&mut self, from: u16, net: u16, node: u8, now: u64) -> bool {
+        let ok = (self.cfg.node_rate <= 0.0 || self.nodes.consume(from, 1.0, now))
+            && (self.cfg.node_key_rate <= 0.0 || self.node_key.consume((net, node), 1.0, now));
+        if !ok {
+            self.nodes_dropped += 1;
+            self.dropped.entry(from).or_default().1 += 1;
+        }
+        ok
+    }
+
+    /// Whether a reply of `reply` bytes to a request of `request` bytes goes to an address not in a session.
+    pub fn unauth(&mut self, ip: IpAddr, request: usize, reply: usize, now: u64) -> bool {
+        // No bigger than what came: nothing to amplify.
+        if reply <= request || (self.cfg.unauth_ip_bps <= 0.0 && self.cfg.unauth_total_bps <= 0.0) {
+            return true;
+        }
+        let n = reply as f64;
+        let ok = (self.cfg.unauth_ip_bps <= 0.0 || self.unauth_ip.consume(ip, n, now))
+            && (self.cfg.unauth_total_bps <= 0.0 || self.unauth_all.consume((), n, now));
+        if !ok {
+            self.unauth_refused += 1;
+            self.unauth_dropped += 1;
+        }
+        ok
+    }
+
+    /// A player left: its counters and the buckets of its entity go.
+    pub fn forget(&mut self, id: u16) {
+        self.moves.forget(id);
+        self.nodes.forget(id);
+        self.move_entity.forget(id);
+        self.dropped.remove(&id);
+    }
+
+    /// Once a window: what was dropped, for the log (player, moves, nodes), and how many replies were refused to
+    /// addresses outside a session. Forgets idle buckets now and then.
+    pub fn report(&mut self, now: u64) -> Option<(Vec<(u16, u32, u32)>, u32)> {
+        if now.saturating_sub(self.pruned_at) >= FLOOD_IDLE_MS {
+            self.pruned_at = now;
+            self.moves.prune(now, FLOOD_IDLE_MS);
+            self.move_entity.prune(now, FLOOD_IDLE_MS);
+            self.nodes.prune(now, FLOOD_IDLE_MS);
+            self.node_key.prune(now, FLOOD_IDLE_MS);
+            self.unauth_ip.prune(now, FLOOD_IDLE_MS);
+        }
+        if now.saturating_sub(self.window_at) < FLOOD_LOG_MS {
+            return None;
+        }
+        self.window_at = now;
+        if self.dropped.is_empty() && self.unauth_dropped == 0 {
+            return None;
+        }
+        let mut v: Vec<(u16, u32, u32)> = self.dropped.drain().map(|(id, (m, n))| (id, m, n)).collect();
+        v.sort_unstable();
+        Some((v, std::mem::take(&mut self.unauth_dropped)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,5 +384,73 @@ mod tests {
         assert_eq!(l.event(3, "a", 0, 0), Verdict::Ignore);
         assert!(!l.set_convar("rateLimiter_stateBag_rate", "1"));
         assert!(!l.set_convar("sv_hostname", "x"));
+    }
+
+    #[test]
+    fn moves_over_the_rate_are_dropped_and_counted_once_a_window() {
+        let mut f = Flood::default();
+        // 150 a second for one entity, a burst of 37.
+        let mut taken = 0;
+        for i in 0..1000u64 {
+            if f.mov(1, 5, i / 10) {
+                taken += 1;
+            }
+        }
+        assert!((37..=37 + 16).contains(&taken), "{taken}");
+        assert_eq!(f.moves_dropped, 1000 - taken);
+        // Another entity of the same player is not held back by it.
+        assert!(f.mov(1, 6, 100));
+        // At the pace of a client's 128 Hz, nothing is dropped.
+        let mut f = Flood::default();
+        for i in 0..2000u64 {
+            assert!(f.mov(1, 5, i * 1000 / 128));
+        }
+        let mut f = Flood::default();
+        for i in 0..2000u64 {
+            f.node(2, 9, 1, i / 100);
+        }
+        assert!(f.nodes_dropped > 1900);
+        assert_eq!(f.report(0), None, "a window has not ended");
+        let (v, _) = f.report(FLOOD_LOG_MS + 1).unwrap();
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].0, 2);
+        assert_eq!(f.report(FLOOD_LOG_MS * 3), None, "told once");
+    }
+
+    #[test]
+    fn a_player_cannot_spread_a_flood_over_nodes() {
+        let mut f = Flood::default();
+        let mut taken = 0;
+        for i in 0..3000u64 {
+            // Many (net, node) keys, one player: its own bucket holds.
+            if f.node(1, (i % 200) as u16, (i % 7) as u8, i / 100) {
+                taken += 1;
+            }
+        }
+        assert!(taken < 400, "{taken}");
+        f.forget(1);
+        assert!(f.node(1, 1, 1, 10_000));
+    }
+
+    #[test]
+    fn replies_outside_a_session_are_paid_for_by_the_byte_when_they_are_bigger_than_the_request() {
+        let mut f = Flood::default();
+        let ip: IpAddr = "192.0.2.7".parse().unwrap();
+        let other: IpAddr = "192.0.2.8".parse().unwrap();
+        // A reply no bigger than the request is free.
+        for _ in 0..1000 {
+            assert!(f.unauth(ip, 64, 64, 0));
+        }
+        let mut sent = 0;
+        for _ in 0..1000 {
+            if f.unauth(ip, 11, 60, 0) {
+                sent += 1;
+            }
+        }
+        assert!((66..=70).contains(&sent), "a burst of 4096 bytes: {sent}");
+        assert!(f.unauth(other, 11, 60, 0), "another address has its own");
+        // It fills again at 4096 bytes a second.
+        assert!(f.unauth(ip, 11, 60, 1000));
+        assert!(f.unauth_refused > 900);
     }
 }

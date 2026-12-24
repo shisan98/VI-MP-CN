@@ -1,45 +1,45 @@
-//! The server's PvP rule and each player's passive mode, checked before a hit is handed to its victim.
+//! Player versus player damage: who may hurt whom, passive mode, teams and the chat commands that control them.
 //!
-//! - The rule (`set vimp_pvp "..."` in server.cfg):
-//!   - `off`: no player hurts another, ever.
-//!   - `opt-in`: players join passive and turn PvP on with `/pvp`.
-//!   - `on` (default): players join PvP-active and may go passive.
-//!   - `teams`: like `on`, and players on the same team (`/team N`, 1..=8; 0 = no team) can't hurt each other.
-//! - A hit is delivered only if both players are active ([`Pvp::may_damage`]).
-//! - Cooldowns, as in GTA Online: after hurting a player you can't go passive for [`PASSIVE_LOCK_MS`]; leaving
-//!   passive takes [`ACTIVATE_DELAY_MS`], and you stay passive (can't hurt or be hurt) until it runs out.
-//! - Players use chat commands (`/passive`, `/pvp`, `/team N`, `/pvp status`), which the server takes out of
-//!   the chat and answers with a server chat line.
+//! The server owner picks one [`Rule`] for everybody. Under it, each player is active or passive. Going passive is
+//! immediate but is refused for a while after hurting somebody, and leaving passive mode takes a delay, so neither can
+//! be used to win a fight. The state of a player who disconnects while barred from going passive is kept until that
+//! bar ends, so reconnecting does not lift it.
 //!
-//! Ported from ReVIved-MP (https://github.com/ReVIvedMP/ReVIved-MP, commit 60ea182), server/src/pvp.rs (B129),
-//! GPL-3.0-or-later, Copyright (c) the ReVIvedMP contributors.
-//! Changed for VI:MP: a player's state is kept by a key the server gives (its `license:` when its HELLO had one,
-//! else its name), not by name, and the name only goes into the lines the others read; times are the server's
-//! milliseconds; the rule is the `vimp_pvp` convar; the per-player state event (A137) is left out.
+//! Every method takes `now`, the milliseconds since the server started. Nothing here reads a clock.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
-/// After hurting a player, this long before you may go passive (GTA Online: 2 min after a kill).
+/// How long a player may not go passive after hurting somebody.
 pub const PASSIVE_LOCK_MS: u64 = 120_000;
-/// Leaving passive mode takes this long (GTA Online: 30 s, weapons away).
+/// How long leaving passive mode takes.
 pub const ACTIVATE_DELAY_MS: u64 = 30_000;
-/// Highest team number for `/team N`.
+/// The highest team number. Teams start at 1; 0 means no team.
 pub const MAX_TEAM: u8 = 8;
-/// Most remembered keys of players who left (their state is kept only while a lock runs).
-const MAX_REMEMBERED: usize = 64;
 
+/// How many disconnected players are remembered at most.
+const MAX_ABSENT: usize = 64;
+
+const PVP_OFF: &str = "PvP is off on this server.";
+const COMMANDS: &str = "Commands: /pvp on, /pvp status, /passive on, /passive off, /passive status, /team N.";
+
+/// The PvP rule of the whole server.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Rule {
-    Off,
-    OptIn,
+    /// Nobody can hurt anybody.
+    Off = 0,
+    /// New players start passive and have to ask for PvP.
+    OptIn = 1,
+    /// New players start active.
     #[default]
-    On,
-    Teams,
+    On = 2,
+    /// Like `On`, but members of the same team cannot hurt each other.
+    Teams = 3,
 }
 
 impl Rule {
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
+    /// Reads a rule as a server owner writes it.
+    pub fn parse(text: &str) -> Option<Rule> {
+        match text.trim().to_ascii_lowercase().as_str() {
             "off" | "0" | "false" => Some(Rule::Off),
             "opt-in" | "optin" => Some(Rule::OptIn),
             "on" | "1" | "true" => Some(Rule::On),
@@ -48,6 +48,7 @@ impl Rule {
         }
     }
 
+    /// The canonical spelling, which [`Rule::parse`] reads back.
     pub fn name(self) -> &'static str {
         match self {
             Rule::Off => "off",
@@ -57,18 +58,13 @@ impl Rule {
         }
     }
 
-    /// The byte a client is told (`blob::PVP_*`).
+    /// The rule as it is sent on the wire.
     pub fn byte(self) -> u8 {
-        match self {
-            Rule::Off => 0,
-            Rule::OptIn => 1,
-            Rule::On => 2,
-            Rule::Teams => 3,
-        }
+        self as u8
     }
 }
 
-/// Why a hit was refused.
+/// Why a hit was not allowed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     RuleOff,
@@ -77,356 +73,594 @@ pub enum Refusal {
     SameTeam,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct State {
-    passive: bool,
-    /// Leaving passive: active from this server time.
-    active_at: Option<u64>,
-    /// May not go passive before this server time.
-    lock_until: u64,
-    team: u8,
-}
-
-/// Counters for the log and tests.
+/// How many hits were refused, by reason.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PvpStats {
     pub refused_rule_off: u64,
+    /// The shooter or the target was passive.
     pub refused_passive: u64,
     pub refused_same_team: u64,
 }
 
-/// What a chat command did: the answer to the sender, and a line for everyone else if the state changed.
+/// What to say in the chat after a command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reply {
     pub to_sender: String,
+    /// Set only when the command changed something about the player.
     pub to_others: Option<String>,
 }
 
+impl Reply {
+    fn private(text: impl Into<String>) -> Reply {
+        Reply { to_sender: text.into(), to_others: None }
+    }
+
+    fn announced(to_sender: impl Into<String>, to_others: String) -> Reply {
+        Reply { to_sender: to_sender.into(), to_others: Some(to_others) }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Active,
+    Passive,
+    /// Still passive, and active from the instant `at` on.
+    Activating { at: u64 },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Player {
+    mode: Mode,
+    /// The first instant at which the player may go passive again. 0 when they never hurt anybody.
+    locked_until: u64,
+    team: u8,
+}
+
+impl Player {
+    fn new(rule: Rule) -> Player {
+        let mode = if rule == Rule::OptIn { Mode::Passive } else { Mode::Active };
+        Player { mode, locked_until: 0, team: 0 }
+    }
+
+    /// The mode at `now`, with a delay that ran out already counted as active.
+    fn mode_at(&self, now: u64) -> Mode {
+        match self.mode {
+            Mode::Activating { at } if now >= at => Mode::Active,
+            mode => mode,
+        }
+    }
+
+    fn is_active(&self, now: u64) -> bool {
+        self.mode_at(now) == Mode::Active
+    }
+
+    /// The milliseconds left of the bar on going passive, if it is still running.
+    fn lock_left(&self, now: u64) -> Option<u64> {
+        self.locked_until.checked_sub(now).filter(|&left| left > 0)
+    }
+}
+
+/// The PvP state of a server.
 #[derive(Debug, Default)]
 pub struct Pvp {
     pub rule: Rule,
-    /// Keyed by the server's key of each player (`license:...` or `name:...`).
-    players: HashMap<String, State>,
-    /// Keys of players who left, oldest first (kept while their lock runs).
-    left: Vec<String>,
     pub stats: PvpStats,
-}
-
-fn secs(ms: u64) -> u64 {
-    ms.div_ceil(1000)
+    /// Connected players, and the absent ones that are still remembered.
+    players: HashMap<String, Player>,
+    /// The keys in `players` that are disconnected, the one who left longest ago first.
+    absent: VecDeque<String>,
 }
 
 impl Pvp {
-    pub fn new(rule: Rule) -> Self {
-        Self { rule, ..Default::default() }
+    pub fn new(rule: Rule) -> Pvp {
+        Pvp { rule, ..Pvp::default() }
     }
 
-    fn fresh(&self) -> State {
-        State { passive: self.rule == Rule::OptIn, active_at: None, lock_until: 0, team: 0 }
-    }
-
-    /// A player joined: a returning key keeps its state, a new one starts as the rule says.
+    /// A player connected. They get their old state back if it is still remembered.
     pub fn join(&mut self, key: &str, now: u64) {
-        self.left.retain(|n| n != key);
-        self.forget_expired(now);
-        let s = self.fresh();
-        self.players.entry(key.to_string()).or_insert(s);
-    }
-
-    /// A player left: its state is kept only while its lock runs (so leaving doesn't clear the lock).
-    pub fn leave(&mut self, key: &str, now: u64) {
-        if self.players.get(key).is_some_and(|s| s.lock_until > now) {
-            self.left.retain(|n| n != key);
-            self.left.push(key.to_string());
-            if self.left.len() > MAX_REMEMBERED {
-                let old = self.left.remove(0);
-                self.players.remove(&old);
-            }
-        } else {
-            self.players.remove(key);
-        }
-    }
-
-    fn forget_expired(&mut self, now: u64) {
         let players = &mut self.players;
-        self.left.retain(|n| {
-            let keep = players.get(n).is_some_and(|s| s.lock_until > now);
-            if !keep {
-                players.remove(n);
+        // Expired state goes first, so that a player who comes back after their lock starts anew.
+        self.absent.retain(|gone| {
+            let locked = players.get(gone).is_some_and(|player| player.lock_left(now).is_some());
+            if !locked {
+                players.remove(gone);
             }
-            keep
+            locked && gone != key
         });
+        let rule = self.rule;
+        players.entry(key.to_owned()).or_insert_with(|| Player::new(rule));
     }
 
-    fn state(&mut self, key: &str, now: u64) -> &mut State {
-        let fresh = self.fresh();
-        let s = self.players.entry(key.to_string()).or_insert(fresh);
-        if s.active_at.is_some_and(|t| t <= now) {
-            s.passive = false;
-            s.active_at = None;
+    /// A player disconnected.
+    pub fn leave(&mut self, key: &str, now: u64) {
+        if self.player(key).lock_left(now).is_none() {
+            self.players.remove(key);
+            self.absent.retain(|gone| gone != key);
+            return;
         }
-        s
+        if self.absent.iter().any(|gone| gone == key) {
+            return;
+        }
+        self.absent.push_back(key.to_owned());
+        while self.absent.len() > MAX_ABSENT {
+            if let Some(oldest) = self.absent.pop_front() {
+                self.players.remove(&oldest);
+            }
+        }
     }
 
-    /// The player may hurt and be hurt by other players right now.
-    pub fn is_active(&mut self, key: &str, now: u64) -> bool {
-        self.rule != Rule::Off && !self.state(key, now).passive
-    }
-
-    /// Whether `shooter` may hurt `target` now. Counts refusals.
+    /// Decides on a hit, and counts it in [`Pvp::stats`] if it is refused.
     pub fn may_damage(&mut self, shooter: &str, target: &str, now: u64) -> Result<(), Refusal> {
-        let r = self.check(shooter, target, now);
-        match r {
-            Err(Refusal::RuleOff) => self.stats.refused_rule_off += 1,
-            Err(Refusal::ShooterPassive | Refusal::TargetPassive) => self.stats.refused_passive += 1,
-            Err(Refusal::SameTeam) => self.stats.refused_same_team += 1,
-            Ok(()) => {}
+        let verdict = self.judge(shooter, target, now);
+        if let Err(refusal) = verdict {
+            let counter = match refusal {
+                Refusal::RuleOff => &mut self.stats.refused_rule_off,
+                Refusal::ShooterPassive | Refusal::TargetPassive => &mut self.stats.refused_passive,
+                Refusal::SameTeam => &mut self.stats.refused_same_team,
+            };
+            *counter += 1;
         }
-        r
+        verdict
     }
 
-    fn check(&mut self, shooter: &str, target: &str, now: u64) -> Result<(), Refusal> {
+    /// The answer [`Pvp::may_damage`] would give, without counting anything.
+    pub fn could_damage(&mut self, shooter: &str, target: &str, now: u64) -> bool {
+        self.judge(shooter, target, now).is_ok()
+    }
+
+    /// A hit of `shooter` was delivered: they may not go passive for a while.
+    pub fn hurt_someone(&mut self, shooter: &str, now: u64) {
+        let mut player = self.player(shooter);
+        player.locked_until = now.saturating_add(PASSIVE_LOCK_MS);
+        self.store(shooter, player);
+    }
+
+    /// Runs a chat line of the player `key`, shown to the others as `name`. `None` when it is not a command of ours.
+    pub fn command(&mut self, key: &str, name: &str, text: &str, now: u64) -> Option<Reply> {
+        let text = text.to_lowercase();
+        let mut words = text.split_whitespace();
+        let command = words.next()?;
+        let argument = words.next();
+        let reply = match (command, argument) {
+            ("/pvp" | "/passive", Some("status")) => self.status(key, now),
+            ("/passive", None | Some("on")) => self.go_passive(key, name, now),
+            ("/pvp", None | Some("on")) | ("/passive", Some("off")) => self.go_active(key, name, now),
+            ("/pvp" | "/passive", Some(_)) => Reply::private(COMMANDS),
+            ("/team", number) => self.choose_team(key, name, number),
+            _ => return None,
+        };
+        Some(reply)
+    }
+
+    /// The state of a player, or that of a new one if the key is unknown. Asking does not make the key known.
+    fn player(&self, key: &str) -> Player {
+        self.players.get(key).copied().unwrap_or_else(|| Player::new(self.rule))
+    }
+
+    fn store(&mut self, key: &str, player: Player) {
+        self.players.insert(key.to_owned(), player);
+    }
+
+    fn judge(&self, shooter: &str, target: &str, now: u64) -> Result<(), Refusal> {
         if self.rule == Rule::Off {
             return Err(Refusal::RuleOff);
         }
-        if !self.is_active(shooter, now) {
-            return Err(Refusal::ShooterPassive);
+        let (shooter, target) = (self.player(shooter), self.player(target));
+        if !shooter.is_active(now) {
+            Err(Refusal::ShooterPassive)
+        } else if !target.is_active(now) {
+            Err(Refusal::TargetPassive)
+        } else if self.rule == Rule::Teams && shooter.team != 0 && shooter.team == target.team {
+            Err(Refusal::SameTeam)
+        } else {
+            Ok(())
         }
-        if !self.is_active(target, now) {
-            return Err(Refusal::TargetPassive);
+    }
+
+    fn status(&self, key: &str, now: u64) -> Reply {
+        let mut text = format!("PvP rule: {}.", self.rule.name());
+        if self.rule == Rule::Off {
+            text.push_str(" Nobody can be hurt.");
+            return Reply::private(text);
+        }
+        let player = self.player(key);
+        text.push_str(&match player.mode_at(now) {
+            Mode::Active => " PvP is on for you.".to_owned(),
+            Mode::Passive => " You are passive.".to_owned(),
+            Mode::Activating { at } => format!(" You are passive, PvP turns on in {} s.", seconds(at - now)),
+        });
+        if let Some(left) = player.lock_left(now) {
+            text.push_str(&format!(" You hurt someone: you may go passive in {} s.", seconds(left)));
         }
         if self.rule == Rule::Teams {
-            let a = self.state(shooter, now).team;
-            let b = self.state(target, now).team;
-            if a != 0 && a == b {
-                return Err(Refusal::SameTeam);
-            }
+            text.push_str(&match player.team {
+                0 => " You are in no team.".to_owned(),
+                team => format!(" You are in team {team}."),
+            });
         }
-        Ok(())
+        Reply::private(text)
     }
 
-    /// A hit by `shooter` on another player was delivered: it may not go passive for a while.
-    pub fn hurt_someone(&mut self, shooter: &str, now: u64) {
-        self.state(shooter, now).lock_until = now + PASSIVE_LOCK_MS;
-    }
-
-    /// A chat line from the player keyed `key`, called `name`. `None`: not a PvP command, relay it as chat.
-    /// `Some`: the server's answer.
-    pub fn command(&mut self, key: &str, name: &str, text: &str, now: u64) -> Option<Reply> {
-        let mut words = text.split_whitespace();
-        let cmd = words.next()?.to_ascii_lowercase();
-        let arg = words.next().map(|w| w.to_ascii_lowercase());
-        let me = |t: &str| Reply { to_sender: t.to_string(), to_others: None };
-        let both = |t: String, o: String| Some(Reply { to_sender: t, to_others: Some(o) });
-        match (cmd.as_str(), arg.as_deref()) {
-            ("/pvp", Some("status")) | ("/passive", Some("status")) => Some(me(&self.status(key, now))),
-            ("/passive", None | Some("on")) => {
-                if self.rule == Rule::Off {
-                    return Some(me("PvP is off on this server: nobody can hurt you."));
-                }
-                let s = self.state(key, now);
-                if s.passive && s.active_at.is_none() {
-                    return Some(me("You are already in passive mode."));
-                }
-                // Still passive during the countdown: staying passive needs no unlock.
-                if !s.passive && s.lock_until > now {
-                    let left = secs(s.lock_until - now);
-                    return Some(me(&format!("You hurt a player recently: passive mode unlocks in {left} s.")));
-                }
-                s.passive = true;
-                s.active_at = None;
-                both("Passive mode on: players can't hurt you and you can't hurt them.".into(), format!("{name} is in passive mode."))
+    fn go_passive(&mut self, key: &str, name: &str, now: u64) -> Reply {
+        if self.rule == Rule::Off {
+            return Reply::private(PVP_OFF);
+        }
+        let mut player = self.player(key);
+        let reply = match (player.mode_at(now), player.lock_left(now)) {
+            (Mode::Passive, _) => return Reply::private("You are already passive."),
+            (Mode::Active, Some(left)) => {
+                let left = seconds(left);
+                return Reply::private(format!("You hurt someone recently: you may go passive in {left} s."));
             }
-            ("/pvp", None | Some("on")) | ("/passive", Some("off")) => {
-                if self.rule == Rule::Off {
-                    return Some(me("PvP is off on this server."));
-                }
-                let s = self.state(key, now);
-                if !s.passive {
-                    return Some(me("PvP is already on for you."));
-                }
-                if let Some(t) = s.active_at {
-                    return Some(me(&format!("PvP turns on in {} s.", secs(t - now))));
-                }
-                s.active_at = Some(now + ACTIVATE_DELAY_MS);
-                let n = secs(ACTIVATE_DELAY_MS);
-                both(
-                    format!("Leaving passive mode: PvP turns on in {n} s. Keep your weapon away until then."),
-                    format!("{name} leaves passive mode in {n} s."),
+            (Mode::Active, None) => Reply::announced(
+                "You are passive now: you cannot hurt players and they cannot hurt you.",
+                format!("{name} is passive now."),
+            ),
+            (Mode::Activating { .. }, _) => {
+                Reply::announced("Cancelled: you stay passive.", format!("{name} stays passive."))
+            }
+        };
+        player.mode = Mode::Passive;
+        self.store(key, player);
+        reply
+    }
+
+    fn go_active(&mut self, key: &str, name: &str, now: u64) -> Reply {
+        if self.rule == Rule::Off {
+            return Reply::private(PVP_OFF);
+        }
+        let mut player = self.player(key);
+        match player.mode_at(now) {
+            Mode::Active => Reply::private("PvP is already on for you."),
+            Mode::Activating { at } => {
+                Reply::private(format!("PvP already turns on for you in {} s.", seconds(at - now)))
+            }
+            Mode::Passive => {
+                player.mode = Mode::Activating { at: now.saturating_add(ACTIVATE_DELAY_MS) };
+                self.store(key, player);
+                let delay = seconds(ACTIVATE_DELAY_MS);
+                Reply::announced(
+                    format!("PvP turns on for you in {delay} s. Type /passive to cancel."),
+                    format!("{name} leaves passive mode in {delay} s."),
                 )
             }
-            ("/team", arg) => {
-                if self.rule != Rule::Teams {
-                    return Some(me("This server doesn't use teams."));
-                }
-                let Some(team) = arg.and_then(|a| a.parse::<u8>().ok()).filter(|t| *t <= MAX_TEAM) else {
-                    return Some(me(&format!("Use /team N with N from 1 to {MAX_TEAM} (0 leaves your team).")));
-                };
-                self.state(key, now).team = team;
-                if team == 0 {
-                    both("You left your team.".into(), format!("{name} left their team."))
-                } else {
-                    both(format!("You are on team {team}."), format!("{name} joined team {team}."))
-                }
-            }
-            ("/pvp" | "/passive", Some(_)) => Some(me("Use /passive, /pvp, /pvp status (and /team N on a teams server).")),
-            _ => None,
         }
     }
 
-    fn status(&mut self, key: &str, now: u64) -> String {
-        let rule = self.rule;
-        let s = *self.state(key, now);
-        let mut t = format!("Server PvP rule: {}. ", rule.name());
-        if rule == Rule::Off {
-            t.push_str("Nobody can hurt another player.");
-            return t;
+    fn choose_team(&mut self, key: &str, name: &str, number: Option<&str>) -> Reply {
+        if self.rule != Rule::Teams {
+            return Reply::private("Teams are not in use on this server.");
         }
-        match s.active_at {
-            Some(at) => t.push_str(&format!("You are passive; PvP turns on in {} s.", secs(at - now))),
-            None if s.passive => t.push_str("You are in passive mode."),
-            None => t.push_str("PvP is on for you."),
+        let Some(team) = number.and_then(|n| n.parse::<u8>().ok()).filter(|&n| n <= MAX_TEAM) else {
+            return Reply::private(format!("Use /team N, with N from 1 to {MAX_TEAM}, or /team 0 to leave your team."));
+        };
+        let mut player = self.player(key);
+        let before = std::mem::replace(&mut player.team, team);
+        if before == team {
+            return Reply::private(match team {
+                0 => "You are in no team.".to_owned(),
+                _ => format!("You are already in team {team}."),
+            });
         }
-        if s.lock_until > now {
-            t.push_str(&format!(" Passive mode unlocks in {} s.", secs(s.lock_until - now)));
+        self.store(key, player);
+        if team == 0 {
+            Reply::announced(format!("You left team {before}."), format!("{name} left team {before}."))
+        } else {
+            Reply::announced(format!("You joined team {team}."), format!("{name} joined team {team}."))
         }
-        if rule == Rule::Teams {
-            if s.team == 0 {
-                t.push_str(" No team.");
-            } else {
-                t.push_str(&format!(" Team {}.", s.team));
-            }
-        }
-        t
     }
+}
+
+/// Whole seconds, rounded up, so that a countdown never says 0 while it is running.
+fn seconds(ms: u64) -> u64 {
+    ms.div_ceil(1000)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const S: u64 = 1000;
-
-    fn pvp(rule: Rule) -> Pvp {
-        let mut p = Pvp::new(rule);
-        p.join("license:ann", 0);
-        p.join("license:bob", 0);
-        p
+    fn run(pvp: &mut Pvp, key: &str, text: &str, now: u64) -> Reply {
+        pvp.command(key, "Ann", text, now).expect("a command")
     }
 
-    const ANN: &str = "license:ann";
-    const BOB: &str = "license:bob";
+    /// Runs a command that must not change anything, and gives its answer.
+    fn private(pvp: &mut Pvp, key: &str, text: &str, now: u64) -> String {
+        let reply = run(pvp, key, text, now);
+        assert_eq!(reply.to_others, None, "{text}");
+        reply.to_sender
+    }
+
+    /// Runs a command that must change the player, and gives its answer.
+    fn public(pvp: &mut Pvp, key: &str, text: &str, now: u64) -> String {
+        let reply = run(pvp, key, text, now);
+        assert!(reply.to_others.expect("an announcement").contains("Ann"), "{text}");
+        reply.to_sender
+    }
 
     #[test]
-    fn rule_parse() {
-        for r in [Rule::Off, Rule::OptIn, Rule::On, Rule::Teams] {
-            assert_eq!(Rule::parse(r.name()), Some(r));
+    fn rules_are_parsed_named_and_numbered() {
+        let table: [(Rule, &str, u8, &[&str]); 4] = [
+            (Rule::Off, "off", 0, &["off", "0", "false", " OFF\t"]),
+            (Rule::OptIn, "opt-in", 1, &["opt-in", "optin", "Opt-In"]),
+            (Rule::On, "on", 2, &["on", "1", "true", "True "]),
+            (Rule::Teams, "teams", 3, &["teams", " TEAMS "]),
+        ];
+        for (rule, name, byte, spellings) in table {
+            assert_eq!((rule.name(), rule.byte()), (name, byte));
+            for spelling in spellings {
+                assert_eq!(Rule::parse(spelling), Some(rule), "{spelling:?}");
+            }
         }
-        assert_eq!(Rule::parse(" ON "), Some(Rule::On));
-        assert_eq!(Rule::parse("maybe"), None);
+        for wrong in ["", " ", "2", "team", "opt in", "yes"] {
+            assert_eq!(Rule::parse(wrong), None, "{wrong:?}");
+        }
         assert_eq!(Rule::default(), Rule::On);
+        assert_eq!(Pvp::default().rule, Rule::On);
     }
 
     #[test]
-    fn off_refuses_every_hit_and_commands_say_so() {
-        let mut p = pvp(Rule::Off);
-        assert_eq!(p.may_damage(ANN, BOB, S), Err(Refusal::RuleOff));
-        assert!(p.command(ANN, "Ann", "/pvp", S).unwrap().to_sender.contains("off"));
-        assert_eq!(p.may_damage(ANN, BOB, 60 * S), Err(Refusal::RuleOff));
-        assert_eq!(p.stats.refused_rule_off, 2);
+    fn new_players_follow_the_rule_of_the_moment() {
+        let mut pvp = Pvp::new(Rule::On);
+        pvp.join("a", 0);
+        pvp.rule = Rule::OptIn;
+        pvp.join("b", 0);
+        assert_eq!(pvp.may_damage("b", "a", 0), Err(Refusal::ShooterPassive));
+        assert_eq!(pvp.may_damage("a", "b", 0), Err(Refusal::TargetPassive));
+        pvp.rule = Rule::On;
+        assert_eq!(pvp.may_damage("a", "b", 0), Err(Refusal::TargetPassive));
+        // Joining twice changes nothing.
+        pvp.join("b", 1);
+        assert_eq!(pvp.may_damage("a", "b", 1), Err(Refusal::TargetPassive));
     }
 
     #[test]
-    fn on_allows_until_someone_goes_passive() {
-        let mut p = pvp(Rule::On);
-        assert_eq!(p.may_damage(ANN, BOB, S), Ok(()));
-        let r = p.command(BOB, "Bob", "/passive", S).unwrap();
-        assert!(r.to_others.unwrap().contains("Bob"));
-        assert_eq!(p.may_damage(ANN, BOB, 2 * S), Err(Refusal::TargetPassive));
-        assert_eq!(p.may_damage(BOB, ANN, 2 * S), Err(Refusal::ShooterPassive));
-        assert_eq!(p.stats.refused_passive, 2);
+    fn unknown_keys_are_new_players_everywhere() {
+        let mut pvp = Pvp::new(Rule::On);
+        assert_eq!(pvp.may_damage("x", "y", 0), Ok(()));
+        assert!(pvp.could_damage("x", "y", 0));
+        pvp.leave("x", 0);
+        pvp.hurt_someone("h", 0);
+        assert!(private(&mut pvp, "h", "/passive", 0).contains("120 s"));
+        public(&mut pvp, "c", "/passive", 0);
+        assert!(!pvp.could_damage("x", "c", 0));
+        pvp.rule = Rule::OptIn;
+        assert_eq!(pvp.may_damage("x", "y", 0), Err(Refusal::ShooterPassive));
+        assert!(private(&mut pvp, "z", "/pvp status", 0).contains("passive"));
     }
 
     #[test]
-    fn opt_in_starts_passive_and_waits_out_the_countdown() {
-        let mut p = pvp(Rule::OptIn);
-        assert_eq!(p.may_damage(ANN, BOB, S), Err(Refusal::ShooterPassive));
-        p.command(ANN, "Ann", "/pvp", S).unwrap();
-        p.command(BOB, "Bob", "/pvp", S).unwrap();
-        // Still passive during the 30 s countdown.
-        assert_eq!(p.may_damage(ANN, BOB, S + ACTIVATE_DELAY_MS - 1), Err(Refusal::ShooterPassive));
-        assert!(p.command(ANN, "Ann", "/pvp", 10 * S).unwrap().to_sender.contains("21 s"));
-        assert_eq!(p.may_damage(ANN, BOB, S + ACTIVATE_DELAY_MS), Ok(()));
+    fn refusals_have_an_order_and_are_counted() {
+        let mut pvp = Pvp::new(Rule::Teams);
+        for key in ["a", "b"] {
+            pvp.join(key, 0);
+            run(&mut pvp, key, "/team 3", 0);
+        }
+        assert_eq!(pvp.may_damage("a", "b", 0), Err(Refusal::SameTeam));
+        run(&mut pvp, "b", "/passive", 0);
+        assert_eq!(pvp.may_damage("a", "b", 0), Err(Refusal::TargetPassive));
+        run(&mut pvp, "a", "/passive", 0);
+        assert_eq!(pvp.may_damage("a", "b", 0), Err(Refusal::ShooterPassive));
+        pvp.rule = Rule::Off;
+        assert_eq!(pvp.may_damage("a", "b", 0), Err(Refusal::RuleOff));
+        let counted = PvpStats { refused_rule_off: 1, refused_passive: 2, refused_same_team: 1 };
+        assert_eq!(pvp.stats, counted);
+        assert!(!pvp.could_damage("a", "b", 0));
+        pvp.rule = Rule::On;
+        assert_eq!(pvp.may_damage("c", "d", 0), Ok(()));
+        assert_eq!(pvp.stats, counted);
     }
 
     #[test]
-    fn going_passive_again_cancels_the_countdown() {
-        let mut p = pvp(Rule::OptIn);
-        p.command(ANN, "Ann", "/pvp", 0).unwrap();
-        p.command(ANN, "Ann", "/passive", 5 * S).unwrap();
-        assert!(!p.is_active(ANN, 40 * S));
+    fn only_a_shared_team_protects_and_only_on_a_teams_server() {
+        let mut pvp = Pvp::new(Rule::Teams);
+        assert!(pvp.could_damage("a", "b", 0), "no team is not a team");
+        run(&mut pvp, "a", "/team 1", 0);
+        assert!(pvp.could_damage("a", "b", 0));
+        run(&mut pvp, "b", "/team 2", 0);
+        assert!(pvp.could_damage("a", "b", 0));
+        run(&mut pvp, "b", "/team 1", 0);
+        assert!(!pvp.could_damage("a", "b", 0));
+        pvp.rule = Rule::On;
+        assert!(pvp.could_damage("a", "b", 0));
     }
 
     #[test]
-    fn hurting_someone_locks_passive_for_two_minutes() {
-        let mut p = pvp(Rule::On);
-        p.hurt_someone(ANN, 10 * S);
-        let r = p.command(ANN, "Ann", "/passive", 20 * S).unwrap();
-        assert!(r.to_sender.contains("110 s"), "{}", r.to_sender);
-        assert!(r.to_others.is_none());
-        assert!(p.is_active(ANN, 20 * S));
-        assert!(p.command(ANN, "Ann", "/passive", 10 * S + PASSIVE_LOCK_MS).unwrap().to_others.is_some());
-        assert!(!p.is_active(ANN, 10 * S + PASSIVE_LOCK_MS));
+    fn leaving_passive_takes_the_whole_delay() {
+        let mut pvp = Pvp::new(Rule::OptIn);
+        pvp.join("a", 0);
+        assert!(public(&mut pvp, "a", "/pvp", 1_000).contains("30 s"));
+        assert!(private(&mut pvp, "a", "/pvp", 1_001).contains("30 s"));
+        assert!(private(&mut pvp, "a", "/passive off", 30_999).contains("1 s"));
+        assert_eq!(pvp.may_damage("a", "a", 30_999), Err(Refusal::ShooterPassive));
+        assert_eq!(pvp.may_damage("a", "a", 31_000), Ok(()));
+        assert!(private(&mut pvp, "a", "/pvp on", 31_000).contains("already on"));
     }
 
     #[test]
-    fn rejoining_keeps_the_lock_but_a_clean_leave_forgets() {
-        let mut p = pvp(Rule::On);
-        p.hurt_someone(ANN, 0);
-        p.leave(ANN, S);
-        p.join(ANN, 2 * S);
-        assert!(p.command(ANN, "Ann", "/passive", 3 * S).unwrap().to_sender.contains("unlocks"));
-        p.command(BOB, "Bob", "/passive", S).unwrap();
-        p.leave(BOB, 2 * S);
-        p.join(BOB, 3 * S);
-        assert!(p.is_active(BOB, 3 * S), "no lock: a rejoin starts fresh");
+    fn hurting_someone_bars_from_going_passive() {
+        let mut pvp = Pvp::new(Rule::On);
+        pvp.hurt_someone("a", 0);
+        pvp.hurt_someone("a", 5_000);
+        assert!(private(&mut pvp, "a", "/passive", 5_001).contains("120 s"));
+        assert!(private(&mut pvp, "a", "/passive on", 124_999).contains(" 1 s"));
+        assert!(pvp.could_damage("a", "b", 124_999));
+        public(&mut pvp, "a", "/passive", 125_000);
+        assert!(!pvp.could_damage("a", "b", 125_000));
+        assert!(private(&mut pvp, "a", "/passive", 125_000).contains("already"));
     }
 
     #[test]
-    fn the_key_decides_not_the_name() {
-        // Another player who takes Ann's name is not Ann: the lock stays with Ann's license.
-        let mut p = pvp(Rule::On);
-        p.hurt_someone(ANN, 0);
-        p.join("license:other", S);
-        let r = p.command("license:other", "Ann", "/passive", 2 * S).unwrap();
-        assert!(r.to_others.is_some(), "{}", r.to_sender);
-        assert!(p.command(ANN, "Ann", "/passive", 2 * S).unwrap().to_sender.contains("unlocks"));
+    fn a_wait_can_be_cancelled_even_with_a_lock() {
+        let mut pvp = Pvp::new(Rule::OptIn);
+        run(&mut pvp, "a", "/pvp", 0);
+        pvp.hurt_someone("a", 10);
+        public(&mut pvp, "a", "/passive", 20);
+        assert!(private(&mut pvp, "a", "/passive", 21).contains("already"));
+        assert_eq!(pvp.may_damage("a", "b", 40_000), Err(Refusal::ShooterPassive));
+        // A wait that ran out can no longer be cancelled.
+        run(&mut pvp, "a", "/pvp", 50_000);
+        assert!(private(&mut pvp, "a", "/passive", 80_000).contains("41 s"));
     }
 
     #[test]
-    fn teams_protect_teammates_only() {
-        let mut p = pvp(Rule::Teams);
-        p.join("license:cat", 0);
-        assert_eq!(p.may_damage(ANN, BOB, S), Ok(()), "team 0 is no team");
-        p.command(ANN, "Ann", "/team 2", S).unwrap();
-        p.command(BOB, "Bob", "/team 2", S).unwrap();
-        p.command("license:cat", "Cat", "/team 3", S).unwrap();
-        assert_eq!(p.may_damage(ANN, BOB, S), Err(Refusal::SameTeam));
-        assert_eq!(p.may_damage(ANN, "license:cat", S), Ok(()));
-        assert!(p.command(ANN, "Ann", "/team 9", S).unwrap().to_sender.contains("1 to 8"));
-        p.command(BOB, "Bob", "/team 0", S).unwrap();
-        assert_eq!(p.may_damage(ANN, BOB, S), Ok(()));
-        assert_eq!(p.stats.refused_same_team, 1);
-        let mut on = pvp(Rule::On);
-        assert!(on.command(ANN, "Ann", "/team 2", S).unwrap().to_sender.contains("doesn't use teams"));
+    fn reconnecting_keeps_everything_while_locked() {
+        let mut pvp = Pvp::new(Rule::Teams);
+        pvp.join("a", 0);
+        run(&mut pvp, "a", "/team 4", 0);
+        pvp.hurt_someone("a", 0);
+        pvp.leave("a", 1_000);
+        pvp.join("a", 119_999);
+        assert!(pvp.absent.is_empty());
+        let status = private(&mut pvp, "a", "/pvp status", 119_999);
+        assert!(status.contains("team 4") && status.contains(" 1 s"), "{status}");
+        // Back online, somebody else joining after the lock does not touch them.
+        pvp.join("b", 200_000);
+        assert!(private(&mut pvp, "a", "/pvp status", 200_000).contains("team 4"));
+    }
+
+    #[test]
+    fn players_without_a_lock_come_back_as_new() {
+        let mut pvp = Pvp::new(Rule::Teams);
+        run(&mut pvp, "a", "/team 4", 0);
+        pvp.leave("a", 0);
+        assert!(pvp.players.is_empty());
+        // The lock ends exactly when they leave.
+        run(&mut pvp, "b", "/team 4", 0);
+        pvp.hurt_someone("b", 0);
+        pvp.leave("b", PASSIVE_LOCK_MS);
+        assert!(pvp.players.is_empty());
+        // The lock ends exactly when they come back.
+        run(&mut pvp, "c", "/team 4", 0);
+        pvp.hurt_someone("c", 0);
+        pvp.leave("c", 1);
+        pvp.join("c", PASSIVE_LOCK_MS);
+        assert!(private(&mut pvp, "c", "/pvp status", PASSIVE_LOCK_MS).contains("no team"));
+        assert!(pvp.absent.is_empty());
+    }
+
+    #[test]
+    fn expired_absent_players_are_dropped_when_anyone_joins() {
+        let mut pvp = Pvp::new(Rule::On);
+        pvp.hurt_someone("a", 0);
+        pvp.hurt_someone("b", 1);
+        pvp.leave("a", 2);
+        pvp.leave("b", 2);
+        pvp.join("c", PASSIVE_LOCK_MS);
+        assert!(!pvp.players.contains_key("a"));
+        assert!(pvp.players.contains_key("b"));
+        assert_eq!(pvp.absent, ["b"]);
+    }
+
+    #[test]
+    fn at_most_64_absent_players_are_remembered() {
+        let mut pvp = Pvp::new(Rule::On);
+        pvp.join("online", 0);
+        pvp.hurt_someone("online", 0);
+        let key = |i: usize| format!("p{i}");
+        for i in 0..MAX_ABSENT {
+            pvp.hurt_someone(&key(i), 0);
+            pvp.leave(&key(i), 1);
+        }
+        pvp.leave(&key(0), 2); // Leaving again neither duplicates them nor moves them back in the queue.
+        assert_eq!((pvp.absent.len(), pvp.players.len()), (64, 65));
+        // One who returned is no longer the oldest: the next one is dropped after they leave again.
+        pvp.join(&key(0), 3);
+        pvp.leave(&key(0), 4);
+        assert!(pvp.players.contains_key(&key(1)));
+        pvp.hurt_someone("late", 5);
+        pvp.leave("late", 5);
+        assert_eq!((pvp.absent.len(), pvp.players.len()), (64, 65));
+        assert!(!pvp.players.contains_key(&key(1)));
+        for kept in ["p0", "p2", "late", "online"] {
+            assert!(pvp.players.contains_key(kept), "{kept}");
+        }
+    }
+
+    #[test]
+    fn leaving_again_after_the_lock_forgets_an_absent_player() {
+        let mut pvp = Pvp::new(Rule::On);
+        pvp.hurt_someone("a", 0);
+        pvp.leave("a", 1);
+        pvp.leave("a", PASSIVE_LOCK_MS);
+        assert!(pvp.players.is_empty() && pvp.absent.is_empty());
     }
 
     #[test]
     fn other_chat_is_not_a_command() {
-        let mut p = pvp(Rule::On);
-        assert_eq!(p.command(ANN, "Ann", "hello /pvp", S), None);
-        assert_eq!(p.command(ANN, "Ann", "/tp 1 2 3", S), None);
-        assert_eq!(p.command(ANN, "Ann", "", S), None);
-        assert!(p.command(ANN, "Ann", "/PVP STATUS", S).unwrap().to_sender.contains("rule: on"));
+        let mut pvp = Pvp::new(Rule::On);
+        for text in ["", "   ", "hello", "pvp", "/pvpx", "/teams 1", "say /pvp"] {
+            assert_eq!(pvp.command("a", "Ann", text, 0), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn case_blanks_and_extra_words_do_not_matter() {
+        let mut pvp = Pvp::new(Rule::Teams);
+        public(&mut pvp, "a", "  /PASSIVE  On please", 0);
+        assert!(private(&mut pvp, "a", "/PvP Status now", 0).contains("passive"));
+        public(&mut pvp, "a", "/Team 2 3", 0);
+        assert!(private(&mut pvp, "a", "/passive status", 0).contains("team 2"));
+    }
+
+    #[test]
+    fn the_name_is_announced_as_written() {
+        let mut pvp = Pvp::new(Rule::On);
+        let reply = pvp.command("k", "Big Bob", "/passive", 0).unwrap();
+        assert!(reply.to_others.unwrap().starts_with("Big Bob "));
+    }
+
+    #[test]
+    fn wrong_arguments_list_the_commands() {
+        for rule in [Rule::Off, Rule::On] {
+            let mut pvp = Pvp::new(rule);
+            for text in ["/pvp off", "/pvp what", "/passive 1"] {
+                assert_eq!(private(&mut pvp, "a", text, 0), COMMANDS);
+            }
+        }
+    }
+
+    #[test]
+    fn with_the_rule_off_every_switch_says_so() {
+        let mut pvp = Pvp::new(Rule::Teams);
+        run(&mut pvp, "a", "/team 1", 0);
+        pvp.hurt_someone("a", 0);
+        pvp.rule = Rule::Off;
+        for text in ["/pvp", "/pvp on", "/passive", "/passive on", "/passive off"] {
+            assert_eq!(private(&mut pvp, "a", text, 0), PVP_OFF);
+        }
+        assert_eq!(private(&mut pvp, "a", "/pvp status", 0), "PvP rule: off. Nobody can be hurt.");
+    }
+
+    #[test]
+    fn status_tells_only_what_applies() {
+        let mut pvp = Pvp::new(Rule::OptIn);
+        assert_eq!(private(&mut pvp, "a", "/pvp status", 0), "PvP rule: opt-in. You are passive.");
+        run(&mut pvp, "a", "/pvp", 0);
+        let waiting = private(&mut pvp, "a", "/passive status", 28_001);
+        assert_eq!(waiting, "PvP rule: opt-in. You are passive, PvP turns on in 2 s.");
+        assert_eq!(private(&mut pvp, "a", "/pvp status", 30_000), "PvP rule: opt-in. PvP is on for you.");
+        pvp.hurt_someone("a", 30_000);
+        assert!(private(&mut pvp, "a", "/pvp status", 30_000).ends_with("you may go passive in 120 s."));
+        pvp.rule = Rule::Teams;
+        let teams = private(&mut pvp, "a", "/pvp status", 150_000);
+        assert_eq!(teams, "PvP rule: teams. PvP is on for you. You are in no team.");
+    }
+
+    #[test]
+    fn teams_are_joined_and_left() {
+        let mut pvp = Pvp::new(Rule::On);
+        for text in ["/team", "/team 1", "/team x"] {
+            assert!(private(&mut pvp, "a", text, 0).contains("not in use"));
+        }
+        pvp.rule = Rule::Teams;
+        for text in ["/team", "/team x", "/team 9", "/team -1", "/team 256", "/team 1.5"] {
+            assert!(private(&mut pvp, "a", text, 0).contains("1 to 8"), "{text}");
+        }
+        assert!(private(&mut pvp, "a", "/team 0", 0).contains("no team"));
+        assert!(public(&mut pvp, "a", "/team 8", 0).contains("joined team 8"));
+        assert!(private(&mut pvp, "a", "/team 8", 0).contains("already"));
+        assert!(public(&mut pvp, "a", "/team 1", 0).contains("joined team 1"));
+        assert!(public(&mut pvp, "a", "/team 0", 0).contains("left team 1"));
     }
 }

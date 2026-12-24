@@ -51,8 +51,9 @@ take FiveM's *architecture* and drive it with what we can reach: natives through
   reproduced N/M, vehicle and seat match, model and outfit match.
 - **Experiments that pick themselves:** where a native's arguments are unknown (TASK_JUMP...), the
   mirror tries each candidate in turn and the log says which works (`jump test:` lines).
-- **Record/replay:** `record=1` writes a CSV and `vimp-bot --replay` plays it as another player, so
-  the same route can be repeated after every change.
+- **Record/replay:** the server's `record` command (or `record=1` in a development client, on foot only) writes a
+  file and `vimp-bot --replay` plays it as another player, car included, so the same route can be repeated after
+  every change ([RECORDING.md](RECORDING.md)).
 
 ## Open questions, answered by probes
 
@@ -116,13 +117,13 @@ take FiveM's *architecture* and drive it with what we can reach: natives through
 
 **Outfit sync (shipped 0.2.7+, Kerosene pass 2026-12):** `NODE_OUTFIT` via the outfit pool (`outfitsync.h`); optional
 `outfit_mode` 1/2 adds MetaPed inventory dress from [Kerosene](https://github.com/ACDevkit/Kerosene); format 2 sends
-MetaPed category per item; see [`docs/KEROSENE-SYNC.md`](KEROSENE-SYNC.md).
+MetaPed category per item; see [`docs/notes/KEROSENE-SYNC.md`](notes/KEROSENE-SYNC.md).
 
-**Vehicle paint / siren (Kerosene-inspired):** optional PAINT1/PAINT2 items and `veh_siren` in extended `VEHSTATE`
-([`docs/VEHICLES-KEROSENE.md`](VEHICLES-KEROSENE.md)).
+**Vehicle paint / siren (Kerosene-inspired):** optional PAINT1/PAINT2 items and the siren flag (always on) in extended `VEHSTATE`
+([`docs/notes/VEHICLES-KEROSENE.md`](notes/VEHICLES-KEROSENE.md)).
 
 **Later:** handing a car to a new driver; giving the weapon for real (find the native); emotes (`EVENT_SCENARIO`,
-[`docs/EMOTES-SYNC.md`](EMOTES-SYNC.md)); a pass on driving the ped, measured with the mirror.
+[`docs/notes/EMOTES-SYNC.md`](notes/EMOTES-SYNC.md)); a pass on driving the ped, measured with the mirror.
 
 **World pass 1 (0.3.0, tests without the game; needs checking in game):** what one player sees, the others see.
 Every part is on by default since 0.3.0-beta.8 (it was off in beta.7) and can be turned off on its own (client
@@ -135,6 +136,28 @@ and server); each logs a line a minute with its counters.
 - The clock and weather from the server, the plan's S2 and S3 (`vimp_world`, `world_sync`; world.rs tests and
   `games_are_told_the_servers_clock_and_weather`): a running, real or no clock, one weather or a weighted list that
   cycles in order or at random, a blend between weathers, and every convar live through SetConvar.
-- Not yet: horn, indicators and the siren itself (the plan's S6). This build's native table has no
-  START_VEHICLE_HORN, IS_HORN_ACTIVE, SET_VEHICLE_SIREN or GET_VEHICLE_INDICATOR_LIGHTS, so a copy cannot be made to
-  sound or blink with a known native; that needs reverse engineering first. The engine (SET_VEHICLE_ENGINE_ON) can.
+- The siren (D7) and the horn (D6) were found in the exe later; the horn's natives with rage.tools' names (vehsync.h).
+  Not yet: reading the indicators (no GET_VEHICLE_INDICATOR_LIGHTS in this build's table).
+
+### Player presentation playtest (F2, F3, F5, F7, C1)
+
+Use two game clients on an isolated server. Give each take a run ID and record the sender, server and observer
+logs. Keep the build, runner, rate, route and camera fixed across takes; use the observer video to corroborate
+the native-task diagnostics. Headless bots exercise delivery and state, not sender capture or rendered animation.
+
+- F2/F3/F7: replay walk, sprint, abrupt stop, 180-degree turn and jump-to-seat transitions first on a clean link,
+  then with controlled brief pose gaps. Check the copy stops inside the prediction horizon, recovers smoothly
+  on the next pose, and does not adopt a future stance. Record target velocity, overshoot and recovery magnitude.
+- F5: crouch still and moving; stand and repeat after a model swap or a streamed-out copy returns. An unreadable
+  head measurement is inconclusive. Verify one unknown model does not affect the crouch path of another body.
+- C1, follow-up experiment only: make two temporary same-build test binaries for
+  `TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD`. Compare the current game call against `raise=1, flags=16` reported
+  in [FasterMP's tested catalog](https://github.com/traidy2222/FasterMP/blob/0db947992a6f0abd84cdfda5229a5a9ad0b04049/crates/larp-mod-api/natives/reference/TESTED.md#L125-L135).
+  Walk and strafe without firing; compare raised pose, turn tracking and task churn, and verify neither fires.
+  Repeat standing, moving and at stop. The argument pair is not a production change or a new player setting.
+- For aim timing, compare clean and burst-delivered aim sequences (slow sweep and an abrupt reversal).
+  Log capture, arrival, render and visible task application separately. Receipt-based extrapolation now floors the
+  sample spacing at the configured aim cadence and rejects more than the current aim retask angle. Evaluate an optional negotiated aim
+  sample time on the existing shared-clock timeline before changing the extrapolator; preserve the current
+  receipt-based fallback for clients that do not negotiate the capability. Do not order weapon changes by
+  untrusted sample time; those still belong to the versioned reliable state.

@@ -2,9 +2,9 @@
 // the game's own function, drawn once it is there, and put away when the player holds none (arm.h decides).
 // Our own weapon goes out as its item hash: what GET_CURRENT_PED_WEAPON says, mapped back to the item when it is
 // not one (the weapon's info hash, as the HUD reads it).
-// vimp.ini: weapon_give=1 (default); 0: the copy is only told SET_CURRENT_PED_WEAPON, as before. Included by
-// vimp.cpp inside its namespace, after vehsync.h; log lines start "weapon:".
-// weapon_give_internal=1 (default): a second way of giving, as a backup (`giveInternal`): when the inventory refuses
+// Always on (no setting); a build whose functions are not the dump's only tells the copy SET_CURRENT_PED_WEAPON. Included
+// by vimp.cpp inside its namespace, after vehsync.h; log lines start "weapon:".
+// Always on too: a second way of giving, as a backup (`giveInternal`): when the inventory refuses
 // the weapon with rounds, with -1 and with 0, or it never shows up in 5 s, the two inner steps of the game's own
 // give-weapon script function are called (parse the request, give it) under the inventory's lock.
 //
@@ -87,7 +87,7 @@ constexpr uint64_t kHidePedWeapons = 0x21C39C1303337791ull;
 int g_on = -1;  // -1 not checked, 0 off, 1 on
 uintptr_t g_base = 0;
 bool g_hide = false;
-int g_internal = -1;  // the second way of giving: -1 not checked, 0 off (weapon_give_internal=0 or not this build), 1 on
+int g_internal = -1;  // the second way of giving: -1 not checked, 0 off (not this build), 1 on
 int g_internalGiven = 0, g_internalFailed = 0;
 int g_given = 0, g_drawn = 0, g_away = 0, g_unknown = 0, g_gaveUp = 0, g_redrawn = 0, g_retried = 0, g_lostHand = 0, g_lostItem = 0;
 
@@ -114,10 +114,6 @@ struct RateLog {
 bool on() {
     if (g_on >= 0) return g_on == 1;
     g_on = 0;
-    if (!g_cfg.weaponGive) {
-        logf("weapon: off: weapon_give=0 (a copy is only told SET_CURRENT_PED_WEAPON)");
-        return false;
-    }
     g_base = reinterpret_cast<uintptr_t>(getGameBase());
     if (!g_base) {
         logf("weapon: off: no game image");
@@ -142,14 +138,10 @@ bool on() {
     return true;
 }
 
-// The second way of giving: on with weapon_give_internal=1 and the four functions as the dump has them.
+// The second way of giving: on when the four functions are as the dump has them.
 bool internalOn() {
     if (g_internal >= 0) return g_internal == 1;
     g_internal = 0;
-    if (!g_cfg.weaponGiveInternal) {
-        logf("weapon: the second way of giving is off (weapon_give_internal=0)");
-        return false;
-    }
     if (!g_base) return false;
     for (const GameFn* f : {&kGiveLockEnter, &kGiveLockLeave, &kGiveParse, &kGiveCall})
         if (!headMatches(g_base, *f)) {
@@ -158,7 +150,7 @@ bool internalOn() {
             return false;
         }
     g_internal = 1;
-    logf("weapon: the second way of giving is on (weapon_give_internal=1; its 4 functions match the dump): used when the "
+    logf("weapon: the second way of giving is on (its 4 functions match the dump): used when the "
          "inventory refuses a weapon or it does not show up");
     return true;
 }
@@ -362,6 +354,19 @@ bool askEquipWeapon(uint64_t ped, const uint32_t* key4) {
     }
 }
 
+// An item's GUID as the game's script functions and natives take it: its key (kItemKey) with the two 32-bit words of
+// each half swapped, {0x80000000, GUID} in memory. false: the key could not be read.
+bool itemGuid(uint64_t item, uint32_t* key4) {
+    uint64_t k0 = 0, k1 = 0;
+    if (!readU64(static_cast<uintptr_t>(item) + kItemKey, k0) || !readU64(static_cast<uintptr_t>(item) + kItemKey + 8, k1))
+        return false;
+    key4[0] = static_cast<uint32_t>(k0 >> 32);
+    key4[1] = static_cast<uint32_t>(k0);
+    key4[2] = static_cast<uint32_t>(k1 >> 32);
+    key4[3] = static_cast<uint32_t>(k1);
+    return true;
+}
+
 // Puts an inventory item in the ped's right hand: the equip component's request first, then the script equip
 // function. 1: the request took it, 2: the equip function was called, 0: neither.
 int drawItem(uint64_t pedObject, uint32_t id, uint64_t item) {
@@ -377,11 +382,50 @@ int drawItem(uint64_t pedObject, uint32_t id, uint64_t item) {
         req[0x0E] = 1;
         if (askEquip(equip + kEquipTarget, item + kItemKey, req)) return 1;
     }
-    uint64_t k0 = 0, k1 = 0;
-    if (!pedObject || !readU64(static_cast<uintptr_t>(item) + kItemKey, k0) || !readU64(static_cast<uintptr_t>(item) + kItemKey + 8, k1))
-        return 0;
-    uint32_t key4[4] = {static_cast<uint32_t>(k0 >> 32), static_cast<uint32_t>(k0), static_cast<uint32_t>(k1 >> 32), static_cast<uint32_t>(k1)};
+    uint32_t key4[4] = {};
+    if (!pedObject || !itemGuid(item, key4)) return 0;
     return askEquipWeapon(pedObject, key4) ? 2 : 0;
+}
+
+// _REMOVE_WEAPON_FROM_PED_BY_GUID(ped, item GUID, reason): takes one item out of a ped's inventory, with joaat("default")
+// as the reason. The native and the reason are from ViceHook's research notes (docs/research/weapon-wheel.md); that
+// the GUID is itemGuid() of the item findItem() gives was checked in story mode on build 1794606036 (2026-12-22): the
+// item left the inventory and the weapon wheel, could not be drawn, and could be given again and drawn after. In a
+// VI:MP session (0.3.8-beta.1) a weapon given with GiveWeaponToPed went at once; the weapons of the base save were
+// asked to go and stayed (the game keeps them; HAS_PED_GOT_WEAPON still says yes).
+constexpr uint64_t kRemoveWeaponByGuid = 0x6E7EEB7AAE3C48EAull;
+constexpr uint32_t kRemoveReason = 0xE4DF46D5u;
+
+bool askRemove(Ped p, const uint32_t* guid) {
+    __try {
+        vh::invoke<int>(kRemoveWeaponByGuid, p, reinterpret_cast<Any>(guid), kRemoveReason);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Takes every item of the weapon `hash` out of `p`'s inventory `inv`; hash 0: every weapon item but the hands. The
+// items asked to go (0: none carried), or -1 when this game has no such native or a call faulted.
+int removeWeaponItems(Ped p, uint64_t inv, uint32_t hash) {
+    std::vector<uint64_t> items;  // first all of them: each removal changes the map
+    bool walked = eachItem(inv, [&](uint64_t item, uint32_t h) {
+        bool weapon = hash ? h == hash : h != arm::kUnarmed && h != arm::kHands && weaponExists(h);
+        if (weapon) items.push_back(item);
+        return items.size() < 256;
+    });
+    if (!walked && hash)
+        if (uint64_t item = askFindItem(inv, hash)) items.push_back(item);
+    if (items.empty()) return 0;
+    if (!nativeExists(kRemoveWeaponByGuid)) return -1;
+    int asked = 0;
+    for (uint64_t item : items) {
+        alignas(16) uint32_t guid[16] = {};  // the GUID in its first 16 bytes; the native reads a script struct
+        if (!itemGuid(item, guid)) continue;
+        if (!askRemove(p, guid)) return -1;
+        ++asked;
+    }
+    return asked;
 }
 
 uint64_t weaponInfo(uint32_t hash) { return call1(kWeaponInfoFind.rva, hash); }
@@ -442,14 +486,39 @@ void putAway(Ped p) {
     }
 }
 
-// A copy, each frame its ped can take orders (drive(), after the ped guard). false: weapon_give is off.
+// A copy's ammo never runs out. It is given kAmmo (120) rounds and fires one of its own for each of its player's SHOOTs
+// (the weapon task), so a long fight emptied it and the copy stood with an empty gun. Its clip still empties and is
+// reloaded (polishsync.h empties it when its player reloads): only the reserve is endless.
+// _SET_PED_INVENTORY_INFINITE_AMMO(ped, TRUE) (0xB97496400434A90C, rage.tools, iter1-medium; checked here): its handler
+// (game+0x4A90BD0) reads the ped and a bool and calls game+0x4AA0880, which finds the ped's inventory (game+0x4DD470, as
+// SET_PED_INFINITE_AMMO_CLIP's does) and calls game+0x1DB4130 on its ammo store (+0x190): that writes a guarded bool
+// at +0x2BC (its key at +0x2BD). SET_PED_INFINITE_AMMO_CLIP (corroborated) sets the flag beside it, +0x2BE bit 0;
+// SET_PED_INFINITE_AMMO (0x293DE5FCF74F740B) reaches the same game+0x1DB4130 for one kind of weapon.
+bool guardedEndlessAmmo(Ped p) {
+    __try {
+        vh::invoke<void>(0xB97496400434A90Cull, p, TRUE);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// A copy, each frame its ped can take orders (drive(), after the ped guard). false: this build's functions are not the dump's.
 bool apply(uint16_t id, Remote& rm, uint64_t now) {
     if (!on()) return false;
     if (rm.armPed != rm.ped) {  // a new ped: it holds nothing yet
         rm.armPed = rm.ped;
         rm.arm = arm::State{};
+        bool ok = guardedEndlessAmmo(rm.ped);
+        static int lines = 0;
+        if (lines < 10)
+            logf("weapon: player %u (%s): its copy's ammo %s%s", id, rm.name.c_str(), ok ? "made endless" : "NOT made endless (faulted)",
+                 ++lines == 10 ? " (last such line)" : "");
     }
-    if (rm.vehNet) return true;  // in a vehicle: armed once out of it
+    // In a vehicle: armed once out of it, unless it aims from its seat (driveby_sync): TASK_DRIVE_BY on a copy with
+    // nothing in hand did nothing (12-16 test: a passenger shot at us, its copy never leaned out), so then the weapon
+    // its player holds is given and drawn here too.
+    if (rm.vehNet && !(rm.aiming && rm.weapon && rm.aimAtWhen && now - rm.aimAtWhen < 1500)) return true;
     uint32_t want = arm::normalize(rm.weapon);
     if (rm.arm.checkDue(now)) {
         bool mapped = false;

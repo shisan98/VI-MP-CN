@@ -43,6 +43,17 @@ pub fn read_weapon_node(d: &[u8]) -> Option<Held> {
     Some(Held { weapon: normalize(weapon), aiming: d.get(8).is_some_and(|f| f & 1 != 0) })
 }
 
+/// Where a WEAPON node says its player aims (u64 weapon, u8 flags with bit 0 aiming, then f32 x, y, z): None when it
+/// does not aim or says no point.
+pub fn aim_point(d: &[u8]) -> Option<[f32; 3]> {
+    if d.get(8)? & 1 == 0 {
+        return None;
+    }
+    let f = |o: usize| d.get(o..o + 4).and_then(|b| b.try_into().ok()).map(f32::from_le_bytes);
+    let p = [f(9)?, f(13)?, f(17)?];
+    p.iter().all(|v| v.is_finite()).then_some(p)
+}
+
 /// One player's shots as another sees them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Pair {

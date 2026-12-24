@@ -31,8 +31,8 @@ const CAR_BRAKE: f32 = 6.0;
 const JUMP_EVERY_MS: u64 = 3_500;
 const JUMP_MS: u64 = 700;
 const JUMP_HEIGHT: f32 = 0.45;
-/// A ped's position is about a metre above the ground, a car's about half a metre.
-const CAR_BELOW_PED: f32 = 0.5;
+/// A ped's position is about a metre above the ground, a car's about 0.8 m.
+const CAR_BELOW_PED: f32 = 0.2;
 /// The circles walked and sprinted (radius, m), and how far from the centre the bots' spots and their cars'
 /// ring are: all of it within about 40 m of the centre, as the bot takes the ground there to be as high as the
 /// centre (farther out, where it was lower, cars stood 4 m in the air).

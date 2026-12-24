@@ -1,10 +1,12 @@
 // VI:MP voice chat (see voice.h and docs/VOICE.md).
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
 #include <mmsystem.h>
 #include <mmdeviceapi.h>
+#endif
 
 #include "voice.h"
 
@@ -15,12 +17,15 @@
 #include <cstring>
 #include <thread>
 
+#ifdef _MSC_VER
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "ole32.lib")
+#endif
 
 namespace voice {
 
 bool (*talkingFn)(int) = nullptr;
+void (*stateFn)(State&) = nullptr;
 
 Scripted& scripted() {
     static Scripted s;
@@ -61,8 +66,46 @@ Core::~Core() {
 }
 
 void Core::transmitFor(uint64_t now, uint64_t ms) {
+    if (listenOnly()) return;
     uint64_t until = now + ms;
     if (until > txUntil_.load()) txUntil_ = until;
+}
+
+void Core::setListenOnly(bool listen) {
+    listenOnly_ = listen;
+    txUntil_ = 0;
+    vadUntil_ = 0;
+    lastSent_ = 0;
+    micLevel = 0;
+    monitor = false;
+    std::lock_guard<std::mutex> lk(monMu_);
+    mon_.clear();
+}
+
+void Core::muteSpeaker(uint16_t id, const std::string& name) {
+    std::lock_guard<std::mutex> lk(mu_);
+    localMutes_[id] = name;
+    streams_.erase(id); // discard buffered sound, including decoder concealment
+}
+
+void Core::unmuteSpeaker(uint16_t id) {
+    std::lock_guard<std::mutex> lk(mu_);
+    localMutes_.erase(id);
+}
+
+void Core::updateRoster(const std::map<uint16_t, std::string>& roster) {
+    std::lock_guard<std::mutex> lk(mu_);
+    for (auto it = localMutes_.begin(); it != localMutes_.end();) {
+        auto member = roster.find(it->first);
+        if (member == roster.end() || member->second != it->second) it = localMutes_.erase(it);
+        else ++it;
+    }
+}
+
+void Core::resetSession() {
+    std::lock_guard<std::mutex> lk(mu_);
+    localMutes_.clear();
+    streams_.clear();
 }
 
 void Core::setRoute(const Route& r) {
@@ -105,6 +148,7 @@ void put32(std::vector<uint8_t>& b, uint32_t v) {
 }  // namespace
 
 void Core::capture(const int16_t* pcm, uint64_t now) {
+    if (listenOnly()) return; // before monitoring, metering, encoding or synthetic input
     // Loudness, after the microphone gain.
     float g = micGain.load();
     int16_t frame[kFrame];
@@ -160,6 +204,7 @@ void Core::capture(const int16_t* pcm, uint64_t now) {
 void Core::onFrom(uint16_t from, uint16_t seq, float range, const uint8_t* data, size_t n, uint64_t now) {
     if (!n || n > kMaxData) return;
     std::lock_guard<std::mutex> lk(mu_);
+    if (localMutes_.count(from)) return;
     auto& sp = streams_[from];
     if (!sp) {
         sp = std::make_unique<Stream>();
@@ -305,6 +350,7 @@ void Core::mix(int16_t* stereo, uint64_t now) {
     }
 }
 
+#ifdef _WIN32
 // ---- the devices Windows has ---------------------------------------------------------------------
 namespace {
 
@@ -438,8 +484,10 @@ void deviceLoop(Core* core, void (*log)(const char*)) {
 
     char line[512];
     auto [inId, outId] = core->deviceIds();
-    UINT inNum = waveNumber(true, inId), outNum = waveNumber(false, outId);
-    if (!inId.empty() && inNum == WAVE_MAPPER) {
+    const auto input = inputSource(core->listenOnly(), core->fakeMic.load());
+    const bool listen = input == InputSource::None;
+    UINT inNum = listen ? WAVE_MAPPER : waveNumber(true, inId), outNum = waveNumber(false, outId);
+    if (!listen && !inId.empty() && inNum == WAVE_MAPPER) {
         snprintf(line, sizeof line, "voice: microphone %s is not connected: using Windows' default", inId.c_str());
         log(line);
         inId.clear();
@@ -449,7 +497,7 @@ void deviceLoop(Core* core, void (*log)(const char*)) {
         log(line);
         outId.clear();
     }
-    bool fake = core->fakeMic.load();
+    const bool fake = input == InputSource::TestTone;
 
     if (waveOutOpen(&wo, outNum, &out, reinterpret_cast<DWORD_PTR>(outEv), 0, CALLBACK_EVENT) != MMSYSERR_NOERROR) {
         log("voice: no speakers (waveOutOpen failed): voice is off");
@@ -463,7 +511,9 @@ void deviceLoop(Core* core, void (*log)(const char*)) {
             waveOutWrite(wo, &outHdr[i], sizeof(WAVEHDR));
         }
     }
-    if (fake) {
+    if (listen) {
+        log("voice: listen only (microphone not opened)");
+    } else if (fake) {
         log("voice: test tone instead of the microphone (voice_test_tone)");
     } else if (waveInOpen(&wi, inNum, &in, reinterpret_cast<DWORD_PTR>(inEv), 0, CALLBACK_EVENT) != MMSYSERR_NOERROR) {
         log("voice: no microphone (waveInOpen failed): you can hear, not talk");
@@ -484,7 +534,7 @@ void deviceLoop(Core* core, void (*log)(const char*)) {
             core->micName = mic;
             core->speakerName = spk;
         }
-        core->micState = (wi || fake) ? 1 : -1;
+        core->micState = listen ? 0 : (wi || fake) ? 1 : -1;
         core->speakerState = wo ? 1 : -1;
         snprintf(line, sizeof line, "voice: devices open (48 kHz, 20 ms frames): microphone \"%s\"%s, speakers \"%s\"%s", mic.c_str(),
                  inId.empty() ? " (default)" : "", spk.c_str(), outId.empty() ? " (default)" : "");
@@ -558,5 +608,7 @@ void restartDevices() {
     stopDevices();
     startDevices(*g_core, g_log);
 }
+
+#endif // _WIN32
 
 }  // namespace voice

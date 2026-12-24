@@ -5,13 +5,44 @@
 #                      be white, red lines from the copy to that spot every 1 s
 #   tramos.txt         per part: error, lag, speed and gait (from the "autotest: part" lines of vimp.log)
 # Usage: python tools\vista.py runs\autotest\<run>
-import sys, os, glob, csv, re
+import sys, os, glob, csv, re, json
 from PIL import Image, ImageDraw
+
+def load_pista_rows(folder):
+    pista = os.path.join(folder, 'pista.csv')
+    if os.path.exists(pista):
+        return [r for r in csv.DictReader(open(pista)) if int(r['part']) >= 0]
+    for tr in glob.glob(os.path.join(folder, '*.trace.jsonl')):
+        rows = []
+        for line in open(tr, encoding='utf-8', errors='replace'):
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if ev.get('type') != 'sample.vista':
+                continue
+            d = ev.get('data') or {}
+            rows.append({
+                't_ms': str(int(d.get('t_wall_ms', ev.get('t_wall_ms', 0)))),
+                'part': str(int(d.get('part', 0))),
+                'me_x': str(d.get('me_x', 0)),
+                'me_y': str(d.get('me_y', 0)),
+                'copy_x': str(d.get('copy_x', 0)),
+                'copy_y': str(d.get('copy_y', 0)),
+                'want_x': str(d.get('want_x', 0)),
+                'want_y': str(d.get('want_y', 0)),
+                'cam_x': str(d.get('cam_x', 0)),
+                'cam_y': str(d.get('cam_y', 0)),
+                'cam_h': str(d.get('cam_h', 0)),
+            })
+        if rows:
+            return [r for r in rows if int(r['part']) >= 0]
+    return []
 
 d = sys.argv[1]
 # Frame number -> file (frames covered by another window are moved out by autotest.ps1 or by hand: skipped).
 frames = {int(re.search(r'vista-(\d+)', os.path.basename(x)).group(1)) - 1: x for x in glob.glob(os.path.join(d, 'vista-[0-9]*.jpg'))}
-rows = [r for r in csv.DictReader(open(os.path.join(d, 'pista.csv'))) if int(r['part']) >= 0]
+rows = load_pista_rows(d)
 fcsv = os.path.join(d, 'vista-cuadros.csv')
 fparts = []
 ftimes = []   # game time of the track row shown in the caption (vimp-tramo.txt "... @t_ms"), when there

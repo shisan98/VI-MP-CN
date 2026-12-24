@@ -112,13 +112,14 @@ void count(Ped me, const char* when) {
     logf("population: %d people, %d vehicles within 150 m (pools %d, %d) (%s)", peds, vehs, pedsAll, vehsAll, when);
 }
 
-// VI's own switches for traffic; guarded, as their arguments are a guess (GTAVI-Native-Database).
-bool guardedRoadsOff() {
+// VI's own switches for traffic; guarded (verified in ViceHook sdk/inc/natives.h).
+bool guardedRoads(bool disable) {
     __try {
-        vh::invoke<void>(0x577DA37A39233D5Cull, TRUE, TRUE);  // DISABLE_AMBIENT_ROAD_POPULATION
+        vh::invoke<void>(0x577DA37A39233D5Cull, disable ? TRUE : FALSE, disable ? TRUE : FALSE);  // DISABLE_AMBIENT_ROAD_POPULATION
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
+bool guardedRoadsOff() { return guardedRoads(true); }
 // empty_world: the population sphere (its id, -1 none) and the vehicle generators.
 constexpr uint64_t kInsertPopSphere = 0x2E89A454BD6A8373ull;  // _INSERT_POP_MULTIPLIER_SPHERE(pos, radius, peds, cars, bool, bool) -> id
 constexpr uint64_t kRemovePopSphere = 0xE6869BECDD8F2403ull;  // _REMOVE_POP_MULTIPLIER_SPHERE(id, bool)
@@ -160,7 +161,7 @@ void emptyWorld() {
         }
         return;
     }
-    if (g_empty.sphere < 0 && !g_empty.sphereBroken && !npcsync::active()) {
+    if (g_empty.sphere < 0 && !g_empty.sphereBroken && !npcsync::active() && !trafficsync::active()) {
         int id = -1;
         if (!nativeExists(kInsertPopSphere)) {
             g_empty.sphereBroken = true;
@@ -168,13 +169,26 @@ void emptyWorld() {
         } else if (!guardedPopSphere(id)) {
             g_empty.sphereBroken = true;
             logf("population: _INSERT_POP_MULTIPLIER_SPHERE faulted (guarded): not called again");
+        } else if (id < 0) {
+            // The game gave no sphere (2026-12-15 log: "id -1" every minute, and people still everywhere). The hash
+            // is GTA V's guess: the hash database names no such native in VI, and names another remove
+            // (REMOVE_POP_MULTIPLIER_SPHERE 0x1ACBD22F4F52F0C1). Said once and not asked again; world_sweep_new
+            // takes the people away instead.
+            g_empty.sphereBroken = true;
+            logf("population: the game made no population sphere (id %d): people are not stopped from spawning; "
+                 "world_sweep and world_sweep_new remove them", id);
         } else {
             g_empty.sphere = id;
             logf("population: a population sphere over the whole map, no people and no traffic (id %d)", id);
         }
     }
     if (!g_empty.generatorsBroken) {
-        if (!nativeExists(kGeneratorsInArea)) {
+        if (trafficsync::parkedActive()) {
+            if (g_empty.said && nativeExists(kGeneratorsInArea) && guardedGenerators(true)) {
+                g_empty.said = false;
+                logf("population: parked cars are shared: vehicle generators re-enabled");
+            }
+        } else if (!nativeExists(kGeneratorsInArea)) {
             g_empty.generatorsBroken = true;
             logf("population: SET_ALL_VEHICLE_GENERATORS_ACTIVE_IN_AREA is not in this game: parked cars stay");
         } else if (!guardedGenerators(false)) {
@@ -226,26 +240,40 @@ void step(Ped me, uint64_t now) {
         float d = npcsync::active() ? g_cfg.npcDensity : 0.0f;
         PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME(d);
         PED::SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME(d);
-        vh::invoke<void>(0x1DF591DA54F2AAC0ull, d);  // _SET_AMBIENT_PED_DENSITY_MULTIPLIER_THIS_FRAME
+        vh::invoke<void>(0x1DF591DA54F2AAC0ull, d);  // _SET_WANDERING_PED_DENSITY_MULTIPLIER_THIS_FRAME (rage.tools)
     }
-    // Sharing people: no population sphere (it holds people at 0 too; world_sweep and the densities see to the cars).
-    if (npcsync::active() && g_empty.sphere >= 0) {
+    // Sharing people or traffic: no population sphere (world_sweep and densities handle unshared entities).
+    if ((npcsync::active() || trafficsync::active()) && g_empty.sphere >= 0) {
         bool ok = nativeExists(kRemovePopSphere) && guardedRemovePopSphere(g_empty.sphere);
-        logf("population: people are shared: the population sphere %d %s", g_empty.sphere, ok ? "removed" : "could not be removed");
+        logf("population: shared world active: the population sphere %d %s", g_empty.sphere, ok ? "removed" : "could not be removed");
         g_empty.sphere = -1;
     }
     if (ourCars) {
-        VEHICLE::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(0.0f);
-        VEHICLE::SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(0.0f);
-        VEHICLE::SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(0.0f);
-        static bool rangeOk = true;
-        if (rangeOk && !guardedVehicleRange()) {
-            rangeOk = false;
-            logf("population: SET_AMBIENT_VEHICLE_RANGE_MULTIPLIER_THIS_FRAME failed (guarded); not called again");
+        float vd = trafficsync::drivenActive() ? 0.5f : 0.0f;
+        float pd = trafficsync::parkedActive() ? 0.5f : 0.0f;
+        VEHICLE::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(vd);
+        VEHICLE::SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(vd);
+        VEHICLE::SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(pd);
+        if (trafficsync::parkedActive() && g_empty.said && !g_empty.generatorsBroken && nativeExists(kGeneratorsInArea) &&
+            guardedGenerators(true)) {
+            g_empty.said = false;
+            logf("population: parked cars are shared: vehicle generators re-enabled");
         }
-        if (!g.roadsOff) {
-            g.roadsOff = true;
-            logf("population: DISABLE_AMBIENT_ROAD_POPULATION %s", guardedRoadsOff() ? "called" : "failed (guarded)");
+        if (trafficsync::drivenActive() && g.roadsOff) {
+            g.roadsOff = false;
+            logf("population: driven traffic is shared: DISABLE_AMBIENT_ROAD_POPULATION(FALSE) %s",
+                 guardedRoads(false) ? "called" : "failed (guarded)");
+        }
+        if (!trafficsync::drivenActive() && !trafficsync::parkedActive()) {
+            static bool rangeOk = true;
+            if (rangeOk && !guardedVehicleRange()) {
+                rangeOk = false;
+                logf("population: SET_AMBIENT_VEHICLE_RANGE_MULTIPLIER_THIS_FRAME failed (guarded); not called again");
+            }
+            if (!g.roadsOff) {
+                g.roadsOff = true;
+                logf("population: DISABLE_AMBIENT_ROAD_POPULATION %s", guardedRoadsOff() ? "called" : "failed (guarded)");
+            }
         }
     }
     if (!g.started) {
@@ -267,7 +295,7 @@ void step(Ped me, uint64_t now) {
     if (!g.lastClear || now - g.lastClear >= 60000) {
         count(me, g.lastClear ? "before clearing again" : "world up, before clearing");
         emptyWorld();
-        if (!npcsync::active()) clearAround(me);  // sharing people: CLAIM'd ones would go (world_sweep clears the rest)
+        if (!npcsync::active() && !trafficsync::active()) clearAround(me);  // sharing: CLAIM'd ones would go (world_sweep clears the rest)
         g.lastClear = g.lastCount = now;
         g.afterLogged = false;
         g.oneSecLogged = false;

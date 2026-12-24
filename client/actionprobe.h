@@ -8,7 +8,7 @@
 //   tasks: +0.400 s me +215 +238 -33 -46
 //   tasks: +0.400 s remote #2 +215 -33
 //   tasks: +1.100 s me state: melee 0->1, weapon 0xA2719263->0x00000000
-//   tasks: IS_PED_RUNNING_MELEE_TASK failed; not read again
+//   tasks: _IS_PED_RUNNING_BEHAVIOUR failed; not read again
 //   tasks: end after 30 s: 74 sweeps; me 41 task changes, 12 state changes; remote #2 18 and 3
 //
 // The full sweep (GET_IS_TASK_ACTIVE 0-599) is spread over 4 frames, 150 indices a frame for each ped, and starts
@@ -37,6 +37,7 @@ struct State {
     int next = 0;  // next index of the running sweep, kTasks when none
     int sweeps = 0;
     int seconds = 30;
+    bool chat = true;  // started from the chat: it says when it is done
     Who me, rem;
     bool hasRem = false;
     bool off[32] = {};  // a state native that failed once
@@ -64,7 +65,7 @@ bool guardedWeapon(Entity p, uint32_t& out) {
     __try {
         // This build's GET_CURRENT_PED_WEAPON takes (ped, out, int, BOOL), as currentWeapon() in vimp.cpp calls it.
         alignas(16) uint64_t h[4] = {0, 0, 0, 0};
-        vh::invoke<int>(0x465FE2ABC5781BB4ull, p, reinterpret_cast<Any>(h), 0, TRUE);
+        if (!vh::invoke<BOOL>(0x465FE2ABC5781BB4ull, p, reinterpret_cast<Any>(h), 0, TRUE)) return false;
         out = static_cast<uint32_t>(h[0]);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
@@ -83,10 +84,17 @@ bool guardedMeleeTarget(Entity p, bool& out) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
+// Names as rage.tools gives them, where ViceHook's differ (each handler read in the exe, 2026-12-18):
+// - 0x72CA8A3B6BECD283 (ViceHook: IS_PED_RUNNING_MELEE_TASK) is _IS_PED_RUNNING_BEHAVIOUR: bit 0 of byte +0x5A1 of
+//   the ped's behaviour component, not only melee.
+// - 0x4A3A181499F79EF6 (ViceHook: IS_PED_DUCKING) is _IS_PED_EFFECT_ACTIVE: any value above 0 in a float array of
+//   the ped (+0x240), not a crouch (crouch.h).
+// - 0x294D59B6750719B8 (ViceHook: GET_PED_CROUCH_MOVEMENT) is not read here: rage.tools names it
+//   _GET_PED_CURRENT_FORMATION_INDEX, it takes the ped as its second argument and says nothing about an action.
 struct Flag { const char* name; const char* native; uint64_t hash; int args; };  // args 2: (ped, 0)
 const Flag kFlags[] = {
     {"melee", "IS_PED_IN_MELEE_COMBAT", 0xE152AEA6B1DF64D3ull, 1},
-    {"melee_task", "IS_PED_RUNNING_MELEE_TASK", 0x72CA8A3B6BECD283ull, 1},
+    {"behaviour", "_IS_PED_RUNNING_BEHAVIOUR", 0x72CA8A3B6BECD283ull, 1},
     {"ragdoll", "IS_PED_RAGDOLL", 0xA7E3A4AAB81B1688ull, 1},
     {"stunned", "IS_PED_BEING_STUNNED", 0x4BEC7117B045331Cull, 2},
     {"jumping", "IS_PED_JUMPING", 0xFF5F4068312543A6ull, 1},
@@ -95,8 +103,7 @@ const Flag kFlags[] = {
     {"shooting", "IS_PED_SHOOTING", 0x32F80E5ECB9E97D7ull, 1},
     {"reloading", "IS_PED_RELOADING", 0x739BA6AEDB4EFF39ull, 1},
     {"getting_in", "IS_PED_GETTING_INTO_A_VEHICLE", 0xA8DDB87144F9D4D4ull, 1},
-    {"ducking", "IS_PED_DUCKING", 0x4A3A181499F79EF6ull, 1},
-    {"crouch_move", "GET_PED_CROUCH_MOVEMENT", 0x294D59B6750719B8ull, 2},
+    {"ped_effect", "_IS_PED_EFFECT_ACTIVE", 0x4A3A181499F79EF6ull, 1},
     {"action_mode", "IS_PED_USING_ACTION_MODE", 0x2F7A08BAFF18CB97ull, 1},
 };
 constexpr int kFlagCount = sizeof kFlags / sizeof kFlags[0];
@@ -140,7 +147,7 @@ void readState(Who& w, Ped p, uint64_t now) {
             char b[16];
             snprintf(b, sizeof b, "0x%08X", h);
             f.emplace_back("weapon", b);
-        } else failed(kOffWeapon, "GET_CURRENT_PED_WEAPON");
+        } else f.emplace_back("weapon", "unreadable");
     }
     if (!g.off[kOffTarget]) {
         bool t = false;
@@ -203,7 +210,7 @@ void finish(uint64_t now) {
     if (g.hasRem) snprintf(rem, sizeof rem, "%s %d and %d", g.rem.label, g.rem.taskChanges, g.rem.stateChanges);
     logf("tasks: end after %.0f s: %d sweeps; me %d task changes, %d state changes; %s", since(now), g.sweeps,
          g.me.taskChanges, g.me.stateChanges, rem);
-    kit::chatLine("tasks", "done (log: tasks)", kit::kSun);
+    if (g.chat) kit::chatNote("tasks", "done (log: tasks)", kit::kSun);
     g.until = 0;
 }
 
@@ -244,6 +251,7 @@ void step(Ped me, uint64_t now) {
 }
 
 char g_remLabel[48];
+void start(int s, const char* why, bool chat);
 
 // "tasks" or "tasks N" (5-300 s), with or without a slash.
 bool command(const std::string& line) {
@@ -253,17 +261,25 @@ bool command(const std::string& line) {
     int s = l.size() > 6 ? std::atoi(l.c_str() + 6) : 30;
     if (s < 5 || s > 300) s = 30;
     logf("tasks: asked in the chat (%s)", line.c_str());
+    start(s, "the chat", true);
+    return true;
+}
+
+// The probe for s seconds; why: what started it (for the log); chat: whether the chat says so.
+void start(int s, const char* why, bool chat) {
     Ped me = PLAYER::PLAYER_PED_ID();
     if (!me.valid()) {
         logf("tasks: PLAYER_PED_ID invalid: nothing done");
-        kit::chatLine("tasks", "no ped of ours yet: nothing done", kit::kSun);
-        return true;
+        if (chat) kit::chatNote("tasks", "no ped of ours yet: nothing done", kit::kSun);
+        return;
     }
+    if (!chat) logf("tasks: started by %s", why);
     uint64_t now = nowMs();
     g.me = Who{};
     g.rem = Who{};
     std::memset(g.off, 0, sizeof g.off);
     g.seconds = s;
+    g.chat = chat;
     g.began = now;
     g.until = now + static_cast<uint64_t>(s) * 1000;
     g.sweepAt = g.stateAt = now;
@@ -290,10 +306,10 @@ bool command(const std::string& line) {
     } else {
         logf("tasks: start, %d s; no remote player near, only ours", s);
     }
+    if (!chat) return;
     char b[96];
     snprintf(b, sizeof b, "%d s: punch, kick, get in and out of a car (log: tasks)", s);
-    kit::chatLine("tasks", b, kit::kSun);
-    return true;
+    kit::chatNote("tasks", b, kit::kSun);
 }
 
 }  // namespace actionprobe

@@ -10,5 +10,6 @@ name = "vimp-netbench"
 path = "src/main.rs"
 
 [dependencies]
+vimp-bot = { path = "../../bot" }
 vimp-proto = { path = "../../proto" }
 vimp-server = { path = "../../server" }

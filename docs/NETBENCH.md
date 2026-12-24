@@ -13,9 +13,25 @@ cargo run --release -p vimp-netbench -- --profile all --players 16 --secs 60
   --seed K                                  the same seed gives the same run
   --delay adaptive|<ms>                     playback delay: client/jitter.h's adaptive one, or fixed
   --tick HZ                                 the server's tick (vimp_tick_hz)
-  --relay instant|tick                      vimp_relay
+  --pose-hz HZ                              poses a second each client sends (setr vimp_pose_hz, 10..128)
+  --fps LO-HI                               the games' frame rates (default 45-90)
+  --relay instant|tick                      how poses go on: as they come (the server's only way), or the old tick relay
   --csv                                     CSV instead of a Markdown table
+  --phase0                                  what the server and a current game run (docs/NETBENCH-PHASE0.md); without it the simulated clients are old ones
+  --npcs N --traffic N --parked N           shared people, driven cars and parked cars in all, dealt out to the players
+  --npc-hz HZ                               their poses a second (10; parked ones once a second)
+  --churn                                   CONTROLS (10 Hz) and MOTION nodes that change as in play
+  --no-grid                                 the server scans every entity for every player (no spatial grid)
 ```
+
+The benchmark runs the always-on server movement detector at its default 150 m/s threshold. `server_ms_s` is the
+primary cost measure. A comparison to an earlier build with the detector disabled is a historical build-to-build
+comparison, not an on/off option in the current benchmark; keep profile, player count, duration and seed identical.
+
+On Windows, `--profile normal --players 64 --secs 15 --seed 145` measured 52.1 `server_ms_s` in one earlier run
+with detection disabled on the older `develop` base `a82164a`. The detector-always-on build on the later `develop`
+base `45bdd8b` measured 62.4, 53.0, 55.5 and 53.6 `server_ms_s`. The baseline has only one sample and the base also
+changed, so this comparison does not isolate detector overhead or establish a performance improvement.
 
 ## What it simulates
 
@@ -23,8 +39,8 @@ cargo run --release -p vimp-netbench -- --profile all --players 16 --secs 60
   never jumps; a quarter run a 25 m circle at 6 m/s; a quarter drive a figure of eight in town (up to ~33 m/s); a
   quarter a wide one at highway speed (up to ~55 m/s). Each starts at its own point of its path, 5-65 m from the
   others' centre, so some leave and enter each other's 300 m range.
-- **Games.** Each client runs frames at its own 45-90 fps with a little jitter, sends its pose on the first frame
-  50 ms after the last (as `vimp.asi` does), sets its name, look, three 200-byte outfit parts, weapon and health
+- **Games.** Each client runs frames at its own 45-90 fps with a little jitter, sends its pose every 50 ms on
+  average (`--pose-hz`), at most one a frame (as `vimp.asi` does), sets its name, look, three 200-byte outfit parts, weapon and health
   nodes on joining, changes its weapon now and then, and a quarter of them send an event (a 12-byte JUMP) on 15 % of
   their poses.
 - **Drawing.** Every client draws every remote it knows on each of its frames, through `vimp_proto::Timeline` played
@@ -42,6 +58,23 @@ cargo run --release -p vimp-netbench -- --profile all --players 16 --secs 60
 | awful | 200 ms | 0-80 ms | 15 % | 500 ms, every 10 s on average | 1 % duplicates, 1 Mbit/s up, 4 Mbit/s down (a queue; over 500 ms waiting is dropped) |
 
 Jitter reorders datagrams. Bandwidth counts 28 bytes of IP and UDP headers per datagram.
+
+With `--npcs/--traffic/--parked` the players claim and move them (around the middle, 10-150 m, so they are in range of
+everyone): 24 people at most for each (`vimp_npc_max`). Parked cars are stationary with `NODE_TRAFFIC` kind 2. `--churn`
+makes every player and every moving entity change its CONTROLS node at 10 Hz and its MOTION node as they do in play, so
+the reliable lane carries what it does with a world to sync.
+
+Example (32 players, 96 people, 32 cars, 128 parked, `normal`, 20 s, seed 1, 4 cores shared with other work):
+
+| options | down_kbps | up_kbps | server_ms_s |
+| --- | --- | --- | --- |
+| `--phase0` | 556 | 51 | 76.5 |
+| `--phase0 --no-grid` | 556 | 51 | 73.9 |
+
+Delta snapshots were removed (`--pose delta`, `vimp_net_delta`): they saved 10 % of the download (556 -> 502 kbps) for
+40 % more CPU (73.9 -> 106.9 ms/s) and more upload (51 -> 56 kbps). The 512 kbps budget
+(`vimp_net_budget_kbps`) holds the download at about 550 kbps with headers. The spatial grid does not show at 320
+entities: the cost is elsewhere (snapshot priority and encoding, the relay), and the grid is for thousands.
 
 ## What it measures
 
@@ -97,3 +130,87 @@ What the baseline says:
   range of each other (7 % of a core). Fine today; to watch once people and traffic are shared.
 - **Bandwidth is not the limit for players** (138 kbps down for 16, 466 for 64). It will be once people and traffic
   are shared (S13, S14): option N5 (rates by distance under a budget) is measured with them.
+
+## Pose rate: 20, 30 or 60 a second (0.3.3)
+
+`--phase0 --players 32 --secs 15 --seed 1`, normal profile, per client:
+
+| pose_hz | err_p95_m | car_p95_m | jumps_min | up_kbps | down_kbps |
+| --- | --- | --- | --- | --- | --- |
+| 20 | 0.204 | 0.277 | 0.08 | 23 | 155 |
+| 30 | 0.143 | 0.192 | 0.04 | 32 | 167 |
+| 60 | 0.164 | 0.258 | 0.06 | 56 | 211 |
+
+30 is the best of the three for a little more traffic; 60 is no better and costs 75% more upload. Since 0.3.3 the
+client's pose rate is fixed at 30, near or far, and the near rate (60 near another player) is gone.
+
+## Regression fixtures: snapshot bytes and first-pose scope
+
+Run these before changing snapshot scheduling or a new observer's visibility. They exercise the real server core
+and protocol clients on a seeded, lossless simulated link, not GTA or a live socket:
+
+```sh
+git submodule update --init
+cargo test --release --locked -p vimp-server --test sim snapshot_budget -- --nocapture --test-threads 1
+```
+
+- **Wire matrix:** 32 players, fixed 20 Hz server tick, nearest neighbour 2 m away. Each sender supplies one or four
+  poses per tick (20 or 80 poses/s); batching and baseline support stay fixed. The eight rows cross offered load,
+  negotiated full/quantized pose format and instant/legacy tick relay. Each reports **one observer's download**
+  during two measured seconds after warm-up: datagram count, actual encoded payload bytes, modeled IPv4+UDP bytes
+  (payload + 28 per datagram), snapshot count and snapshot payload bytes. The datagrams in an instant row include
+  regular tick traffic; the tick row is a separate reference, not an additive estimate. The nearest-pose age is the
+  observer's synchronized clock minus its newest usable timestamp, sampled each simulated millisecond (nearest-rank
+  p95); times before clock sync or without an available, non-future pose cannot count as zero. A missing sample on
+  this warmed lossless fixture fails the test. This is **not** render delay, host CPU, WAN throughput, or a packet
+  capture. No session-token or link-layer overhead is modeled.
+- **First-pose scope:** place 64 players beyond range and two nearby in one bucket. Join a new observer and withhold
+  its first valid pose for one second. Report distinct near/far IDs introduced and removed, datagrams and bytes both
+  before and after enqueueing that pose. Current speculative introductions are measurements, **not a required
+  baseline**: the test expects eventual near-only visibility but permits a future change to eliminate all initial
+  far-player churn. It does not exercise NPCs, other buckets or explicitly global items.
+
+Example on the same base (`687eba4`, x86_64 release simulation): the observer negotiated quantization and the instant
+relay sent 35,534 modeled IPv4+UDP bytes at one sample/tick versus 114,974 at four, with respective nearest-pose
+p95 ages of 50 and 20 ms. The delayed observer received 64 far introductions before its first pose and 64 removals
+afterwards. These illustrate this synthetic workload, not a reason by themselves to change the production tick.
+
+## SyncTest bot suites
+
+Use the same lane state machines in a local server or a seeded network simulation.
+Neither command changes the original `--synctest` lineup or `--lanes` selection.
+
+```text
+cargo build --release --locked -p vimp-bot -p vimp-netbench
+target/release/vimp-bot --server 127.0.0.1:7788 --synctest --suite mixed --count 64 --seconds 60
+target/release/vimp-netbench --synctest mixed --players 64 --phase0 --pose-hz 20 --profile normal --seed 1 --secs 10 --csv
+```
+
+The first command after the build needs a local server with enough free slots. Use
+`ensure synctest` and the usual `/synctest` command, or supply `--center x,y,z` on an
+empty test map without the resource. Allow for admission and lineup time. The resource
+can move the bots again as new players join. New suites take 2–200 bots on loopback only.
+Pick a large, level site; these are scripted paths, not collision avoidance or navigation.
+
+| Suite | Motion |
+| --- | --- |
+| mixed | Repeat 29 actions in order (all but the scripted lanes, so results stay comparable), then truncate to the requested count. |
+| crowd | Compact rows of eight repeating foot actions. Try 64, 128 and 200 players. |
+| traffic | Repeated driving, boarding, steering, lights, doors and parking lanes. |
+| chase | Pairs drive the same straight route with a 12 m head start, then reverse. No pursuit AI. |
+| interaction | Repeat paired and nearby actions in groups of four. |
+| dynamic | Sprint inward from a 78 m ring to 18 m and back. Measure at least 30 seconds. |
+
+The second command runs in process, with no game or socket. It starts the group together,
+allows five seconds for joining and warming up, then emits one CSV row per profile.
+Keep the same profile, pose rate, seed and duration when comparing builds. Do not combine
+with extra NPC, traffic, parked or churn options. A missing client, missing car claim
+or zero playback frames fails the run. Cars counts clients with an assigned vehicle.
+
+Up/down are offered kbps per client including modeled headers, not captured bytes.
+Delay is the playback buffer (mean and p95), not ping. Past newest is the percentage of
+player playback frames beyond the last available sample. It is not packet loss.
+Loop ms/s times the bench's arrival handling (including clients), server polling and
+ticks per simulated second, not CPU utilization. Drops are server flood counters from
+startup. No recorded ground truth exists for these actions, so the report omits position
+error. This does not verify the visual result, vehicle rendering or game physics.

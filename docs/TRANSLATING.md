@@ -4,7 +4,7 @@ The launcher (`vimp.exe`'s window) shows its texts in the player's language: the
 **Settings > Language**, or Windows' own when that is **Automatic**. Any text a language does not have yet
 shows in English, so a translation can be added a piece at a time.
 
-Today: English, Español, Português (Brasil), Français, Deutsch. They are first versions and still want a
+Today: English, Español, Português (Brasil), Français, Deutsch, Italiano. They are first versions and still want a
 native speaker's read: fixes are as welcome as new languages.
 
 ## Where the texts are

@@ -40,6 +40,18 @@ struct Placement {
     bool radio = false;
 };
 
+enum class Mode { Ptt, Open, Listen };
+enum class InputSource { None, TestTone, Microphone };
+inline InputSource inputSource(bool listen, bool fake) {
+    return listen ? InputSource::None : (fake ? InputSource::TestTone : InputSource::Microphone);
+}
+inline Mode parseMode(const std::string& s) {
+    return s == "listen" ? Mode::Listen : (s == "open" ? Mode::Open : Mode::Ptt);
+}
+inline const char* modeName(Mode m) {
+    return m == Mode::Listen ? "listen" : (m == Mode::Open ? "open" : "ptt");
+}
+
 class Core {
 public:
     Core();
@@ -57,10 +69,18 @@ public:
     // Game thread.
     void onFrom(uint16_t from, uint16_t seq, float range, const uint8_t* data, size_t n, uint64_t now);
     void transmitFor(uint64_t now, uint64_t ms);  // talk until now + ms (push to talk, held)
+    // Change only while the audio worker is stopped. Closing the mic also discards held PTT/VAD and monitor samples.
+    void setListenOnly(bool listen);
+    bool listenOnly() const { return listenOnly_.load(); }
+    // Bind a local mute to a roster member, not a permanent numeric slot.
+    void muteSpeaker(uint16_t id, const std::string& name);
+    void unmuteSpeaker(uint16_t id);
+    void updateRoster(const std::map<uint16_t, std::string>& roster);
+    void resetSession();
     void setRoute(const Route& r);
     void place(uint16_t id, const Placement& p);
     bool talking(uint16_t id, uint64_t now);
-    bool selfTalking(uint64_t now) const { return now - lastSent_.load() < 250; }
+    bool selfTalking(uint64_t now) const { return !listenOnly() && lastSent_.load() && now - lastSent_.load() < 250; }
     // Push to talk held (or the open microphone hearing us) now, whether a frame went out this moment or not.
     bool transmitting(uint64_t now) const { return now < txUntil_.load() || now < vadUntil_.load(); }
     std::vector<std::pair<uint16_t, float>> speakers();  // ids we have a stream of, with their range
@@ -99,6 +119,8 @@ public:
 
 private:
     struct Stream;
+    std::atomic<bool> listenOnly_{false};
+    std::map<uint16_t, std::string> localMutes_;  // under mu_
     ::OpusEncoder* enc_ = nullptr;
     std::atomic<uint64_t> txUntil_{0}, lastSent_{0}, vadUntil_{0};
     uint16_t seq_ = 0;
@@ -146,5 +168,20 @@ struct Scripted {
 Scripted& scripted();
 // Is this server id talking (ourselves included)? Set by vimp.asi; false until then.
 extern bool (*talkingFn)(int serverId);
+
+// Our own voice, for a resource that draws a voice HUD (GetVimpVoiceState). Set by vimp.asi when voice starts.
+struct State {
+    bool on = false;           // the microphone and speakers run (a resource uses voice, the player has it on)
+    bool talking = false;      // our voice is going out now
+    Mode mode = Mode::Ptt;
+    std::string key;           // the push-to-talk key's name
+    float level = 0;           // the microphone's level (RMS 0..1)
+    bool monitor = false;      // the player hears themselves (F2 test)
+    bool muted = false;        // a script muted us (MumbleSetActive(false))
+    uint64_t ackAt = 0, now = 0;  // when the server last said what became of our voice, and now (ms)
+    int heardBy = 0;           // how many players it went to
+    bool serverMuted = false;  // the server muted us (MumbleSetPlayerMuted)
+};
+extern void (*stateFn)(State& out);
 
 }  // namespace voice

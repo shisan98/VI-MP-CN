@@ -88,10 +88,11 @@ it until the window closes; `state.host` is that file, `state.hosting` the runni
 from disk while working on it, `VIMP_UI_DEVTOOLS=1` opens the inspector (debug builds), and `VIMP_UI_EVAL=<js>` runs a script once
 after the first list (for tests).
 
-Settings edits the `[vimp]` keys of config.ini: `name`, `larp`, `game` (Browse opens Windows' file picker), and
-`resolution`, `upscaler`, `quality`, `fg`, `controls`, which Connect passes to `vimp play`; empty means larp's
-default. The profile menu (top right) keeps the names in `[profiles]`: picking one sets `name`, typing a new one adds
-it. The page sends `{cmd:'settings', name, larp, game, resolution, upscaler, quality, fg, controls}`,
+Settings edits the `[vimp]` keys of config.ini: `language`, `name`, `larp`, `runtime`, `game` (Browse opens Windows'
+file picker), `auto_update` and `update_channel`. Graphics, controls and intro movies are not there: the game takes them
+from the layer's own settings (larp's F10 menu, settings.ini). Older launchers' `resolution`, `upscaler`, `quality`,
+`fg`, `controls` and `skip_intro` keys are ignored and dropped on the next save. The profile menu (top right) keeps the names in `[profiles]`: picking one sets `name`, typing a new one adds
+it. The page sends `{cmd:'settings', language, name, larp, runtime, game, auto_update, update_channel, <in-game keys>}`,
 `{cmd:'profile', name, remove}` and `{cmd:'browse', what}`; the host answers a pick with `window.vimp.picked({ what,
 path })`.
 

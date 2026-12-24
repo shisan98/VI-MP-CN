@@ -15,7 +15,7 @@ use crate::update::{dev_build, sha256_file};
 pub const MANIFEST: &str = "client.sha256";
 
 /// Relative paths inside the install folder (forward slashes, as in the zip).
-pub const TRACKED: &[&str] = &["vimp.asi", "ViceHook.dll", "loader/xinput1_4.dll"];
+pub const TRACKED: &[&str] = &["vimp.asi", "ViceHook.dll", "loader/xinput1_4.dll", "vimp_stream.dll"];
 
 pub fn manifest_path(dir: &Path) -> PathBuf {
     dir.join(MANIFEST)
@@ -79,6 +79,7 @@ pub fn tracked_key(file_name: &str) -> Option<&'static str> {
         "vimp.asi" => Some("vimp.asi"),
         "ViceHook.dll" => Some("ViceHook.dll"),
         "xinput1_4.dll" => Some("loader/xinput1_4.dll"),
+        "vimp_stream.dll" => Some("vimp_stream.dll"),
         _ => None,
     }
 }

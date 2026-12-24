@@ -95,6 +95,24 @@ fn same_path(a: &Path, b: &Path) -> bool {
     a.as_os_str().to_string_lossy().eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
 }
 
+/// Other multiplayer clients a game layer loads from the same mods folder. Two of them cannot run in one game,
+/// and a server's game files check refuses any program in mods that is not VI:MP's, so one that is there is set
+/// aside while a game of VI:MP runs and put back when it closes ([`aside_wants`]). Lower case.
+pub const OTHER_CLIENTS: &[&str] = &["americasm.asi"];
+
+/// The other multiplayer clients that are in `mods` now ([`OTHER_CLIENTS`]): each is set aside like a file under
+/// one of our names, and nothing of ours takes its place.
+pub fn aside_wants(mods: &Path) -> Vec<Want> {
+    let Ok(entries) = std::fs::read_dir(mods) else { return Vec::new() };
+    let mut found: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.file_name().is_some_and(|n| OTHER_CLIENTS.contains(&n.to_string_lossy().to_ascii_lowercase().as_str())))
+        .collect();
+    found.sort();
+    found.into_iter().map(|dst| Want { dst, existing_is_ours: false }).collect()
+}
+
 /// A file to put in, and whether whatever is already there under its name is ours (another VI:MP install,
 /// to replace and later take out) or someone else's (to keep aside and put back).
 pub struct Want {
@@ -189,6 +207,11 @@ impl Guard {
             std::fs::create_dir_all(d).map_err(|e| format!("cannot make {}: {e}", d.display()))?;
         }
         std::fs::write(&self.manifest, m.text()).map_err(|e| format!("cannot write {}: {e}", self.manifest.display()))
+    }
+
+    /// Whether a live session holds the client: a game VI:MP started still runs. Reads only, no lock.
+    pub fn in_use(&self, alive: &dyn Fn(&Session) -> bool) -> bool {
+        self.load().sessions.iter().any(alive)
     }
 
     /// Whether the manifest lists `dst` (we put it there and it is not out yet).
@@ -507,6 +530,37 @@ mod tests {
         assert_eq!(Manifest::parse(&m.text()), m);
     }
 
+    /// A larp folder AmericasM installed its client in: americasm.asi is out of the way while VI:MP plays (a
+    /// server's game files check refuses it, and two multiplayer clients cannot share a game) and back afterwards.
+    #[test]
+    fn another_multiplayer_client_is_set_aside_while_vimp_plays() {
+        let d = tmp("aside");
+        let mods = d.join("mods");
+        let g = Guard::new(d.join("mods-installed.txt"));
+        copy_in(&mods.join("AmericasM.asi"), b"americasm");
+        copy_in(&mods.join("americasm.asi.sig.json"), b"{}");
+        copy_in(&mods.join("mymenu.asi"), b"a mod the server may allow");
+        let aside = aside_wants(&mods);
+        assert_eq!(aside.len(), 1, "only the other client, whatever its letters' case");
+        let mut wants = vec![Want { dst: mods.join("vimp.asi"), existing_is_ours: true }];
+        wants.extend(aside);
+        g.prepare(&wants, A, &|_| true).unwrap();
+        copy_in(&mods.join("vimp.asi"), b"vimp");
+        assert!(!mods.join("AmericasM.asi").exists(), "not where the layer loads it from");
+        assert!(mods.join("AmericasM.asi.vimp-saved").is_file());
+        assert!(mods.join("mymenu.asi").is_file() && mods.join("americasm.asi.sig.json").is_file(), "nothing else is touched");
+        // A second game of VI:MP while the first runs finds nothing more to set aside.
+        assert!(aside_wants(&mods).is_empty());
+
+        let r = g.release(A, &|_| true).unwrap();
+        assert_eq!(r.restored, vec![mods.join("AmericasM.asi")]);
+        assert_eq!(std::fs::read(mods.join("AmericasM.asi")).unwrap(), b"americasm");
+        assert!(!mods.join("vimp.asi").exists() && !mods.join("AmericasM.asi.vimp-saved").exists());
+        assert!(!g.manifest.exists());
+        assert!(aside_wants(&d.join("no-such-folder")).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn puts_in_then_takes_out_and_restores_what_was_there() {
         let d = tmp("cycle");
@@ -553,6 +607,20 @@ mod tests {
         // The second ends.
         assert_eq!(g.release(B, &|_| true).unwrap().removed, vec![mods.join("vimp.asi")]);
         assert!(!mods.join("vimp.asi").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn in_use_while_a_live_session_holds_the_client() {
+        let d = tmp("inuse");
+        let mods = d.join("mods");
+        let g = Guard::new(d.join("mods-installed.txt"));
+        assert!(!g.in_use(&|_| true), "no manifest: no game");
+        g.prepare(&[Want { dst: mods.join("vimp.asi"), existing_is_ours: true }], A, &|_| true).unwrap();
+        assert!(g.in_use(&|_| true));
+        assert!(!g.in_use(&|s| *s != A), "its process is gone");
+        g.release(A, &|_| true).unwrap();
+        assert!(!g.in_use(&|_| true));
         let _ = std::fs::remove_dir_all(&d);
     }
 

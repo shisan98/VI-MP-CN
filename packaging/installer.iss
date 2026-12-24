@@ -32,9 +32,17 @@ AppPublisher=VI:MP
 AppPublisherURL=https://vimp.app
 AppSupportURL=https://discord.gg/PAAVfqVw6M
 AppUpdatesURL=https://vimp.app/download
+; Full version resource (Properties > Details), like the programs' (packaging/winres.rs): an installer with an
+; empty company, copyright or product version is one more "unknown program" sign to antivirus heuristics.
 VersionInfoVersion={#NumVersion}
+VersionInfoTextVersion={#Version}
 VersionInfoProductName=VI:MP
+VersionInfoProductVersion={#NumVersion}
+VersionInfoProductTextVersion={#Version}
+VersionInfoCompany=VI:MP contributors
+VersionInfoCopyright=Copyright (C) 2026 VI:MP contributors. License: GPL-3.0-or-later.
 VersionInfoDescription=VI:MP installer
+AppCopyright=Copyright (C) 2026 VI:MP contributors
 DefaultDirName={autopf}\VI-MP
 DefaultGroupName=VI-MP
 DisableProgramGroupPage=yes

@@ -5,11 +5,12 @@
 // - A hang: Watch is fed the time our pass last started (the "beat") by a thread of its own. It says STUCK once the
 //   beat is hang_log_ms old, STILL every repeatMs while it stays old, and OVER when a pass runs again.
 // - The previous session: previousExcerpt cuts the end of the last session's log, whole lines only, to send it to
-//   a server that keeps its players' logs (logup.h) when that session did not end cleanly.
+//   the same server (logup.h) when that session did not end cleanly and its file origin is known.
 //
 // Log lines start "crash:", "hang:" and "log:". VI:MP's own.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -82,6 +83,75 @@ struct Watch {
     uint64_t standing(uint64_t now) const { return stuck && now > stuckBeat ? now - stuckBeat : 0; }
 };
 
+// Local provenance only: one server scope plus the OS identity of the actual log file.
+struct LogIdentity {
+    uint64_t volume = 0;
+    std::array<uint8_t, 16> index{};
+    uint64_t created = 0;
+};
+
+inline std::string originPrefix(const std::string& scope) {
+    return scope.empty() ? std::string() : "VI:MP crash origin 1 " + scope + " ";
+}
+
+inline std::string logIdentityLine(LogIdentity file) {
+    if (!file.created) return {};
+    std::string index;
+    bool present = false;
+    constexpr char hex[] = "0123456789abcdef";
+    for (uint8_t b : file.index) {
+        present |= b != 0;
+        index += hex[b >> 4];
+        index += hex[b & 15];
+    }
+    if (!present) return {};
+    return std::to_string(file.volume) + ":" + index + ":" + std::to_string(file.created) + "\n";
+}
+
+inline std::string originLine(const std::string& scope, LogIdentity file) {
+    const auto prefix = originPrefix(scope);
+    const auto id = logIdentityLine(file);
+    return prefix.empty() || id.empty() ? std::string() : prefix + id;
+}
+
+// A second, local-only marker line. Intent is not proof of clean shutdown or of joining the new server.
+inline std::string switchIntentLine(LogIdentity file) {
+    const auto id = logIdentityLine(file);
+    return id.empty() ? std::string() : "VI:MP switch intent 1 " + id;
+}
+inline constexpr char switchCloseMessage[] = "lobby: the game closes for the server picked";
+
+template <typename Read>
+inline bool switchWasLast(const std::string& marker, LogIdentity file, Read read) {
+    const auto expected = switchIntentLine(file);
+    if (expected.empty() || marker != expected) return false;
+    const auto tail = read(1024);
+    if (tail.empty() || tail.back() != '\n') return false;
+    const auto end = tail.size() - 1;
+    const auto nl = end > 0 ? tail.rfind('\n', end - 1) : std::string::npos;
+    const auto start = nl == std::string::npos ? 0 : nl + 1;
+    std::string line = tail.substr(start, end - start);
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    const auto stamp = line.find("] ");
+    return !line.empty() && line.front() == '[' && stamp != std::string::npos &&
+           line.compare(stamp + 2, std::string::npos, switchCloseMessage) == 0;
+}
+
+inline bool originHasScope(const std::string& marker, const std::string& scope) {
+    const auto prefix = originPrefix(scope);
+    return !prefix.empty() && marker.compare(0, prefix.size(), prefix) == 0;
+}
+
+inline bool mayOpenPrevious(bool joined, bool unclean, bool upload, bool previousUpload,
+                            const std::string& marker, const std::string& scope) {
+    return joined && unclean && upload && previousUpload && originHasScope(marker, scope);
+}
+
+inline bool originMatches(const std::string& marker, const std::string& scope, LogIdentity file) {
+    const auto expected = originLine(scope, file);
+    return !expected.empty() && marker == expected;
+}
+
 // The last `maxBytes` of a log `text` as whole lines (a cut first line is dropped), ending with '\n'.
 inline std::string previousExcerpt(const std::string& text, size_t maxBytes) {
     if (text.empty() || maxBytes == 0) return std::string();
@@ -99,13 +169,11 @@ inline std::string previousExcerpt(const std::string& text, size_t maxBytes) {
     return out;
 }
 
-// The last line of a log text (no '\n'), for the line that says how the previous session ended.
-inline std::string lastLine(const std::string& text) {
-    size_t end = text.size();
-    while (end && (text[end - 1] == '\n' || text[end - 1] == '\r')) --end;
-    size_t start = text.rfind('\n', end ? end - 1 : 0);
-    start = start == std::string::npos || end == 0 ? 0 : start + 1;
-    return start < end ? text.substr(start, end - start) : std::string();
+// The reader is lazy: check the exact file and endpoint before it can read any payload.
+template <typename Read>
+inline std::string readAttributedTail(const std::string& marker, const std::string& scope, LogIdentity file, size_t maxBytes, Read read) {
+    if (!maxBytes || !originMatches(marker, scope, file)) return {};
+    return previousExcerpt(read(maxBytes), maxBytes);
 }
 
 }  // namespace crashlog

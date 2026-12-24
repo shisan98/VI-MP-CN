@@ -103,7 +103,18 @@ void rawLine(const char* fmt, ...) {
     FlushFileBuffers(g_out);
 }
 
+// True while this thread is in onCrash. After ViceHook reloads its plugins (`reload` in its console), the old vimp.asi can stay
+// loaded next to the new one, and each copy's keepFilter puts its onCrash on top and keeps the other's as the one
+// before it: A -> B -> A -> ... until the stack runs out (0xC00000FD, blamed on vimp.asi, seen with 0.3.5-beta.8).
+// A filter that comes back to itself ends the chain there.
+thread_local bool t_inCrash = false;
+
 LONG WINAPI onCrash(EXCEPTION_POINTERS* e) {
+    if (t_inCrash) return EXCEPTION_CONTINUE_SEARCH;
+    t_inCrash = true;
+    struct Leave {
+        ~Leave() { t_inCrash = false; }
+    } leave;
     if (e && e->ExceptionRecord && InterlockedExchange(&g_crashed, 1) == 0) {
         const EXCEPTION_RECORD& r = *e->ExceptionRecord;
         uint32_t code = static_cast<uint32_t>(r.ExceptionCode);

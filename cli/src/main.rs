@@ -4,9 +4,11 @@
 //! - `vimp install` / `remove` / `status`: the client (ViceHook.dll, vimp.asi, vimp.ini) in the game layer's mods
 //!   folder. The layer is larp (or a fork of it), VIctory (Raptor...) or Darner, found in the folder config `larp`
 //!   names, or a custom command (runtime.rs).
-//! - `vimp play [server]`: installs (only for as long as the game runs: modguard.rs), then starts the layer with the graphics asked for and the server, name and
-//!   mode (freeroam by default) for the client. A launcher passes its own graphics as LARP_* variables
-//!   (they are kept) or as flags; `vimp` adds the multiplayer part.
+//! - `vimp play [server]`: installs (for good, or only while the game runs when another mod is in the way:
+//!   modguard.rs), then starts the layer with the server,
+//!   name and mode (freeroam by default) for the client. Graphics and controls stay the layer's own (its menu and
+//!   settings.ini; a launcher's LARP_* variables are kept); intro movies are always skipped (-skipToIIS); `vimp` adds
+//!   only the multiplayer part.
 //! - `vimp host` / `bots`: vimp-server and vimp-bot, beside vimp.exe.
 //! - `vimp update`: the latest release from GitHub, put beside vimp.exe (update.rs). The window checks on
 //!   opening (config `auto_update`: auto, notify or off; `update_channel`: stable or beta).
@@ -16,19 +18,30 @@
 #[cfg(windows)]
 mod audio;
 mod client_digest;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod diag;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod discord;
+mod gamelink;
 mod hostcfg;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod hub;
 mod ini;
 mod link;
+mod loadscreen;
 mod locales;
 mod masterlist;
 mod modguard;
+mod news;
 mod rescache;
+mod streamcache;
 mod runtime;
 mod update;
+mod update_health;
 #[cfg(windows)]
 mod nui;
+#[cfg(windows)]
+mod nui_surface;
 #[cfg(windows)]
 mod window;
 
@@ -48,19 +61,21 @@ vimp: VI:MP for larp, its forks, VIctory and Darner (GTA VI multiplayer)
   vimp                                   the window: servers on this PC, the network and saved ones
   vimp vimp://connect/<host[:port]>      the window, on that server (how a vimp:// link opens VI:MP)
   vimp servers [--json] [--timeout ms]   saved servers, with name, players and ping
+  vimp servers [--public] --tsv          the same (and the public list) as the in-game list (F2) reads it
   vimp servers add <name> <host[:port]>
   vimp servers remove <name>
   vimp info <host[:port]> [--json]       ask one server
   vimp install [--larp DIR]              copy ViceHook.dll, vimp.asi (and vimp.ini once) into the layer's mods,
-                                         until `vimp remove` or the end of the next game `vimp play` starts
+                                         where they stay until `vimp remove`: the game opened from the layer's
+                                         own launcher loads VI:MP offline, and F2 picks a server
   vimp remove  [--larp DIR]              take them out (and put back what `vimp play` set aside)
   vimp status  [--larp DIR] [--json]     is VI:MP installed there, and up to date?
   (--larp DIR: the game layer's folder or program: larp, a larp fork, VIctory or Darner; --runtime
    auto|larp|victory|darner|custom picks one: `vimp config runtime ...`; custom also needs runtime_command,
    with {game} for the game exe, and runtime_mods)
-  vimp play [server] [options]           install, then start the game connected; when it closes, the client
-                                         comes out of the layer's mods again (a game opened without VI:MP
-                                         then runs without it)
+  vimp play [server] [options]           install, then start the game connected. The client stays in the
+                                         layer's mods after (offline until F2 picks a server), unless another
+                                         mod's files had to be set aside for it: then it comes out again
   vimp host [--lan] [--port 7788] [--name N] [--spawn x,y,z[,h]] [--max 32] [--password P] [--cfg FILE]
                                          run vimp-server here (--cfg: a server.cfg, e.g. the window's Host server one)
   vimp bots [vimp-bot options]           run vimp-bot here (test players)
@@ -80,38 +95,40 @@ vimp: VI:MP for larp, its forks, VIctory and Darner (GTA VI multiplayer)
 play options:
   server               a saved name, host or host:port (default: config server, else 127.0.0.1:7788)
   --larp DIR           the layer's folder (bin\\larp.exe, victory.exe...)  --game EXE   game_scarlett_master.exe
-  --runtime F          auto (default), larp, victory, darner or custom
+  --runtime F          auto (default), larp, victory, bogdy, suspect, darner or custom
   --name NAME          your name over your head (default: config name, else this PC's name)
   --password P         the server's password, for a locked server
+  --match-version      if the server does not let this version in, install the server's (stable or beta) and
+                       play with it, as `vimp update --to` does. Without it, play says so and starts nothing
+  --after-pid N        wait for that process (the game that asked for this start) to close first
+  --known-server       this PC played on the server before per-server keys (the launcher knows): a game with
+                       server_keys=1 says its install's key there too, to keep its license (docs/SERVER-KEYS.md)
   --freeroam | --story freeroam (default): the client turns the story off and starts you where the
                        server says; story: your save as it is
-  --resolution WxH     e.g. 2560x1440 or 4k      --fps N        frame rate cap
-  --upscaler off|dlss|fsr|dittosr                --quality native|quality|balanced|performance|...
-  --fg off|2x|3x|4x    frame generation          --fg-gen dlss|fsr|mvfg|ditto
-  --controls mnk|pad   --console x|s             --data DIR --cache DIR   the layer's save and cache folders
-  --save               freeroam starting from your save (default in freeroam: no save game, a data
-                       folder of VI:MP's own, <larp>\\vimp\\<name>\\data or, for VIctory and Darner,
-                       %LOCALAPPDATA%\\ViMP\\<layer>\\<name>\\data, made once from the layer's without the
-                       saves; settings and profile kept, the game's autosaves there cleared on every
-                       start, your story is never touched)
+  --console x|s        --data DIR --cache DIR   the layer's save and cache folders
+  --save               freeroam starting from your save (default in freeroam: a new game, its prologue
+                       ended, in a data folder of VI:MP's own, <larp>\\vimp\\<name>\\data or, for VIctory,
+                       Darner and a layer built from its source, %LOCALAPPDATA%\\ViMP\\<layer>\\<name>\\data,
+                       made once from the layer's data. On native macOS the default outside the runtime is
+                       ~/Library/Application Support/ViMP/<layer>/<name>/data unless LOCALAPPDATA is set.
+                       Old profiles inside a source workspace are not moved; choose another name or copy
+                       the old profile out and use --save --data <copied data folder>.
+                       Fresh data starts without saves; settings and profile kept, its saves are cleared on
+                       every start; your story is never touched)
   --set KEY=VALUE      any variable for the game (LARP_PERF_OVERLAY=1...)
-  --vimp key=value     any client setting of vimp.ini for this start (debug=0, tags=0...)
+  --vimp key=value     any client setting of vimp.ini for this start (debug=0, ui_scale=1.25...)
   --log FILE           the layer's output (default: <folder>\\vimp-play-<name>.log; -2, -3... if in use)
   --wait               stay until the game ends (a launcher can then stop it by stopping vimp)
   --no-install         start without copying the client (nor taking it out after)
-  --no-skip-intro      keep the game's startup logos and intro movies (default: skipped with the game's
-                       -skipToIIS, larp and its forks; `vimp config skip_intro off` keeps them every time)
   --dry-run            print what would start, start nothing
   -- ARGS              more arguments for the layer's `run` (e.g. --stream-budget 4096); a second `--`
                        starts the game's own
-Ray tracing: larp always uses the host's on NVIDIA; there is no switch.
-The graphics options are larp's and Darner's (LARP_*, DARNER_*); VIctory forks take their own with --set.
+Graphics and controls are the layer's own: set them in its menu (larp's F10) or its settings.ini, as when
+it starts by itself. VI:MP passes none of its own; what VODKA's launcher or AmericasLauncher / options.ini hands
+the game at each start (output resolution, console, frame rate, stream budget, FSR FG version, vsync, tearing) is
+passed as it would. --set passes a layer variable. Intro movies are always skipped: larp and its forks get the
+game's own -skipToIIS as its first argument (a game that ignores it plays them).
 ";
-
-/// A config value that turns something off: off, 0, false or no.
-fn is_off(v: &str) -> bool {
-    matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no")
-}
 
 fn fail(msg: impl AsRef<str>) -> ExitCode {
     eprintln!("vimp: {}", msg.as_ref());
@@ -182,6 +199,12 @@ impl Ctx {
     fn asi(&self) -> Option<PathBuf> {
         let d = exe_dir();
         self.find("asi", &[d.join("vimp.asi"), d.join("mods").join("vimp.asi"), d.join(r"..\..\build\client\Release\vimp.asi")])
+    }
+
+    /// vimp_stream.dll (a server's streamed files, client/vimp_stream.cpp): beside vimp.exe, or the repo's build.
+    fn stream_dll(&self) -> Option<PathBuf> {
+        let d = exe_dir();
+        self.find("stream_dll", &[d.join("vimp_stream.dll"), d.join(r"..\..\build\client\Release\vimp_stream.dll")])
     }
 
     fn vicehook(&self) -> Option<PathBuf> {
@@ -302,9 +325,16 @@ fn client_targets(ctx: &Ctx, rt: &Runtime) -> Vec<(&'static str, Option<PathBuf>
         client_files(ctx).into_iter().map(|(name, src)| (name, src, rt.mods.join(name))).collect();
     if rt.loader {
         v.push((LOADER, ctx.loader(), loader_path(rt)));
+    } else if let Some(src) = ctx.stream_dll() {
+        // A layer whose mods folder loads DLLs as the game starts (larp and its forks): servers' streamed files.
+        // Only when there is one to copy: a build without it plays as before, without streamed files.
+        v.push((STREAM_DLL, Some(src), rt.mods.join(STREAM_DLL)));
     }
     v
 }
+
+/// The DLL that gives the game a server's streamed files (client/vimp_stream.cpp), in the layer's mods.
+const STREAM_DLL: &str = "vimp_stream.dll";
 
 /// What the client in the layer's mods looks like, without changing anything: one word per file for people
 /// (`ready`, `missing`, `other version`, `not from this release`, `installed`), and whether Connect can fix.
@@ -415,6 +445,21 @@ fn install(ctx: &Ctx, rt: &Runtime, strict: bool) -> Result<Vec<String>, String>
         .collect())
 }
 
+/// Writes where this vimp.exe is into the layer's vimp.ini (`nui_host`): a game opened from the layer's own launcher,
+/// not through `vimp play`, finds it there to list servers (F2) and to show resource pages.
+fn note_host(rt: &Runtime) {
+    let Ok(me) = std::env::current_exe() else { return };
+    let path = rt.mods.join("vimp.ini");
+    let mut ini = Ini::load(&path);
+    let me = me.display().to_string();
+    if ini.get("vimp", "nui_host").as_deref() != Some(me.as_str()) {
+        ini.set("vimp", "nui_host", &me);
+        if let Err(e) = ini.save(&path) {
+            println!("  cannot write nui_host to {}: {e}", path.display());
+        }
+    }
+}
+
 // ---- the client only while VI:MP plays (modguard.rs) ----------------------------------------------
 
 /// The manifest of what `vimp play` put in a layer's mods: beside config.ini.
@@ -425,7 +470,8 @@ fn mods_guard() -> modguard::Guard {
 /// The files `vimp play` puts in for this layer, each with whether what is there now under its name is ours.
 /// vimp.asi is always ours; ViceHook's loader is ours when it is ViceHook's (a foreign one is refused before
 /// anything); ViceHook.dll is ours when it came with a vimp.asi of an install the manifest does not list (an
-/// older VI:MP, or `vimp install`), else it is another mod's and is kept aside until the game ends.
+/// older VI:MP, or `vimp install`), else it is another mod's and is kept aside until the game ends. Another
+/// multiplayer client in the same mods (`modguard::OTHER_CLIENTS`) is kept aside too.
 fn client_wants(ctx: &Ctx, rt: &Runtime, guard: &modguard::Guard) -> Vec<modguard::Want> {
     let asi = rt.mods.join("vimp.asi");
     let old_install = asi.is_file() && !guard.records(&asi);
@@ -433,13 +479,42 @@ fn client_wants(ctx: &Ctx, rt: &Runtime, guard: &modguard::Guard) -> Vec<modguar
         .into_iter()
         .map(|(name, _, dst)| {
             let existing_is_ours = match name {
-                "vimp.asi" => true,
+                "vimp.asi" | STREAM_DLL => true,
                 LOADER => is_our_loader(&dst),
                 _ => old_install,
             };
             modguard::Want { dst, existing_is_ours }
         })
+        // Another multiplayer client in the same mods (AmericasM's americasm.asi): aside until the game ends.
+        .chain(modguard::aside_wants(&rt.mods))
         .collect()
+}
+
+/// Waits (60 s at most) for the game that asked for this start to close, then for the guard of a game started the old
+/// way to take its files out (20 s at most), so the new game neither runs beside it nor loses the files it is given.
+fn wait_for_exit(pid: u32) {
+    let s = modguard::Session::of(pid);
+    let start = Instant::now();
+    if modguard::alive(&s) {
+        println!("  waiting for the game that asked for this (pid {pid}) to close");
+    }
+    while modguard::alive(&s) && start.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    // Its exit is seen before Windows has let go of its files.
+    std::thread::sleep(Duration::from_secs(2));
+    let start = Instant::now();
+    while game_running() && start.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Whether the client stays in the layer's mods after the game (install once): a game opened later from the layer's
+/// own launcher then loads VI:MP too, offline until the player picks a server (F2). Not when something of someone
+/// else's would have to be set aside for it (another mod's ViceHook.dll, another multiplayer client), nor while a
+/// game started the old way still holds the files: then the guard takes them out after the game, as before.
+fn stays_installed(ctx: &Ctx, rt: &Runtime, guard: &modguard::Guard) -> bool {
+    !guard.in_use(&modguard::alive) && client_wants(ctx, rt, guard).iter().all(|w| w.existing_is_ours || !w.dst.exists())
 }
 
 /// Takes out what a VI:MP game that is gone left in (vimp.exe closed early, crashed, the PC restarted...).
@@ -448,6 +523,12 @@ fn mods_cleanup() -> Vec<String> {
         Ok(r) => r.lines(),
         Err(e) => vec![e],
     }
+}
+
+/// Whether a game VI:MP started still runs: someone alive (the guard, or a `vimp play` starting) holds the client.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn game_running() -> bool {
+    mods_guard().in_use(&modguard::alive)
 }
 
 /// Ctrl+C or a closed console while `vimp play` holds the client and the guard does not yet: take it out.
@@ -563,8 +644,10 @@ fn cmd_install(ctx: &Ctx, a: &mut Args) -> ExitCode {
     a.done();
     match install(ctx, &rt, false) {
         Ok(notes) => {
+            note_host(&rt);
             println!("VI:MP in {} ({})", rt.mods.display(), rt.label());
             notes.iter().for_each(|n| println!("  {n}"));
+            println!("  it stays there: start the game from {}'s own launcher and press F2 to pick a server", rt.label());
             ExitCode::SUCCESS
         }
         Err(e) => fail(e),
@@ -588,7 +671,7 @@ fn cmd_remove(ctx: &Ctx, a: &mut Args) -> ExitCode {
         }
         Err(e) => return fail(e),
     };
-    let mut files: Vec<PathBuf> = ["ViceHook.dll", "vimp.asi", "vimp.ini"].iter().map(|f| rt.mods.join(f)).collect();
+    let mut files: Vec<PathBuf> = ["ViceHook.dll", "vimp.asi", "vimp.ini", STREAM_DLL].iter().map(|f| rt.mods.join(f)).collect();
     files.retain(|f| !restored.contains(f));
     // The loader only if it is ours (another mod may have put an xinput1_4.dll there).
     if is_our_loader(&loader_path(&rt)) {
@@ -638,7 +721,10 @@ fn cmd_status(ctx: &Ctx, a: &mut Args) -> ExitCode {
     let installed = asi != "missing" && vh != "missing" && (loader == "not needed" || loader != "missing" && loader != "foreign");
     if json {
         println!(
-            "{{\"larp\":{},\"runtime\":\"{}\",\"mods\":{},\"installed\":{installed},\"vimp_asi\":\"{asi}\",\"vicehook\":\"{vh}\",\"loader\":\"{loader}\",\"ini\":{}}}",
+            "{{\"version\":{},\"channel\":\"{}\",\"pinned\":{},\"larp\":{},\"runtime\":\"{}\",\"mods\":{},\"installed\":{installed},\"vimp_asi\":\"{asi}\",\"vicehook\":\"{vh}\",\"loader\":\"{loader}\",\"ini\":{}}}",
+            jstr(&update::current()),
+            update::channel(ctx.get("update_channel")),
+            pinned(ctx).is_some(),
             jstr(&rt.root.display().to_string()),
             rt.family.word(),
             jstr(&mods.display().to_string()),
@@ -658,6 +744,39 @@ fn cmd_status(ctx: &Ctx, a: &mut Args) -> ExitCode {
 }
 
 // ---- servers ------------------------------------------------------------------------------------
+
+/// `vimp stream-fetch`: the server's streamed files changed while the game runs (KIND_STREAM_CHANGED). Downloads
+/// the new list into the stream cache as `vimp play` does, keeping the folders the game reads from, and says on
+/// stdout, one line: `ready<TAB>folder<TAB>revision`, `none`, or `error<TAB>why`. The server and its password are
+/// the game's own (VIMP_SERVER, VIMP_PASSWORD: the game started this and passes its environment on).
+fn cmd_stream_fetch() -> ExitCode {
+    let server = std::env::var("VIMP_SERVER").unwrap_or_default();
+    let password = std::env::var("VIMP_PASSWORD").ok().filter(|p| !p.is_empty());
+    let Some(addr) = resolve(&server) else {
+        println!("error\tcannot resolve the server ({server})");
+        return ExitCode::from(1);
+    };
+    match streamcache::fetch_live(&addr, &server, password.as_deref(), &streamcache::base()) {
+        Ok(d) => match (d.unreachable, d.ready) {
+            (Some(why), _) => {
+                println!("error\tthe server did not answer ({why})");
+                ExitCode::from(1)
+            }
+            (None, Some((dir, rev))) => {
+                println!("ready\t{}\t{}", dir.display(), vimp_proto::sha256::hex(&rev));
+                ExitCode::SUCCESS
+            }
+            (None, None) => {
+                println!("none");
+                ExitCode::SUCCESS
+            }
+        },
+        Err(e) => {
+            println!("error\t{e}");
+            ExitCode::from(1)
+        }
+    }
+}
 
 fn resolve(addr: &str) -> Option<SocketAddr> {
     let a = if addr.contains(':') { addr.to_string() } else { format!("{addr}:{DEFAULT_PORT}") };
@@ -774,8 +893,13 @@ fn cmd_servers(ctx: &mut Ctx, a: &mut Args) -> ExitCode {
         _ => {}
     }
     let json = a.flag("--json");
+    let tsv = a.flag("--tsv");
+    let public = a.flag("--public");
     let timeout = Duration::from_millis(a.opt("--timeout").and_then(|t| t.parse().ok()).unwrap_or(1200));
     a.done();
+    if tsv {
+        return servers_for_game(ctx, public, timeout);
+    }
     let list = saved_servers(ctx);
     let addrs: Vec<Option<SocketAddr>> = list.iter().map(|(_, v)| resolve(v)).collect();
     let got = ask(&addrs.iter().flatten().copied().collect::<Vec<_>>(), timeout);
@@ -795,6 +919,45 @@ fn cmd_servers(ctx: &mut Ctx, a: &mut Args) -> ExitCode {
         println!("[{}]", rows.join(","));
     } else {
         rows.iter().for_each(|r| println!("{r}"));
+    }
+    ExitCode::SUCCESS
+}
+
+/// `vimp servers [--public] --tsv`: what the in-game server list (F2 > Servers, client/lobby.h) shows, one server per
+/// line, fields split by tabs: group (`saved` or `public`), label, address, online (1/0), name, players, max players,
+/// ping in ms, same protocol (1/0), password (1/0), official (1/0). Tabs and line breaks in names become spaces.
+fn servers_for_game(ctx: &Ctx, public: bool, timeout: Duration) -> ExitCode {
+    let mut rows: Vec<(&str, String, String, bool, bool)> =
+        ctx.cfg.pairs("servers").into_iter().map(|(label, addr)| ("saved", label, addr, false, false)).collect();
+    if public {
+        match masterlist::fetch(&masterlist::url(ctx.get("masterlist"))) {
+            Ok(list) => {
+                for l in list {
+                    if !rows.iter().any(|r| r.2.eq_ignore_ascii_case(&l.addr)) {
+                        rows.push(("public", l.name.clone(), l.addr.clone(), l.locked, l.official));
+                    }
+                }
+            }
+            Err(e) => eprintln!("vimp: the public list: {e}"),
+        }
+    }
+    let addrs: Vec<Option<SocketAddr>> = rows.iter().map(|r| resolve(&r.2)).collect();
+    let got = ask(&addrs.iter().flatten().copied().collect::<Vec<_>>(), timeout);
+    let clean = |t: &str| t.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().to_string();
+    for ((group, label, addr, locked, official), sa) in rows.iter().zip(&addrs) {
+        let r = sa.and_then(|s| got.get(&s));
+        let (online, name, players, max, ping, same) = match r {
+            Some((i, rtt)) => (1, clean(&i.name), i.players, i.max, *rtt, i.version == VERSION),
+            None => (0, String::new(), 0, 0, 0, false),
+        };
+        println!(
+            "{group}\t{}\t{}\t{online}\t{name}\t{players}\t{max}\t{ping}\t{}\t{}\t{}",
+            clean(label),
+            clean(addr),
+            same as u8,
+            *locked as u8,
+            *official as u8
+        );
     }
     ExitCode::SUCCESS
 }
@@ -838,9 +1001,23 @@ fn server_address(ctx: &Ctx, given: Option<String>) -> String {
 
 /// The game exe: --game, the config's, the one the layer knows (larp's game-dir.txt, Raptor's game-path.txt).
 fn game_exe(ctx: &Ctx, rt: &Runtime, given: Option<String>) -> Result<PathBuf, String> {
-    if let Some(g) = given.or_else(|| ctx.get("game")) {
+    if let Some(g) = given {
         let p = PathBuf::from(g);
         return if p.is_file() { Ok(p) } else { Err(format!("{} not found", p.display())) };
+    }
+    // The config's, unless it is gone (the game moved): then the one the layer knows, as if none were set.
+    if let Some(g) = ctx.get("game") {
+        let p = PathBuf::from(&g);
+        if p.is_file() {
+            return Ok(p);
+        }
+        match rt.known_game().or_else(|| std::env::var_os("VIMP_GAME").map(PathBuf::from).filter(|p| p.is_file())) {
+            Some(found) => {
+                println!("  the game set in config ({g}) is not there any more: {} instead", found.display());
+                return Ok(found);
+            }
+            None => return Err(format!("{} not found", p.display())),
+        }
     }
     if let Some(p) = rt.known_game() {
         Ok(p)
@@ -858,8 +1035,47 @@ fn quote(s: &str) -> String {
     format!("\"{s}\"")
 }
 
+/// `vimp play` flags older launchers and scripts passed for graphics, controls and intro movies. The game takes
+/// those from the layer's own settings now: they are taken and left out, so an old shortcut still starts.
+const OLD_PLAY_OPTIONS: [&str; 7] = ["--resolution", "--fps", "--upscaler", "--quality", "--fg", "--fg-gen", "--controls"];
+
+/// The version of a server that does not let this VI:MP in (it is older than its vimp_min_client_version), as
+/// (its version, the oldest it lets in). None: it lets it in, does not answer over HTTP, or says no least version
+/// (it takes any, or it is older than this check, and so not newer than this VI:MP).
+fn too_old_for(info: &str, cur: &str) -> Option<(String, String)> {
+    let j = update::Json::parse(info.trim())?;
+    let min = j.str("minClient")?;
+    let version = j.str("server").and_then(|s| s.strip_prefix("VI:MP ")).unwrap_or(min);
+    // Both go in a message and one is installed: only what reads as a version counts.
+    vimp_proto::version_cmp(version, "0.0.0")?;
+    (vimp_proto::version_cmp(cur, min)? == std::cmp::Ordering::Less).then(|| (version.to_string(), min.to_string()))
+}
+
+/// `vimp play --match-version`: installs the server's version over this one, then runs the same command with it.
+fn play_with(version: &str) -> ExitCode {
+    if update::dev_build(&exe_dir()) {
+        return fail(format!("the server wants VI:MP {version}, and this vimp.exe was built from the repo, so it does not switch versions"));
+    }
+    println!("The server runs VI:MP {version}: switching to it.");
+    let done = cmd_pick(&mut Ctx::load(), Some(version.to_string()), false, false, true);
+    if done != ExitCode::SUCCESS {
+        return done;
+    }
+    // The new vimp.exe is in this one's place. Without the flag: it switches once at most.
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    if let Some(i) = args[..end].iter().position(|a| a == "--match-version") {
+        args.remove(i);
+    }
+    let exe = exe_dir().join(if cfg!(windows) { "vimp.exe" } else { "vimp" });
+    match Command::new(exe).args(args).status() {
+        Ok(s) => ExitCode::from(s.code().unwrap_or(1).clamp(0, 255) as u8),
+        Err(e) => fail(format!("VI:MP {version} is installed, but it does not start: {e}")),
+    }
+}
+
 fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
-    // The flags, by the layers' common names (RESOLUTION...); each becomes the layer's own variable below.
+    // The flags, by the layers' common names (DATA_DIR...); each becomes the layer's own variable below.
     let mut flags: Vec<(String, String)> = Vec::new();
     let mut put = |k: &str, v: String| flags.push((k.to_string(), v));
     let mut set: Vec<(String, String)> = Vec::new();
@@ -871,7 +1087,15 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     let name = a.opt("--name").or_else(|| ctx.get("name")).or_else(|| std::env::var("COMPUTERNAME").ok());
     let story = a.flag("--story");
     let freeroam = a.flag("--freeroam") || !story;
-    let console = a.opt("--console").unwrap_or_else(|| ctx.get("console").unwrap_or_else(|| "x".into()));
+    // What the layer's own launcher would pass (VODKA: its resolution and console profile; AmericasLauncher:
+    // LarpCity's OneClickCnfConsole and <root>\options.ini, see Runtime::launcher_choices): the game must start
+    // as when the player opens it from there unless VI:MP's own `--console` or config `console` overrides it.
+    let chosen = rt.launcher_choices();
+    let console = a
+        .opt("--console")
+        .or_else(|| ctx.get("console").filter(|c| !c.eq_ignore_ascii_case("auto")))
+        .or_else(|| chosen.console.clone())
+        .unwrap_or_else(|| "x".into());
     // One log per player: a second game on this PC must not fight the first one for it.
     let log = a.opt("--log").map(PathBuf::from).unwrap_or_else(|| rt.root.join(format!("vimp-play-{}.log", file_word(name.as_deref()))));
     let wait = a.flag("--wait");
@@ -879,32 +1103,20 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     let no_install = a.flag("--no-install");
     let keep_save = a.flag("--save");
     let fresh = a.flag("--fresh") || (freeroam && !keep_save);
-    if let Some(v) = a.opt("--resolution") {
-        put("RESOLUTION", v);
+    // A new game: no story, so no texts, calls or objectives (but the prologue locks the pause map).
+    // --new-game and --base-save are old flags: taken and left out.
+    a.flag("--new-game");
+    if a.flag("--base-save") {
+        println!("  --base-save: left out, VI:MP no longer comes with a save; --save starts from your own");
     }
-    if let Some(v) = a.opt("--fps") {
-        put("FRAME_RATE", v);
+    // Fresh asked, but the layer's data folder is not known: the game plays from the player's own save.
+    let mut own_save = false;
+    let old: Vec<&str> = OLD_PLAY_OPTIONS.iter().copied().filter(|f| a.opt(f).is_some()).collect();
+    if !old.is_empty() {
+        println!("  {}: left out, the game takes these from {}'s own settings", old.join(", "), rt.label());
     }
-    let upscaler = a.opt("--upscaler");
-    if let Some(v) = &upscaler {
-        put("UPSCALER", v.clone());
-    }
-    if let Some(v) = a.opt("--quality") {
-        put("UPSCALER_SCALE", v);
-    }
-    let fg = a.opt("--fg");
-    let fg_gen = a.opt("--fg-gen");
-    match fg.as_deref() {
-        Some("off") => put("FRAME_GENERATION", String::new()),
-        Some(v) => {
-            put("FRAME_GENERATION", v.to_string());
-            put("FRAME_GENERATOR", fg_gen.clone().unwrap_or_else(|| "dlss".into()));
-        }
-        None => {}
-    }
-    if let Some(v) = a.opt("--controls") {
-        put("PROMPTS", if v == "mnk" { "keys".into() } else { "xbox".into() });
-        put("CONTROLS", v);
+    if a.flag("--no-skip-intro") {
+        println!("  --no-skip-intro: left out, intro movies are always skipped");
     }
     if let Some(v) = a.opt("--data") {
         put("DATA_DIR", v);
@@ -925,15 +1137,31 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
             None => return fail(format!("--vimp {kv}: key=value")),
         }
     }
-    if let Some(p) = a.opt("--password") {
-        vimp.push(("VIMP_PASSWORD".into(), p));
+    // `--after-pid N`: the game that asked for this start (F2 > Servers, client/lobby.h) closes itself first.
+    let after_pid = a.opt("--after-pid").and_then(|p| p.parse::<u32>().ok());
+    let password = a.opt("--password");
+    if let Some(p) = &password {
+        vimp.push(("VIMP_PASSWORD".into(), p.clone()));
     }
-    // The game's own -skipToIIS (larp passes what follows `--` to the game): on unless --no-skip-intro or
-    // `vimp config skip_intro off`. Only larp and its forks are known to pass it on.
-    let skip_intro = !a.flag("--no-skip-intro") && ctx.get("skip_intro").is_none_or(|v| !is_off(&v));
+    let known_server = a.flag("--known-server");
+    let match_version = a.flag("--match-version");
+    // The game's own -skipToIIS, always: VI:MP players go straight to the multiplayer, never through the logos and
+    // intro movies. larp and its forks (VODKA too) hand what follows `--` to the game; a game build that does not
+    // know the switch just plays them. No option turns it off (--no-skip-intro is an old flag, taken and left out).
     let mut extra = a.rest_after_dashes();
-    if skip_intro && rt.family == Family::Larp {
+    if rt.family == Family::Larp {
+        if let Some(budget) = &chosen.stream_budget {
+            let split = extra.iter().position(|x| x == "--").unwrap_or(extra.len());
+            if !extra[..split].iter().any(|x| x == "--stream-budget" || x.starts_with("--stream-budget=")) {
+                extra.splice(split..split, ["--stream-budget".into(), budget.clone()]);
+            }
+        }
+    }
+    if matches!(rt.family, Family::Larp | Family::Bogdy | Family::Suspect) {
         extra = runtime::with_skip_intro(extra);
+    }
+    if rt.family == Family::Bogdy && std::env::var("VICTORY_SKIP_INTRO").ok().filter(|v| !v.is_empty()).is_none() {
+        set.push(("VICTORY_SKIP_INTRO".into(), "1".into()));
     }
     let server = server_address(ctx, a.next());
     a.done();
@@ -943,28 +1171,41 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
         Err(e) => return fail(e),
     };
 
+    // A server that would refuse this version: said now, not after minutes of loading. Asked twice: a lost answer
+    // must not open the game for nothing. A game that already closed for this start (--after-pid) goes on, and the
+    // server's own refusal is shown in it: a message here would have nowhere to be seen.
+    let info = resolve(&server).and_then(|sa| (0..2).find_map(|_| rescache::get(&sa, "/info.json", None, 64 * 1024).ok()));
+    let too_old = info.filter(|(status, _)| *status == 200).and_then(|(_, body)| too_old_for(&String::from_utf8_lossy(&body), &update::current()));
+    if let Some((version, min)) = too_old {
+        if dry {
+            println!("  the server lets in VI:MP {min} or newer (this is {})", update::current());
+        } else if match_version {
+            return play_with(&version);
+        } else if after_pid.is_none() {
+            return fail(format!(
+                "This server needs VI:MP {min} or newer and you have {}. Install VI:MP {version} to join.",
+                update::current()
+            ));
+        }
+    }
+
     // The environment: what we were given (a launcher's LARP_*), then the flags, then VI:MP's. The common names
     // (DATA_DIR...) become the layer's (LARP_DATA_DIR, DARNER_DATA_DIR, VICTORY_DATA_DIR); a flag the layer has
     // no variable for is said and left out.
     let mut env: BTreeMap<String, String> = BTreeMap::new();
     let inherited = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    // VI:MP's graphics defaults, except for a fork that keeps its own (VODKA's settings.ini).
-    let mut defaults: Vec<(&str, String)> = if rt.keeps_own_graphics() {
-        Vec::new()
-    } else {
-        vec![
-            ("RESOLUTION", "2560x1440".into()),
-            ("UPSCALER", "off".into()),
-            ("CONTROLS", "mnk".into()),
-            ("PROMPTS", "keys".into()),
-        ]
-    };
+    // Only where the layer keeps its data, and what its own launcher hands it at each start (VODKA's output
+    // resolution, vsync and tearing): graphics, controls and the rest are its own settings (its F10 menu, settings.ini), never a
+    // default of VI:MP's.
+    let mut defaults: Vec<(&str, String)> = Vec::new();
     if let Some(d) = rt.default_data() {
         defaults.insert(0, ("DATA_DIR", d.display().to_string()));
     }
     if let Some(c) = rt.default_cache() {
         defaults.push(("CACHE_DIR", c.display().to_string()));
     }
+    // What VODKA's launcher sets at each start: output resolution, vsync and tearing.
+    defaults.extend(chosen.vars());
     for (k, v) in defaults {
         if let Some(var) = rt.var(k) {
             if inherited(&var).is_none() {
@@ -992,46 +1233,119 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     for (k, v) in set {
         env.insert(k, v);
     }
+    // Before anything the closing game may still hold: its data folder, copied just below, and the client in mods.
+    if let Some(pid) = after_pid.filter(|_| !dry) {
+        wait_for_exit(pid);
+    }
     if fresh {
         let data_var = rt.var("DATA_DIR");
         let from = data_var.as_ref().and_then(|v| env.get(v).cloned().or_else(|| inherited(v))).unwrap_or_default();
         match data_var {
             Some(var) if !from.is_empty() => {
-                let to = rt.vimp_data(&file_word(name.as_deref()));
+                let to = match rt.vimp_data(&file_word(name.as_deref())) {
+                    Ok(to) => to,
+                    Err(e) => return fail(e),
+                };
                 if !dry {
-                    if let Err(e) = fresh_data(Path::new(&from), &to) {
+                    if let Err(e) = fresh_data(Path::new(&from), &to, &rt.build_name()) {
                         return fail(e);
                     }
                 }
                 env.insert(var, to.display().to_string());
             }
             // A custom layer: we do not know where it keeps its saves, so it plays from them.
-            _ => println!("  {}: no data folder VI:MP knows, so freeroam starts from your save", rt.label()),
+            _ => {
+                own_save = true;
+                println!("  {}: no data folder VI:MP knows, so freeroam starts from your save", rt.label())
+            }
         }
     }
     let get = |k: &str, env: &BTreeMap<String, String>| env.get(k).cloned().or_else(|| inherited(k)).unwrap_or_default();
     let var = |k: &str| rt.var(k).unwrap_or_default();
-    if rt.family.has_graphics() {
-        let bin = rt.exe.parent().map(Path::to_path_buf).unwrap_or_default();
-        let wants_dlss = get(&var("UPSCALER"), &env) == "dlss"
-            || (!get(&var("FRAME_GENERATION"), &env).is_empty() && get(&var("FRAME_GENERATOR"), &env) == "dlss");
-        if get(&var("DLSS_PATH"), &env).is_empty() {
-            let own = bin.join("dlss");
-            if own.is_dir() && std::fs::read_dir(&own).map(|mut d| d.next().is_some()).unwrap_or(false) {
-                env.insert(var("DLSS_PATH"), own.display().to_string());
-            } else if let Some(sl) = std::env::var("VIMP_STREAMLINE").ok().filter(|p| wants_dlss && Path::new(p).is_dir()) {
-                env.insert(var("DLSS_PATH"), sl);
+    // Where the layer's own files are, as its own launcher says (larp's .bat files): its DLSS folder and its key
+    // bindings. Whether DLSS or the keyboard are used stays its settings' choice.
+    if rt.family.has_dlss_path() && get(&var("DLSS_PATH"), &env).is_empty() {
+        let own = rt.exe.parent().map(|b| b.join("dlss")).unwrap_or_default();
+        if own.is_dir() && std::fs::read_dir(&own).map(|mut d| d.next().is_some()).unwrap_or(false) {
+            env.insert(var("DLSS_PATH"), own.display().to_string());
+        } else if let Some(sl) = std::env::var("VIMP_STREAMLINE").ok().filter(|p| Path::new(p).is_dir()) {
+            env.insert(var("DLSS_PATH"), sl);
+        }
+    }
+    if rt.family == Family::Suspect {
+        // Use the engine's own mods folder. The launcher's shared mods can include a story trainer.
+        env.insert("SUSPECT_MODS_DIR".into(), rt.mods.display().to_string());
+        if let Some(bin) = rt.exe.parent() {
+            for (key, sub) in [("SUSPECT_FSR_PATH", "fsr"), ("SUSPECT_STREAMLINE_DIR", "streamline")] {
+                if get(key, &env).is_empty() && bin.join(sub).is_dir() {
+                    env.insert(key.into(), bin.join(sub).display().to_string());
+                }
+            }
+        }
+        if get("SUSPECT_GAME_DIR", &env).is_empty() {
+            if let Some(dir) = game.parent() {
+                env.insert("SUSPECT_GAME_DIR".into(), dir.display().to_string());
+            }
+        }
+        if get("SUSPECT_MNK_BINDINGS", &env).is_empty() {
+            if let Some(data) = rt.default_data() {
+                let bindings = data.join("bindings.ini");
+                if bindings.is_file() {
+                    env.insert("SUSPECT_MNK_BINDINGS".into(), bindings.display().to_string());
+                }
             }
         }
     }
-    if rt.family == Family::Larp
-        && get("LARP_CONTROLS", &env) == "mnk"
-        && get("LARP_CONTROLS_INI", &env).is_empty()
-        && rt.root.join("controls.ini").is_file()
-    {
-        env.insert("LARP_CONTROLS_INI".into(), rt.root.join("controls.ini").display().to_string());
+    if rt.family == Family::Bogdy {
+        let bin = rt.exe.parent().map(Path::to_path_buf).unwrap_or_default();
+        if get("BOGDY_FSR_PATH", &env).is_empty() {
+            let fsr = bin.join("fsr");
+            if fsr.is_dir() {
+                env.insert("BOGDY_FSR_PATH".into(), fsr.display().to_string());
+            }
+        }
+        if get("BOGDY_GAME_DIR", &env).is_empty() {
+            if let Some(dir) = game.parent().filter(|d| d.is_dir()) {
+                env.insert("BOGDY_GAME_DIR".into(), dir.display().to_string());
+            }
+        }
     }
+    if rt.family == Family::Larp {
+        if get("LARP_CONTROLS_INI", &env).is_empty() && rt.root.join("controls.ini").is_file() {
+            env.insert("LARP_CONTROLS_INI".into(), rt.root.join("controls.ini").display().to_string());
+        }
+        let bin = rt.exe.parent().map(Path::to_path_buf).unwrap_or_default();
+        // The other runtime folders VODKA's launcher passes (Streamline for DLSS frame generation and Reflex, Intel
+        // XeSS), when they are beside the program as its runtime manager installs them.
+        for (key, sub) in [("LARP_FSR_PATH", "fsr"), ("LARP_STREAMLINE_DIR", "streamline"), ("LARP_XESS_PATH", "xess")] {
+            if get(key, &env).is_empty() && bin.join(sub).is_dir() {
+                env.insert(key.into(), bin.join(sub).display().to_string());
+            }
+        }
+        // VODKA's built-in MFG-Unlocker (DLSS frame generation on RTX 20/30/40): vodka.exe loads it only from
+        // LARP_MFG_UNLOCKER, which its launcher sets while Settings > Upscaling keeps it on.
+        if rt.variant() == "vodka" && get("LARP_MFG_UNLOCKER", &env).is_empty() {
+            if let Some(dll) = chosen.mfg_unlocker_dll(&bin) {
+                println!("  MFG-Unlocker: {}", dll.display());
+                env.insert("LARP_MFG_UNLOCKER".into(), dll.display().to_string());
+            }
+        }
+    }
+    // The window resolves Automatic. A direct CLI launch only knows an explicit config choice.
+    let language = locales::launch_language(std::env::var("VIMP_WINDOW_LANGUAGE").ok(), ctx.get("language"));
+    env.insert("VIMP_LAUNCHER_LANGUAGE".into(), language);
     env.insert("VIMP_SERVER".into(), server.clone());
+    // Per-server keys (docs/SERVER-KEYS.md): whether this server already has the install's key.
+    env.insert("VIMP_KNOWN_SERVER".into(), if known_server { "1" } else { "0" }.into());
+    // A Discord pass for this server, when this PC is linked (gamelink.rs, docs/DISCORD.md).
+    match gamelink::pass_for(&hub::base(ctx.get("resources_hub")), &server) {
+        Some(p) => {
+            env.insert("VIMP_DISCORD_PASS".into(), p);
+        }
+        None => {
+            env.remove("VIMP_DISCORD_PASS");
+        }
+    }
     if let Some(n) = &name {
         env.insert("VIMP_NAME".into(), n.clone());
     }
@@ -1045,6 +1359,44 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     // The resources the launcher downloaded (rescache): the game takes them from here and asks the server only for
     // the ones it does not find.
     env.insert("VIMP_CACHE_DIR".into(), rescache::dir().display().to_string());
+    // The server's streamed files (its resources' stream/ folders): the game takes new models only as it starts, so
+    // they are downloaded now (streamcache.rs).
+    if !dry {
+        if let Some(addr) = resolve(&server) {
+            let can_stream = !rt.loader && ctx.stream_dll().is_some();
+            let mut shown = String::new();
+            let r = streamcache::fetch(&addr, &server, password.as_deref(), &streamcache::base(), can_stream, |done, total, file| {
+                if !file.is_empty() && file != shown {
+                    shown = file.to_string();
+                    println!("  streamed files: {file} ({:.1} of {:.1} MB)", done as f64 / 1048576.0, total as f64 / 1048576.0);
+                }
+            });
+            match r {
+                Ok(d) => {
+                    if let Some(why) = &d.unreachable {
+                        println!("  streamed files: none, the server did not answer ({why})");
+                    }
+                    if let Some((dir, rev)) = d.ready {
+                        println!("  streamed files: {} ready ({} downloaded now)", d.files, d.fetched);
+                        env.insert("VIMP_STREAM_DIR".into(), dir.display().to_string());
+                        env.insert("VIMP_STREAM_REV".into(), vimp_proto::sha256::hex(&rev));
+                    }
+                }
+                Err(e) => return fail(format!("streamed files: {e}")),
+            }
+            // The server's loading screen: the game shows it from the start of the join (loadscreen.rs). Without it
+            // the game shows VI:MP's own join screen, so a server that does not answer only loses that.
+            env.remove("VIMP_LOADSCREEN_DIR");
+            match loadscreen::fetch(&addr, &server, password.as_deref(), &loadscreen::base()) {
+                Ok(Some(dir)) => {
+                    println!("  loading screen: ready");
+                    env.insert("VIMP_LOADSCREEN_DIR".into(), dir.display().to_string());
+                }
+                Ok(None) => {}
+                Err(e) => println!("  loading screen: none ({e})"),
+            }
+        }
+    }
     for (k, v) in vimp {
         env.insert(k, v);
     }
@@ -1055,20 +1407,35 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     println!(
         "server {server} as {} ({})",
         name.as_deref().unwrap_or("?"),
-        if !freeroam { "story" } else if fresh { "freeroam, no save game" } else { "freeroam from your save" }
+        if !freeroam {
+            "story"
+        } else if fresh && !own_save {
+            "freeroam, new game (the client cuts its prologue)"
+        } else {
+            "freeroam from your save"
+        }
     );
     if dry {
         for (k, v) in &env {
-            println!("  {k}={}", if k == "VIMP_PASSWORD" && !v.is_empty() { "***" } else { v });
+            // The password, and the Discord pass (good for a day at that server), stay out of what may be pasted
+            // into a bug report: the pass shows only which server it is for.
+            let shown = match k.as_str() {
+                "VIMP_PASSWORD" if !v.is_empty() => "***".to_string(),
+                "VIMP_DISCORD_PASS" => format!("{}|***", v.rsplit_once('|').map_or("", |(s, _)| s)),
+                _ => v.clone(),
+            };
+            println!("  {k}={shown}");
         }
         println!("{} {args} > {}", quote(&larp_exe.display().to_string()), quote(&log.display().to_string()));
         return ExitCode::SUCCESS;
     }
-    // The client goes in for this game only: listed (and what another mod had under its names set aside)
-    // before it is copied, taken out by the guard once the game closes, or below if it does not start.
+    // The client stays in the mods (install once, stays_installed), or, when something of someone else's is in the
+    // way, goes in for this game only: listed (and what another mod had under its names set aside) before it is
+    // copied, taken out by the guard once the game closes, or below if it does not start.
     let guard = mods_guard();
     let me = modguard::Session::this_process();
-    let owned = !no_install;
+    let kept = !no_install && stays_installed(ctx, &rt, &guard);
+    let owned = !no_install && !kept;
     let give_back = |why: &str| {
         if owned {
             #[cfg(windows)]
@@ -1080,6 +1447,7 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
         }
     };
     if owned {
+        println!("  putting the client in {}", rt.mods.display());
         match guard.prepare(&client_wants(ctx, &rt, &guard), me, &modguard::alive) {
             Ok(r) => r.lines().iter().for_each(|l| println!("  left by an earlier game: {l}")),
             Err(e) => return fail(e),
@@ -1095,6 +1463,14 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
         }
     } else {
         mods_cleanup().iter().for_each(|l| println!("  left by an earlier game: {l}"));
+        if kept {
+            match install(ctx, &rt, true) {
+                Ok(notes) => notes.iter().for_each(|n| println!("  {n}")),
+                Err(e) => return fail(e),
+            }
+            note_host(&rt);
+            println!("  the client stays in {}: the game started from its own launcher loads it too (F2 for servers)", rt.mods.display());
+        }
     }
     if let Some(sa) = resolve(&server) {
         match ask(&[sa], Duration::from_millis(800)).get(&sa) {
@@ -1122,6 +1498,7 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     // caller waits until the game closes.
     no_inherit_std();
     // The layer itself, not through cmd.exe: the pid is its own, and we can see it start.
+    println!("  starting {}", rt.label());
     let mut c = Command::new(&larp_exe);
     c.current_dir(larp_exe.parent().filter(|d| d.is_dir()).unwrap_or(&rt.root)).stdin(Stdio::null()).stdout(out).stderr(err);
     for (k, v) in &env {
@@ -1149,6 +1526,17 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
             Ok(ch) => ch,
             Err(e) => {
                 give_back("not started");
+                // ERROR_ELEVATION_REQUIRED: the program asks for administrator rights (its manifest, or "Run this
+                // program as an administrator" in its Properties). VI:MP does not elevate (docs/SECURITY.md).
+                if e.raw_os_error() == Some(740) {
+                    return fail(format!(
+                        "cannot start {}: it asks for administrator rights (os error 740). VI:MP starts the game layer \
+                         (larp, VODKA...), not a launcher: if this is a launcher, choose the layer's folder in Settings; \
+                         if it is the layer, untick \"Run this program as an administrator\" in its Properties > \
+                         Compatibility",
+                        larp_exe.display()
+                    ));
+                }
                 return fail(format!("cannot start {}: {e}", larp_exe.display()));
             }
         };
@@ -1274,19 +1662,35 @@ fn log_tail(path: &Path, n: usize) -> Vec<String> {
 /// The profile (and the legal screens it accepted) and the settings stay, so the game goes straight to a new game.
 /// The game autosaves into this folder while it runs (a SARC* slot in the middle of the prologue), and the next
 /// start would load that save instead of a new game: every start clears the save slots again.
-fn fresh_data(from: &Path, to: &Path) -> Result<(), String> {
+/// `build` names the layer for people ("larp", "VODKA") in the message for a data folder that is not there yet.
+fn fresh_data(from: &Path, to: &Path, build: &str) -> Result<(), String> {
     let mark = to.with_extension("made");
     if mark.exists() {
         let n = clear_saves(to).map_err(|e| format!("cannot clear the saves in {}: {e}", to.display()))?;
         if n > 0 {
             println!("  cleared {n} autosave(s) from {}", to.display());
         }
+        // The layer's settings are the ones that count: what was changed in its menu since, comes over.
+        if from.is_dir() {
+            let n = copy_settings(from, to).map_err(|e| format!("cannot copy the settings from {}: {e}", from.display()))?;
+            if n > 0 {
+                println!("  took {n} settings file(s) from {}", from.display());
+            }
+        }
         return Ok(());
     }
     if !from.is_dir() {
-        return Err(format!("no data folder to start from ({})", from.display()));
+        return Err(no_game_data(build, from));
     }
-    fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    // Once per player name, and it can take minutes (a big data folder, or one in OneDrive that is downloaded file by
+    // file): said before and every 2 s while it goes, so the launcher shows it is working (cli/src/window.rs play).
+    println!("  copying the game's data for this player (once per name) from {}", from.display());
+    struct Progress {
+        files: u64,
+        bytes: u64,
+        said: Instant,
+    }
+    fn copy(from: &Path, to: &Path, p: &mut Progress) -> std::io::Result<()> {
         std::fs::create_dir_all(to)?;
         for e in std::fs::read_dir(from)? {
             let e = e?;
@@ -1295,17 +1699,61 @@ fn fresh_data(from: &Path, to: &Path) -> Result<(), String> {
                 continue;
             }
             if e.file_type()?.is_dir() {
-                copy(&e.path(), &to.join(&name))?;
+                copy(&e.path(), &to.join(&name), p)?;
             } else {
-                std::fs::copy(e.path(), to.join(&name))?;
+                p.bytes += std::fs::copy(e.path(), to.join(&name))?;
+                p.files += 1;
+                if p.said.elapsed() >= Duration::from_secs(2) {
+                    p.said = Instant::now();
+                    println!("  copying the game's data: {} files, {} MB", p.files, p.bytes / (1024 * 1024));
+                }
             }
         }
         Ok(())
     }
-    copy(from, to).map_err(|e| format!("cannot copy {} to {}: {e}", from.display(), to.display()))?;
+    let mut p = Progress { files: 0, bytes: 0, said: Instant::now() };
+    copy(from, to, &mut p).map_err(|e| format!("cannot copy {} to {}: {e}", from.display(), to.display()))?;
+    println!("  copied the game's data: {} files, {} MB", p.files, p.bytes / (1024 * 1024));
     std::fs::write(&mark, from.display().to_string()).map_err(|e| e.to_string())?;
     println!("  made {} (no save game) from {}", to.display(), from.display());
     Ok(())
+}
+
+/// What `fresh_data` says when the layer's data folder is not there: the layer makes it the first time the game is
+/// opened with it, so a new player who went straight to VI:MP has none. Said for people who do not know what a data
+/// folder is; the launcher finds it by `NO_GAME_DATA` and shows it in the player's language (cli/src/window.rs).
+pub(crate) const NO_GAME_DATA: &str = " has never been opened on this PC";
+
+fn no_game_data(build: &str, from: &Path) -> String {
+    format!(
+        "{build}{NO_GAME_DATA}, so there is no game data to start from yet. Open the game once with {build} by itself \
+         (its own launcher or shortcut), wait for the main menu, close it, then try again. (Looked in {})",
+        from.display()
+    )
+}
+
+/// Copies the layer's settings files (settings.ini, wherever they are under `from`: larp keeps one per title) over
+/// VI:MP's copy of its data folder when they differ, so the game plays with the layer's current settings (its F10
+/// menu, its own launcher). Returns how many it copied.
+fn copy_settings(from: &Path, to: &Path) -> std::io::Result<usize> {
+    let mut n = 0;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let name = e.file_name().to_string_lossy().to_string();
+        if e.file_type()?.is_dir() {
+            if !(name.starts_with("SARC") || name.eq_ignore_ascii_case("temp")) {
+                n += copy_settings(&e.path(), &to.join(&name))?;
+            }
+        } else if name.eq_ignore_ascii_case("settings.ini") {
+            let new = std::fs::read(e.path())?;
+            if std::fs::read(to.join(&name)).ok().as_deref() != Some(new.as_slice()) {
+                std::fs::create_dir_all(to)?;
+                std::fs::write(to.join(&name), new)?;
+                n += 1;
+            }
+        }
+    }
+    Ok(n)
 }
 
 /// Removes the save slots (SARC*) and lock files (*.inuse) under `dir`, VI:MP's own data folder; returns how
@@ -1459,8 +1907,9 @@ fn drop_stale_pin_at(ctx: &mut Ctx, cur: &str) -> bool {
     }
 }
 
-/// `vimp update --to` and `--list`.
-fn cmd_pick(ctx: &mut Ctx, to: Option<String>, check: bool, force: bool) -> ExitCode {
+/// `vimp update --to` and `--list`. `for_server`: `to` is a server's version, picked by its channel when it is the
+/// newest there (update::pick_for).
+fn cmd_pick(ctx: &mut Ctx, to: Option<String>, check: bool, force: bool, for_server: bool) -> ExitCode {
     let cur = update::current();
     println!("VI:MP {cur}: asking GitHub ({}) for its releases...", update::REPO);
     let list = match update::releases() {
@@ -1490,6 +1939,7 @@ fn cmd_pick(ctx: &mut Ctx, to: Option<String>, check: bool, force: bool) -> Exit
         return ExitCode::SUCCESS;
     };
     let want = match update::want(&to) {
+        Ok(_) if for_server => update::pick_for(&list, &to),
         Ok(w) => w,
         Err(e) => return fail(e),
     };
@@ -1551,11 +2001,15 @@ fn cmd_update(ctx: &mut Ctx, a: &mut Args) -> ExitCode {
                 exe_dir().display()
             ));
         }
-        return cmd_pick(ctx, to, check, force);
+        return cmd_pick(ctx, to, check, force, false);
     }
     drop_stale_pin(ctx);
     if !force {
         if let Some(pin) = pinned(ctx) {
+            if check {
+                println!("VI:MP {pin} is the version you picked: it stays until you pick Stable, Staging or another one.");
+                return ExitCode::SUCCESS;
+            }
             println!(
                 "Pinned to {pin} (picked with --to or in the window): `vimp update --to stable` or `--to staging` moves on."
             );
@@ -1578,18 +2032,20 @@ fn cmd_update(ctx: &mut Ctx, a: &mut Args) -> ExitCode {
             dir.display()
         ));
     }
-    println!("VI:MP {cur}: asking GitHub ({}) for the latest {channel} release...", update::REPO);
+    // --check says only its answer: other launchers show it as it is.
+    if !check {
+        println!("VI:MP {cur}: asking GitHub ({}) for the latest {channel} release...", update::REPO);
+    }
     let rel = match update::latest(channel) {
         Ok(r) => r,
         Err(e) => return fail(e),
     };
     if !update::newer(&rel.tag, &cur) && !force {
-        println!("{} is the latest {channel} release: up to date.", rel.tag);
+        println!("VI:MP {cur} is up to date (latest {channel} release: {}).", rel.tag);
         return ExitCode::SUCCESS;
     }
     if check {
-        let how = if channel == "beta" { "vimp update --beta" } else { "vimp update" };
-        println!("{} is out{}: {}\nRun `{how}` to install it.", rel.tag, if rel.prerelease { " (beta)" } else { "" }, rel.page);
+        println!("VI:MP {} is out{} (you have {cur}): {}", rel.tag, if rel.prerelease { ", a beta" } else { "" }, rel.page);
         return ExitCode::SUCCESS;
     }
     let mut shown = 0;
@@ -1756,11 +2212,44 @@ fn open_window(_: bool) -> ExitCode {
     ExitCode::from(2)
 }
 
+/// Once per part that moved from the core into a resource (hostcfg::MOVED_TO_RESOURCES): the server\server.cfg
+/// that the installer or an older release put there gets its `ensure` line, so hosting keeps that part after the
+/// update. config.ini's `server_cfg_moved` lists the ones done; a part whose resource folder is not there yet is
+/// tried again next time. The user's own edits stay: a cfg that names it (even `#ensure voice`, including in a
+/// nested `exec` file) is left alone. If an included cfg cannot be checked, defer without marking it done.
+fn migrate_server_cfg() {
+    let mut ctx = Ctx::load();
+    let done: Vec<String> = ctx.get("server_cfg_moved").unwrap_or_default().split(',').map(|s| s.trim().to_string()).collect();
+    let path = host_cfg_path();
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    let res = hostcfg::HostCfg::parse(&text, hostcfg::HostCfg::new("x")).resources_dir(&path);
+    let present = hostcfg::available(&res);
+    let todo: Vec<_> = hostcfg::MOVED_TO_RESOURCES
+        .iter()
+        .filter(|(name, _, _)| !done.iter().any(|d| d == name) && present.iter().any(|p| p == name))
+        .copied()
+        .collect();
+    if todo.is_empty() {
+        return;
+    }
+    let Ok(migration) = hostcfg::add_moved(&path, &text, &todo) else { return };
+    if let Some(new) = migration {
+        if std::fs::write(&path, new).is_err() {
+            return;
+        }
+    }
+    let mut all: Vec<String> = done.into_iter().filter(|d| !d.is_empty()).collect();
+    all.extend(todo.iter().map(|(n, _, _)| n.to_string()));
+    ctx.cfg.set("vimp", "server_cfg_moved", &all.join(","));
+    let _ = ctx.save();
+}
+
 fn main() -> ExitCode {
     // What a past update moved aside (vimp.exe.old...) can go now that it is not running.
     if !update::dev_build(&exe_dir()) {
         update::clean_old(&exe_dir());
     }
+    migrate_server_cfg();
     let mut a = Args(std::env::args().skip(1).collect());
     let Some(cmd) = (!a.0.is_empty()).then(|| a.0.remove(0)) else {
         // No command: the window (a double click in Explorer lands here).
@@ -1780,6 +2269,8 @@ fn main() -> ExitCode {
         "play" | "connect" => cmd_play(&ctx, &mut a),
         // Started by `vimp play` to take the client out after the game; not for people.
         "mods-guard" => cmd_mods_guard(&mut a),
+        // Started by vimp.asi when the server's streamed files change while the game runs; not for people.
+        "stream-fetch" => cmd_stream_fetch(),
         "host" => cmd_host(&mut a),
         "bots" => run_beside("vimp-bot.exe", &a.0.clone()),
         "config" => cmd_config(&mut ctx, &mut a),
@@ -1811,6 +2302,22 @@ mod tests {
 
     fn cfg(text: &str) -> Ctx {
         Ctx { cfg: Ini::parse(text), cfg_path: PathBuf::new() }
+    }
+
+    #[test]
+    fn a_server_that_wants_a_newer_version_is_known_before_the_game() {
+        let info = |min: &str| format!(r#"{{"minClient":"{min}","resources":[],"server":"VI:MP 0.3.7-beta.2","version":0}}"#);
+        let too = |i: &str, cur: &str| too_old_for(i, cur);
+        assert_eq!(too(&info("0.3.7-beta.2"), "0.3.6"), Some(("0.3.7-beta.2".into(), "0.3.7-beta.2".into())));
+        // A lower floor: the server's own version is the one to install, the floor the one that counts.
+        assert_eq!(too(&info("0.3.6"), "0.3.5"), Some(("0.3.7-beta.2".into(), "0.3.6".into())));
+        assert_eq!(too(&info("0.3.6"), "0.3.6"), None);
+        assert_eq!(too(&info("0.3.6"), "0.4.0"), None);
+        // No floor (off, or an older server), nonsense, or no JSON: play as before.
+        assert_eq!(too(r#"{"server":"VI:MP 9.0.0"}"#, "0.3.6"), None);
+        assert_eq!(too(&info("newest"), "0.3.6"), None);
+        assert_eq!(too(r#"{"minClient":"9.0.0","server":"VI:MP --list"}"#, "0.3.6"), None);
+        assert_eq!(too("<html>", "0.3.6"), None);
     }
 
     // The bug: 0.3.0 installs 0.2.8 (picked, so pinned), then still runs as 0.3.0 until it restarts. Whatever it
@@ -1973,6 +2480,14 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_data_folder_says_what_to_do() {
+        let root = std::env::temp_dir().join(format!("vimp-nodata-{}-{}", std::process::id(), now_ms()));
+        let e = fresh_data(&root.join("never-opened"), &root.join("to"), "larp").unwrap_err();
+        assert!(e.starts_with(&format!("larp{NO_GAME_DATA}")), "{e}");
+        assert!(e.contains("main menu") && e.contains("never-opened"), "{e}");
+    }
+
+    #[test]
     fn fresh_data_drops_the_autosaves_on_every_start() {
         let root = std::env::temp_dir().join(format!("vimp-fresh-{}-{}", std::process::id(), now_ms()));
         let (from, to) = (root.join("larp-data"), root.join("vimp").join("p").join("data"));
@@ -1981,7 +2496,7 @@ mod tests {
         std::fs::write(slots(&from).join("Player~bb"), "profile").unwrap();
         std::fs::write(from.join("settings.ini"), "s").unwrap();
 
-        fresh_data(&from, &to).unwrap();
+        fresh_data(&from, &to, "larp").unwrap();
         assert!(slots(&to).join("Player~bb").is_file());
         assert!(!slots(&to).join("SARC0001~aa").exists());
 
@@ -1990,12 +2505,22 @@ mod tests {
         std::fs::write(slots(&to).join("SARC0015~cc").join("x"), "save").unwrap();
         std::fs::write(slots(&to).join("SARC0016~dd"), "save").unwrap();
         std::fs::write(to.join("data.inuse"), "1").unwrap();
-        fresh_data(&from, &to).unwrap();
+        fresh_data(&from, &to, "larp").unwrap();
         assert!(!slots(&to).join("SARC0015~cc").exists());
         assert!(!slots(&to).join("SARC0016~dd").exists());
         assert!(!to.join("data.inuse").exists());
         assert!(slots(&to).join("Player~bb").is_file());
         assert!(to.join("settings.ini").is_file());
+        // The layer's settings changed (its F10 menu): the next start takes them; its other files stay VI:MP's.
+        std::fs::create_dir_all(from.join("ID")).unwrap();
+        std::fs::write(from.join("ID").join("settings.ini"), "resolution = 1080p").unwrap();
+        std::fs::write(from.join("settings.ini"), "s2").unwrap();
+        std::fs::write(slots(&from).join("Player~bb"), "profile2").unwrap();
+        fresh_data(&from, &to, "larp").unwrap();
+        assert_eq!(std::fs::read_to_string(to.join("ID").join("settings.ini")).unwrap(), "resolution = 1080p");
+        assert_eq!(std::fs::read_to_string(to.join("settings.ini")).unwrap(), "s2");
+        assert_eq!(std::fs::read_to_string(slots(&to).join("Player~bb")).unwrap(), "profile");
+        assert_eq!(copy_settings(&from, &to).unwrap(), 0);
         // larp's own data keeps its saves.
         assert!(slots(&from).join("SARC0001~aa").is_dir());
         assert_eq!(clear_saves(&to).unwrap(), 0);

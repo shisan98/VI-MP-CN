@@ -125,7 +125,7 @@ int main() {
         check(n.wrong() && !n.verifyDue(99999) && !n.retry(0xDEADBEEFu, 99999), "an unknown weapon is wrong and left alone");
     }
     {
-        // weapon_give_internal: once given up on, the second way of giving is due once per weapon; if it took, the
+        // The second way of giving: once given up on, the second way of giving is due once per weapon; if it took, the
         // weapon is looked for again in 1 s, not 10.
         State s;
         s.step(kPistol, 0, facts(true, true, false));

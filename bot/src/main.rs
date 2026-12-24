@@ -7,9 +7,27 @@
 //! `--wander` makes them walk a figure eight and stop now and then, so
 //! walking, stopping and turning are all seen. `--activities` makes them do
 //! what players do, in turn: walk and jump, sprint, shoot, drive their own
-//! car (activities.rs).
+//! car (activities.rs). `--synctest` lines up one bot per thing a player does, each on its own lane in front of
+//! a player, for the `synctest` resource (synctest.rs).
 
 mod activities;
+mod check;
+mod firetest;
+mod jumptest;
+
+mod propstest;
+mod ramtest;
+mod ridetest;
+mod blasttest;
+mod deletetest;
+mod emotetest;
+mod guardtest;
+mod fueltest;
+mod stuntest;
+mod towtest;
+mod objectstest;
+mod scenario;
+use vimp_bot::{synctest, suite::Suite};
 
 use vimp_proto::blob;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
@@ -17,8 +35,8 @@ use std::time::{Duration, Instant};
 
 use vimp_proto::client::Client;
 use vimp_proto::{
-    appearance, health, rec, weapon, Pose, DEFAULT_PORT, EVENT_JUMP, F_JUMP, NODE_APPEARANCE, NODE_HEALTH, NODE_IDENTITY,
-    NODE_WEAPON,
+    appearance, health, rec, replay, weapon, Pose, DEFAULT_PORT, NODE_APPEARANCE, NODE_HEALTH, NODE_IDENTITY,
+    NODE_TYPING, NODE_WEAPON,
 };
 
 /// a_m_m_aa_bigshot_beachpop_mixed_high_00 (gta6-coop's default; Jason and
@@ -27,6 +45,8 @@ const DEFAULT_MODEL: u64 = 0x32ED_CFD0_1740_03E8;
 const SEND_HZ: u64 = 20;
 
 struct Cfg {
+    /// --discord-pass <64 hex>: said at the end of HELLO, as the launcher gets one (docs/DISCORD.md).
+    discord_pass: Option<String>,
     server: SocketAddr,
     count: usize,
     prefix: String,
@@ -40,7 +60,8 @@ struct Cfg {
     ghost: Option<String>,
     delay: f32,
     offset: [f32; 2],
-    /// Replay mode: one bot that plays a client's recording (record=1, vimp-rec-<name>.csv), in a loop.
+    /// Replay mode: one bot that plays a recording in a loop: the server's `record` (recordings/<file>.vrec, its
+    /// player and the cars it drove) or the client's record=1 CSV (vimp-rec-<name>.csv, on foot). docs/RECORDING.md.
     replay: Option<String>,
     /// --names Ana,Mateo: the bots' names (the rest get prefix + number).
     names: Vec<String>,
@@ -64,6 +85,20 @@ struct Cfg {
     /// --drops: weapons on the ground (blobs 20-24): the bots take turns dropping --gun every 15 s where they
     /// walk, and ask for any other's drop they pass within 4 m of.
     drops: bool,
+    /// --jumptest: one bot ("jumpbot") that jumps standing, walking and running in front of a player each time the
+    /// `jumptest` resource sends it `jumptest:go` (jumptest.rs).
+    jumptest: bool,
+    /// --synctest: one bot per lane (synctest.rs LANES), named sync-walk, sync-run..., that start when the `synctest`
+    /// resource sends `synctest:go` (or at once in front of --center, facing --heading degrees).
+    synctest: bool,
+    /// --hit-cars (with --synctest): the `car` lane's bot breaks a window (and every other time a tyre) of each
+    /// player's car within 60 m of it every 6 s, as a player who shoots it would (KIND_VEH_HIT, C12).
+    hit_cars: bool,
+    /// --check (with --synctest): a client of its own watches the lanes and says PASS or FAIL for each (check.rs).
+    check: bool,
+    suite: Option<Suite>,
+    lanes: Vec<synctest::Kind>,
+    heading: f32,
 }
 
 fn usage() -> ! {
@@ -72,16 +107,32 @@ fn usage() -> ! {
          \x20        [--center x,y,z] [--model 0x32EDCFD0174003E8] [--wander] [--seconds N] [--names Ana,Mateo] [--showcase]\n\
          \x20        [--activities [--car-model 0xAB8A9425D879B1C4] [--gun 0x362C337E]]   (walk, jump, sprint, shoot, drive)\n\
          \x20        [--degrees]   (headings in degrees, as before; radians by default, as the game reads them)\n\
-         \x20        [--scripts] [--event name:hex] [--latent name:bytes[:rate]]\n\
+         \x20        [--scripts] [--event name:hex] [--latent name:bytes[:rate]] [--discord-pass <64 hex>]\n\
          \x20        [--drops [--gun 0x362C337E]]   (drop a weapon every 15 s, pick up the others')\n\
+         \x20        [--jumptest]   (one bot that jumps in front of you when the jumptest resource says /jumptest)\n\
+         \x20        [--synctest [--lanes shoot,reload | --suite mixed|crowd|traffic|chase|interaction|dynamic --count N] [--center x,y,z --heading deg]]   (a row of bots, each walking, running, jumping, aiming,\n\
+         \x20                       shooting, fighting, drawing a rifle, driving, steering or sounding a siren on its own\n\
+         \x20                       lane; the synctest resource says /synctest; --list-lanes lists names)\n\
+         \x20        [--check]   (with --synctest: all lanes, or those of --lanes, watched for a minute by one more client that says\n\
+         \x20                       PASS or FAIL for each and exits 1 if any fails; no game or resource needed)\n\
+         \x20        [--hit-cars]   (with --synctest: the car lane's bot breaks windows and tyres of players' cars near it)\n\
          \x20        [--ghost <player name> [--delay 3] [--offset 1.5,0]]   (one bot that repeats that player)
-\n                  [--replay vimp-rec-<name>.csv [--offset 1.5,0]]   (one bot that plays a recording, in a loop)"
+\n\
+         \x20        [--replay recordings/<file>.vrec [--offset 1.5,0]]   (one bot that plays a `record` of the server, its car too, in a loop)\n\
+         \x20        --scenario car --for <player> [--name botcar] [--path line|circle|park] [--speed 5] [--drive 30] [--car-model 0x..] [--wait 300]\n\
+         \x20        --scenario ram   (pairs of bots: one drives into the other's parked car; says when the car became the driver's)\n\
+         \x20        --scenario props   (bots that make props for everyone, see them, join late and leave; says how long each took)"
     );
     std::process::exit(2)
 }
 
 fn cfg() -> Cfg {
+    parse_cfg(std::env::args().skip(1))
+}
+
+fn parse_cfg(mut a: impl Iterator<Item = String>) -> Cfg {
     let mut c = Cfg {
+        discord_pass: None,
         server: format!("127.0.0.1:{DEFAULT_PORT}").parse().unwrap(),
         count: 3,
         prefix: "bot".into(),
@@ -105,8 +156,17 @@ fn cfg() -> Cfg {
         gun: 0x362C_337E,
         latents: Vec::new(),
         drops: false,
+        jumptest: false,
+        synctest: false,
+        check: false,
+        hit_cars: false,
+        suite: None,
+        lanes: Vec::new(),
+        heading: 0.0,
     };
-    let mut a = std::env::args().skip(1);
+    let mut count_given = false;
+    let mut names_given = false;
+    let mut lanes_given = false;
     while let Some(k) = a.next() {
         if k == "--showcase" {
             c.showcase = true;
@@ -124,6 +184,26 @@ fn cfg() -> Cfg {
             c.activities = true;
             continue;
         }
+        if k == "--jumptest" {
+            c.jumptest = true;
+            c.count = 1;
+            if c.names.is_empty() {
+                c.names = vec!["jumpbot".into()];
+            }
+            continue;
+        }
+        if k == "--synctest" {
+            c.synctest = true;
+            continue;
+        }
+        if k == "--check" {
+            c.check = true;
+            continue;
+        }
+        if k == "--hit-cars" {
+            c.hit_cars = true;
+            continue;
+        }
         if k == "--drops" {
             c.drops = true;
             continue;
@@ -137,10 +217,30 @@ fn cfg() -> Cfg {
             "--server" => {
                 c.server = v.to_socket_addrs().ok().and_then(|mut i| i.next()).unwrap_or_else(|| usage())
             }
-            "--count" => c.count = v.parse().unwrap_or_else(|_| usage()),
+            "--suite" => c.suite = Some(v.parse().unwrap_or_else(|_| usage())),
+            "--count" => {
+                count_given = true;
+                c.count = v.parse().unwrap_or_else(|_| usage());
+            }
             "--prefix" => c.prefix = v,
-            "--names" => c.names = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
+            "--discord-pass" => c.discord_pass = Some(v),
+            "--names" => {
+                names_given = true;
+                c.names = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            }
+            "--lanes" => {
+                if lanes_given {
+                    eprintln!("pass --lanes once, as a comma-separated list");
+                    usage();
+                }
+                lanes_given = true;
+                c.lanes = synctest::select_lanes(&v).unwrap_or_else(|e| {
+                    eprintln!("{e}; use --list-lanes to see the names");
+                    usage()
+                });
+            }
             "--radius" => c.radius = v.parse().unwrap_or_else(|_| usage()),
+            "--heading" => c.heading = v.parse().unwrap_or_else(|_| usage()),
             "--speed" => c.speed = v.parse().unwrap_or_else(|_| usage()),
             "--replay" => {
                 c.replay = Some(v);
@@ -196,6 +296,39 @@ fn cfg() -> Cfg {
             _ => usage(),
         }
     }
+    if c.check {
+        if !c.synctest || c.suite.is_some() || c.seconds.is_some() {
+            eprintln!("--check goes with --synctest, without --suite or --seconds");
+            usage();
+        }
+        c.center = c.center.or(Some([0.0, 0.0, 30.0]));
+    }
+    if let Some(suite) = c.suite {
+        if !c.synctest || !c.server.ip().is_loopback() || !count_given || !(2..=200).contains(&c.count)
+            || lanes_given || names_given || c.activities || c.jumptest || c.ghost.is_some() || c.replay.is_some()
+        {
+            eprintln!("--suite needs --synctest and --count 2..200 on localhost, without other lane selections");
+            usage();
+        }
+        c.lanes = suite.kinds(c.count);
+        c.names = c.lanes.iter().enumerate().map(|(i, k)| format!("sync-{i}-{}", k.name())).collect();
+        return c;
+    }
+    if lanes_given && !c.synctest {
+        eprintln!("--lanes requires --synctest");
+        usage();
+    }
+    if c.synctest {
+        if count_given || names_given || c.jumptest || c.ghost.is_some() || c.replay.is_some() {
+            eprintln!("--synctest supplies the count and names; use --lanes to select scenarios");
+            usage();
+        }
+        if !lanes_given {
+            c.lanes = if c.check { synctest::available_lanes().collect() } else { synctest::LANES.to_vec() };
+        }
+        c.count = c.lanes.len();
+        c.names = c.lanes.iter().copied().map(synctest::bot_name).collect();
+    }
     c
 }
 
@@ -234,12 +367,18 @@ struct Bot {
     last_show: u64,
     /// The showcase turn this bot last chatted in.
     said: usize,
+    /// --showcase: it shows the others it is typing (NODE_TYPING) before its line.
+    typing: bool,
     /// --activities: what this bot is doing, once there is a centre.
     acts: Option<activities::Acts>,
     /// --drops: what lies on the ground (id -> place, who dropped it), what this bot asked for, its last drop turn.
     ground: std::collections::BTreeMap<u32, ([f32; 3], u16)>,
     asked: std::collections::BTreeSet<u32>,
     drop_turn: u64,
+    /// --jumptest: its round of jumps.
+    jt: jumptest::JumpTest,
+    /// --synctest: its lane.
+    lane: synctest::Lane,
 }
 
 /// The gait flags a client sends (bits 0-1: 1 walk, 2 run, 3 sprint).
@@ -248,24 +387,134 @@ fn gait(vel: [f32; 3]) -> u8 {
     if speed < 0.3 { 0 } else if speed < 2.2 { 1 } else if speed < 4.5 { 2 } else { 3 }
 }
 
+/// `--scenario car --for <player> [--name botcar] [--path line|circle|park] [--speed 5] [--drive 30] [--car-model 0x..] [--wait 300]`
+/// (and `--server`): one scripted bot (scenario.rs) instead of the walking ones.
+fn scenario_args() -> Option<scenario::Scenario> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let i = args.iter().position(|a| a == "--scenario")?;
+    let on_off = match args.get(i + 1).map(String::as_str) {
+        Some("fire") => Some(firetest::fire()),
+        Some("indoors") => Some(firetest::inside()),
+        _ => None,
+    };
+    if let Some(what) = on_off {
+        let at = args.iter().position(|a| a == "--server").and_then(|i| args.get(i + 1)).cloned();
+        let at = at.unwrap_or_else(|| format!("127.0.0.1:{DEFAULT_PORT}"));
+        let server = at.to_socket_addrs().ok().and_then(|mut i| i.next()).unwrap_or_else(|| usage());
+        std::process::exit(firetest::run(server, DEFAULT_MODEL, what));
+    }
+    let ram = args.get(i + 1).map(String::as_str) == Some("ram");
+    let props = args.get(i + 1).map(String::as_str) == Some("props");
+    let ride = args.get(i + 1).map(String::as_str) == Some("ride");
+    let objects = args.get(i + 1).map(String::as_str) == Some("objects");
+    let tow = args.get(i + 1).map(String::as_str) == Some("tow");
+    let stun = args.get(i + 1).map(String::as_str) == Some("stun");
+    let blast = args.get(i + 1).map(String::as_str) == Some("blast");
+    let fuel = args.get(i + 1).map(String::as_str) == Some("fuel");
+    let guard = args.get(i + 1).map(String::as_str) == Some("guard");
+    let delete = args.get(i + 1).map(String::as_str) == Some("delete");
+    let emote = args.get(i + 1).map(String::as_str) == Some("emote");
+    if !ram && !props && !ride && !stun && !blast && !delete && !emote && !guard && !fuel && !tow && !objects && args.get(i + 1).map(String::as_str) != Some("car") {
+        eprintln!("--scenario: only \"car\", \"ram\", \"props\", \"ride\", \"stun\", \"blast\", \"delete\", \"emote\", \"guard\", \"fuel\", \"tow\" and \"objects\" are known");
+        std::process::exit(2)
+    }
+    let mut s = scenario::Scenario {
+        server: format!("127.0.0.1:{DEFAULT_PORT}").parse().unwrap(),
+        name: "botcar".into(),
+        target: String::new(),
+        path: "line".into(),
+        drive_s: 30,
+        speed: 5.0,
+        ped_model: DEFAULT_MODEL,
+        car_model: 0xAB8A_9425_D879_B1C4,
+        wait_s: 300,
+    };
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        let v = it.next().unwrap_or_else(|| usage());
+        match a.as_str() {
+            "--scenario" => {}
+            "--server" => s.server = v.to_socket_addrs().ok().and_then(|mut i| i.next()).unwrap_or_else(|| usage()),
+            "--name" => s.name = v,
+            "--for" => s.target = v,
+            "--path" if v == "line" || v == "circle" || v == "park" => s.path = v,
+            "--speed" => s.speed = v.parse().unwrap_or_else(|_| usage()),
+            "--drive" => s.drive_s = v.parse().unwrap_or_else(|_| usage()),
+            "--wait" => s.wait_s = v.parse().unwrap_or_else(|_| usage()),
+            "--car-model" => s.car_model = u64::from_str_radix(v.trim_start_matches("0x"), 16).unwrap_or_else(|_| usage()),
+            "--model" => s.ped_model = u64::from_str_radix(v.trim_start_matches("0x"), 16).unwrap_or_else(|_| usage()),
+            _ => usage(),
+        }
+    }
+    if objects {
+        std::process::exit(objectstest::run(s.server, s.ped_model));
+    }
+    if tow {
+        std::process::exit(towtest::run(s.server, s.car_model, s.ped_model));
+    }
+    if guard {
+        std::process::exit(guardtest::run(s.server, s.car_model, s.ped_model));
+    }
+    if emote {
+        std::process::exit(emotetest::run(s.server, s.ped_model));
+    }
+    if fuel {
+        std::process::exit(fueltest::run(s.server, s.car_model, s.ped_model));
+    }
+    if delete {
+        std::process::exit(deletetest::run(s.server, s.car_model, s.ped_model));
+    }
+    if blast {
+        std::process::exit(blasttest::run(s.server, s.car_model, s.ped_model));
+    }
+    if stun {
+        std::process::exit(stuntest::run(s.server, s.ped_model));
+    }
+    if ride {
+        std::process::exit(ridetest::run(s.server, s.car_model, s.ped_model));
+    }
+    if props {
+        std::process::exit(propstest::run(s.server, s.ped_model));
+    }
+    if ram {
+        std::process::exit(ramtest::run(s.server, s.car_model, s.ped_model));
+    }
+    if s.target.is_empty() {
+        eprintln!("--scenario car needs --for <player name>");
+        std::process::exit(2)
+    }
+    Some(s)
+}
+
 fn main() {
-    let mut c = cfg();
-    let recording = c.replay.as_deref().map(|path| {
+    if std::env::args().skip(1).eq(["--list-lanes"].into_iter().map(str::to_owned)) {
+        for lane in synctest::available_lanes() {
+            println!("{}", lane.name());
+        }
+        return;
+    }
+    if let Some(s) = scenario_args() {
+        std::process::exit(scenario::run(s));
+    }
+    let c = cfg();
+    let mut recording = c.replay.as_deref().map(|path| {
         let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
             eprintln!("cannot read {path}: {e}");
             std::process::exit(1)
         });
-        let (rows, model) = rec::parse(&text);
-        if rows.is_empty() {
-            eprintln!("{path}: no rows");
+        let Some(r) = rec::Recording::parse(&text) else {
+            eprintln!("{path}: not a recording, or nothing in it");
             std::process::exit(1)
-        }
-        if let Some(m) = model {
-            c.model = m;
-        }
-        println!("replay: {} rows, {:.1} s, model 0x{:016X}", rows.len(), rows.last().unwrap().0 as f32 / 1000.0, c.model);
-        rows
+        };
+        let moves = r.lines.iter().filter(|l| matches!(l.1, rec::Line::Move { .. })).count();
+        let mut play = replay::Replay::new(r, c.offset);
+        // The bot's model (--model), not the recorded one: a game cannot show a second Jason or Lucia.
+        play.player_model = Some(c.model);
+        let who = if play.recording().name.is_empty() { String::new() } else { format!(" of {}", play.recording().name) };
+        println!("replay{who}: {moves} poses, {:.1} s, {} car(s), in a loop", play.recording().len_ms() as f32 / 1000.0, play.vehicles());
+        play
     });
+    let foot_lanes = c.lanes.iter().filter(|lane| !lane.has_car()).count();
     let mut bots: Vec<Bot> = (0..c.count)
         .map(|i| {
             let sock = UdpSocket::bind("0.0.0.0:0").expect("socket");
@@ -278,6 +527,7 @@ fn main() {
                     let mut cl = Client::new(&name);
                     // A bot's install key is of its name: the same bot is the same `license:` every run.
                     cl.key = Some(format!("bot{}", name.bytes().map(|b| format!("{b:02x}")).collect::<String>()).chars().chain("0".repeat(16).chars()).take(64).collect());
+                    cl.discord_pass = c.discord_pass.clone();
                     cl
                 },
                 phase,
@@ -287,10 +537,17 @@ fn main() {
                 shown: (i16::MIN, false, u64::MAX, false),
                 last_show: 0,
                 said: usize::MAX,
+                typing: false,
                 acts: None,
                 ground: Default::default(),
                 asked: Default::default(),
                 drop_turn: u64::MAX,
+                jt: jumptest::JumpTest::new(),
+                lane: match c.lanes.get(i) {
+                    Some(&lane) if c.suite.is_some() => synctest::Lane::solo(lane, i, c.car_model, false),
+                    Some(&lane) => synctest::Lane::selected(lane, i, c.count, foot_lanes, c.car_model),
+                    None => synctest::Lane::new(i, c.car_model),
+                },
             }
         })
         .collect();
@@ -298,22 +555,38 @@ fn main() {
     let ms = || start.elapsed().as_millis() as u64;
     let mut center = c.center;
     let mut walk_start: Option<u64> = None;
-    let mut replay_start: Option<u64> = None;
-    let mut last_flags = 0u8;
     let mut ghost_net: Option<u16> = None;
     let period = Duration::from_millis(1000 / SEND_HZ);
     let mut next_send = Instant::now();
     let mut next_status = 0u64;
     let mut buf = [0u8; 1500];
+    let mut checker = c.check.then(|| {
+        let f = synctest::Field::new(c.center.unwrap_or_default(), c.heading.to_radians(), synctest::LENGTH_M, synctest::GAP_M);
+        check::Checker::new(f.middle(foot_lanes, c.count)).expect("socket")
+    });
     println!("{} bot(s) -> {}", c.count, c.server);
     loop {
         let now = ms();
         if c.seconds.is_some_and(|s| now / 1000 >= s) {
             for b in bots.iter_mut() {
+                // --synctest: its car goes with it (else the server keeps it, and the next run's bots add theirs).
+                b.lane.release_car(&mut b.cl);
+                for d in b.cl.tick(now) {
+                    let _ = b.sock.send_to(&d, c.server);
+                }
                 let _ = b.sock.send_to(&b.cl.bye(), c.server);
             }
             println!("done: bye sent");
             return;
+        }
+        if let Some(judge) = &mut checker {
+            let playing = bots.iter().all(|b| b.lane.placed());
+            if let Some(code) = judge.step(c.server, &ms, playing, &c.lanes) {
+                for b in &mut bots {
+                    let _ = b.sock.send_to(&b.cl.bye(), c.server);
+                }
+                std::process::exit(code)
+            }
         }
         let n_bots = bots.len();
         if c.activities && now >= next_status {
@@ -333,6 +606,7 @@ fn main() {
             }
         }
         for (bi, b) in bots.iter_mut().enumerate() {
+            let layout = |f| c.suite.map_or(f, |s| s.field(bi, c.count, f));
             while let Ok((n, _)) = b.sock.recv_from(&mut buf) {
                 let had = b.cl.id;
                 let said = b.cl.connecting.clone();
@@ -373,6 +647,28 @@ fn main() {
                 if c.drops {
                     b.cl.send_blob(blob::KIND_HELLO_DROPS, &[]);
                 }
+                if c.synctest {
+                    // Its car's plate, and on the `car` lane a player's dents (HELLO_DEFORMATION needs HELLO_VEHICLES).
+                    b.cl.send_blob(blob::KIND_HELLO_PLATES, &[]);
+                    b.lane.hello(&mut b.cl);
+                    if b.lane.takes_dents() {
+                        b.cl.hello_vehicles();
+                        b.cl.send_blob(blob::KIND_HELLO_DEFORMATION, &[]);
+                        b.cl.send_blob(blob::KIND_HELLO_VEH_HITS, &[]);
+                    }
+                }
+                if c.synctest && !c.scripts {
+                    // `synctest:go`, `synctest:stop` and `synctest:dent` come as script events.
+                    b.cl.send_blob(blob::KIND_HELLO_SCRIPTS, &[]);
+                    if bi == 0 {
+                        println!("waiting for /synctest (ensure synctest on the server)");
+                    }
+                }
+                if c.jumptest && !c.scripts {
+                    // Script events both ways: `jumptest:go` comes, `jumptest:jump` goes.
+                    b.cl.send_blob(blob::KIND_HELLO_SCRIPTS, &[]);
+                    println!("{}: waiting for /jumptest (ensure jumptest on the server)", b.cl.name);
+                }
             }
             // Latent events wait for the server to say it puts them together.
             if b.cl.latent && !b.latent_sent {
@@ -385,6 +681,58 @@ fn main() {
             for (kind, body) in std::mem::take(&mut b.cl.blobs) {
                 let hex = |x: &[u8]| x.iter().take(48).map(|v| format!("{v:02x}")).collect::<String>();
                 match kind {
+                    blob::KIND_EVENT if c.jumptest && blob::read_event(&body).is_some_and(|(n, _)| n == "jumptest:go") => {
+                        let a = blob::read_event(&body).map(|e| e.1).unwrap_or_default();
+                        let who = jumptest::first_int(&a).and_then(|v| u16::try_from(v).ok());
+                        b.jt.tester = who.or(b.jt.tester);
+                        // In front of that player as they stand now: where the server says (its poses do not reach us
+                        // beyond vimp_range, as after freeroam moves them to the spawn point), else their last pose here.
+                        let at = b.jt.tester.and_then(|t| b.cl.remotes.get(&t)).and_then(|r| r.timeline.last_t().and_then(|t| r.timeline.at(t)));
+                        let nums = jumptest::numbers(&a);
+                        b.jt.plan = nums.get(5).map_or(0, |&p| p.max(0.0) as u32);
+                        if nums.len() >= 4 {
+                            let pos = [nums[1] as f32, nums[2] as f32, nums[3] as f32];
+                            let heading = match nums.get(4) {
+                                Some(&h) if h >= 0.0 => (h as f32).to_radians(),
+                                _ => at.as_ref().map(|p| p.heading).unwrap_or(0.0),
+                            };
+                            println!("{}: the player is at {:.1} {:.1} {:.1}, heading {:.2} rad", b.cl.name, pos[0], pos[1], pos[2], heading);
+                            b.jt.place_before(pos, heading);
+                        } else if let Some(p) = at {
+                            b.jt.place_before(p.pos, p.heading);
+                        }
+                        if b.jt.busy() {
+                            println!("{}: jumptest:go during a round: starting over", b.cl.name);
+                        }
+                        if b.jt.placed() {
+                            println!("{}: jumptest:go from player {:?}", b.cl.name, b.jt.tester);
+                            b.jt.go(now);
+                        } else {
+                            println!("{}: jumptest:go, but no player to jump in front of yet", b.cl.name);
+                        }
+                    }
+                    blob::KIND_EVENT if c.synctest && blob::read_event(&body).is_some_and(|(n, _)| n.starts_with("synctest:")) => {
+                        let (n, a) = blob::read_event(&body).unwrap_or_default();
+                        if n == "synctest:go" {
+                            match synctest::field_from(&jumptest::numbers(&a)) {
+                                Some(f) => b.lane.go(&mut b.cl, id, layout(f), now),
+                                None => println!("{}: synctest:go without a place", b.cl.name),
+                            }
+                        } else if n == "synctest:stop" {
+                            b.lane.stop(&mut b.cl, id, now);
+                        } else if n == "synctest:dent" {
+                            match synctest::first_hex(&a) {
+                                Some(shape) => b.lane.set_dent(&mut b.cl, shape),
+                                None => println!("{}: synctest:dent without a shape", b.cl.name),
+                            }
+                        }
+                    }
+                    blob::KIND_HELLO_PLATES if c.synctest => b.lane.plates_ready = true,
+                    blob::KIND_HELLO_DEFORMATION if c.synctest => b.lane.dents_ready = true,
+                    blob::KIND_HELLO_VEH_HITS if c.synctest => b.lane.veh_hits_ready = true,
+                    _ if c.synctest && b.lane.on_blob(kind, &body) => {}
+                    blob::KIND_VEH_HIT if c.synctest => b.lane.on_veh_hit(&mut b.cl, &body),
+                    blob::KIND_DEFORMATION if c.synctest => b.lane.dent_echo(&body),
                     blob::KIND_EVENT => {
                         if let Some((n, a)) = blob::read_event(&body) {
                             println!("{}: event {n} ({} bytes) {}", b.cl.name, a.len(), hex(&a));
@@ -493,7 +841,14 @@ fn main() {
                     "gg, that was close",
                 ];
                 let turn = (t / 6) as usize;
-                if t % 6 == 3 && turn % c.count.max(1) == k % c.count.max(1) && b.said != turn {
+                let mine = turn % c.count.max(1) == k % c.count.max(1);
+                // Typing for two seconds before its line (the name tag's dots, NODE_TYPING), done when it is sent.
+                let typing = mine && (1..3).contains(&(t % 6)) && b.said != turn;
+                if typing != b.typing {
+                    b.typing = typing;
+                    b.cl.set_node(id, NODE_TYPING, vec![u8::from(typing)]);
+                }
+                if t % 6 == 3 && mine && b.said != turn {
                     b.said = turn;
                     b.cl.send_blob(blob::KIND_CHAT, LINES[turn % LINES.len()].as_bytes());
                 }
@@ -501,26 +856,52 @@ fn main() {
             let name_of = |cl: &Client, net: u16| {
                 cl.remotes.get(&net).and_then(|r| r.nodes.get(&NODE_IDENTITY)).map(|n| String::from_utf8_lossy(&n.1).into_owned())
             };
-            if let Some(rows) = &recording {
-                let rs = *replay_start.get_or_insert(now);
-                let len = rows.last().unwrap().0.max(1);
-                // A loop, with a 1 s pause on the last pose.
-                let at = (now - rs) % (len + 1000);
-                let i = rows.partition_point(|(t, _)| *t <= at).saturating_sub(1);
-                let mut q = rows[i].1;
-                q.pos[0] += c.offset[0];
-                q.pos[1] += c.offset[1];
-                if q.flags & F_JUMP != 0 && last_flags & F_JUMP == 0 {
-                    b.cl.event(id, EVENT_JUMP, vec![], now);
+            if c.synctest {
+                // In a suite the preceding lane is its paired partner.
+                let paired = (c.suite.is_some() && b.lane.kind == synctest::Kind::Melee).then(|| c.names[bi - 1].as_str());
+                if let Some(want) = b.lane.find_partner(&b.cl, paired) {
+                    println!("{}: its partner is {want} (#{})", b.cl.name, b.lane.partner);
                 }
-                last_flags = q.flags;
-                b.cl.send_move(id, q, now);
+                if let (Some(ctr), false) = (c.center, b.lane.placed()) {
+                    let f = synctest::Field::new(ctr, c.heading.to_radians(), synctest::LENGTH_M, synctest::GAP_M);
+                    b.lane.go(&mut b.cl, id, layout(f), now);
+                }
+                b.lane.step(&mut b.cl, id, now);
+                if c.hit_cars {
+                    b.lane.hit_cars(&mut b.cl, now);
+                }
+            } else if c.jumptest {
+                if !b.jt.placed() {
+                    let human = b.cl.remotes.iter().find(|(&n, r)| {
+                        !r.timeline.is_empty() && name_of(&b.cl, n).is_some_and(|s| !s.starts_with(&c.prefix) && !c.names.contains(&s))
+                    });
+                    if let Some((&n, r)) = human {
+                        let p = r.timeline.at(r.timeline.last_t().unwrap()).unwrap();
+                        println!("jumptest: standing in front of {} (net {n})", name_of(&b.cl, n).unwrap_or_default());
+                        b.jt.place_before(p.pos, p.heading);
+                    }
+                }
+                b.jt.step(&mut b.cl, id, now);
+            } else if let Some(play) = recording.as_mut() {
+                let was = play.rounds;
+                play.step(&mut b.cl, now);
+                if play.rounds != was {
+                    println!("{}: round {} done, starting over", b.cl.name, play.rounds);
+                }
             } else if let Some(want) = &c.ghost {
+                // They left, or joined again under another net id: look for the name again.
+                if ghost_net.is_some_and(|n| name_of(&b.cl, n).as_deref() != Some(want.as_str())) {
+                    ghost_net = None;
+                }
                 if ghost_net.is_none() {
                     ghost_net = b.cl.remotes.keys().copied().find(|&n| name_of(&b.cl, n).as_deref() == Some(want.as_str()));
                     if let Some(n) = ghost_net {
                         println!("ghost of {want} (net {n}), {:.1} s behind", c.delay);
                     }
+                }
+                // The whole delay has to be kept: 64 poses are half a second at 128 Hz.
+                if let Some(r) = ghost_net.and_then(|n| b.cl.remotes.get_mut(&n)) {
+                    r.timeline.keep(64 + (c.delay * 140.0) as usize);
                 }
                 let show = b.cl.server_now(now).map(|t| t.wrapping_sub((c.delay * 1000.0) as u32));
                 let p = ghost_net.and_then(|n| b.cl.remotes.get(&n)).zip(show).and_then(|(r, t)| r.timeline.at(t));
@@ -554,7 +935,7 @@ fn main() {
                     // GTA heading: 0 = north (+y), counter-clockwise; radians, as this game build reads it
                     // (--degrees: degrees, as the bot sent before).
                     let heading = if vel[0].abs() + vel[1].abs() > 0.01 {
-                        let r = (-vel[0]).atan2(vel[1]);
+                        let r = synctest::heading_of(vel[0], vel[1]);
                         if c.degrees { r.to_degrees().rem_euclid(360.0) } else { r }
                     } else {
                         0.0

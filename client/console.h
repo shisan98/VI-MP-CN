@@ -1,7 +1,9 @@
 // console.h: the F8 console, as in FiveM. console_key (F8) opens and closes it; console=0: none.
 //
 // - What vimp.log says shows as it is written (concore::Log, fed by logf), and what each command answers. Errors red,
-//   warnings amber, the lines typed aqua. PgUp/PgDn (or the wheel's keys) scroll, Ctrl+L empties it.
+//   warnings amber, the lines typed aqua. PgUp/PgDn (or the wheel's keys) scroll, Ctrl+L empties it. Ctrl+F filters,
+//   Ctrl+E keeps the errors, Ctrl+Up/Down picks a line, Enter opens its object and Ctrl+C copies it (concore::View,
+//   consoleview.h, logtree.h).
 // - A line is a command: the console's own (help, clear, resmon, settings, cmdlist, say, quit), a setting of this game
 //   (debug, fps, tags...: the name alone says or turns it over, with a value sets it, until the game closes), a test
 //   command (ents, mark, clearworld, tasks, scripts, controls: with debug on; they were the chat's until 2026-12-14),
@@ -17,6 +19,7 @@
 // commands need the game's thread), console::onKey on ViceHook's input thread.
 #pragma once
 #include "concore.h"
+#include "consoleview.h"
 
 namespace console {
 
@@ -30,7 +33,10 @@ std::vector<std::string> g_names;  // every command name, for Tab and the hints 
 std::string g_tabBase;
 int g_tabNext = -1;
 wchar_t g_dead = 0;
-std::atomic<int> g_scroll{0};   // lines back from the newest
+chatedit::Line g_find;
+bool g_finding = false;
+std::atomic<int> g_level{concore::INFO}, g_scrollBy{0}, g_pickBy{0};
+std::atomic<bool> g_toEnd{false}, g_copyAsk{false}, g_turnAsk{false};
 uint64_t g_lastEdit = 0;
 DWORD g_closingKey = 0;         // the key that closed it, still held: the game must not get it
 int g_holdFrames = 0;
@@ -38,7 +44,7 @@ std::mutex g_qMu;
 std::vector<std::string> g_queue;  // lines typed, run by step
 constexpr size_t kMaxChars = 400;
 
-void reply(const std::string& s, concore::Level l = concore::REPLY) { g_conLog.push(s, l); }
+void reply(const std::string& s, concore::Level l = concore::REPLY) { g_conLog.push(s, l, true); }
 void warn(const std::string& s) { reply(s, concore::WARN); }
 
 // ---- settings -----------------------------------------------------------------------------------------------
@@ -54,9 +60,6 @@ std::vector<Setting>& settingsList() {
     static std::vector<Setting> s = {
         {"debug", "the F11 panel, the marks over remote players and the test commands", &g_cfg.debug},
         {"prompt_debug", "the game prompts' state and labels in vimp.log", &g_cfg.promptDebug},
-        {"tags", "the name tags over the other players", &g_cfg.tags},
-        {"notices", "the notices top left", &ui::s.notices},
-        {"players_list", "the player list (players_key)", &ui::s.list},
         {"fps", "a frames-a-second counter", &ui::g_fpsShown},
         {"tag_range", "no name tag past this many metres", nullptr, &ui::s.tagRange, 10, 2000},
         {"ui_scale", "everything of VI:MP bigger or smaller", nullptr, &ui::s.scale, 0.5f, 3},
@@ -252,6 +255,7 @@ void help(const std::vector<std::string>& w) {
     reply("Tests (with debug on):" + tests + (g_cfg.debug ? "" : "  [debug is off: debug 1]"));
     reply("cmdlist: every command, the chat's, the resources' and the server's too. help <command>: how to use it.");
     reply("Tab completes, Up/Down: lines typed before, PgUp/PgDn scroll, Ctrl+L empties, F8 or Esc closes.");
+    reply("Ctrl+F filters the lines, Ctrl+E keeps the errors, Ctrl+Up/Down picks a line, Enter opens its object, Ctrl+C copies it.");
 }
 
 void cmdlist() {
@@ -268,6 +272,12 @@ void cmdlist() {
     reply("Chat's (here without the /):" + chat);
     reply("Client resources':" + (res.empty() ? std::string(" none") : res));
     reply("Server's:" + (sc.listed ? (srv.empty() ? std::string(" none") : srv) : std::string(" it does not list them (an older one)")));
+}
+
+void onDevtools(const std::vector<uint8_t>& body) {
+    if (body.empty() || body[0] != 1) warn("nui_devtools: this server turns DevTools off (vimp_nui_devtools off; vimp.nui_devtools allows them)");
+    else if (nui::openDevTools()) reply("opening NUI DevTools window...");
+    else warn("no NUI window running yet (join a server with a resource page first)");
 }
 
 // Sends `line` to the server as a chat line ("/kick 3" is its command).
@@ -295,8 +305,44 @@ void run(const std::string& raw, uint64_t now) {
             return;
         }
         if (cmd == "help") help(w);
-        else if (cmd == "clear") { g_conLog.clear(); g_scroll = 0; }
+        else if (cmd == "clear") { g_conLog.clear(); g_toEnd = true; }
+        else if (cmd == "filter") {
+            const concore::Filter f = concore::filterOf(concore::rest(line));
+            std::lock_guard<std::mutex> lk(g_mu);
+            g_find.set(f.text);
+            g_level = f.level;
+        }
+        else if (cmd == "voicemute" || cmd == "voiceunmute") {
+            if (w.size() != 2 || w[1].empty() || w[1].size() > 5 || w[1].find_first_not_of("0123456789") != std::string::npos) {
+                warn("usage: " + cmd + " <server player ID>"); return;
+            }
+            unsigned long n = std::stoul(w[1]);
+            if (n > 65535 || static_cast<int>(n) == g_myId) { warn("choose another player's ID"); return; }
+            auto id = static_cast<uint16_t>(n);
+            if (cmd == "voiceunmute") g_voice.unmuteSpeaker(id);
+            else {
+                auto it = ui::g_roster.find(id);
+                if (!ui::g_rosterOn || it == ui::g_roster.end()) {
+                    warn("not in this server's player list; use players to check the ID"); return;
+                }
+                g_voice.muteSpeaker(id, it->second);
+            }
+            reply(cmd + " " + w[1] + ": applied only for you");
+        }
         else if (cmd == "resmon") resmonCommand(w);
+        else if (cmd == "profiler") {
+            for (const std::string& l : scripts::profiler(w)) reply(l);
+        }
+        else if (cmd == "nui_gpu_diagnostics") {
+            reply(::nuiframe::gpuDiagnosticCommand(w.size() > 2 ? "" : w.size() == 2 ? concore::lower(w[1]) : "status"));
+        }
+        else if (cmd == "nui_devtools") {
+            if (nuiDevtoolsOff() && g_myId >= 0) {
+                sendBlob(KIND_DEVTOOLS_ASK, {});
+                reply("nui_devtools: asking this server (vimp.nui_devtools)...");
+            } else if (nui::openDevTools()) reply("opening NUI DevTools window...");
+            else warn("no NUI window running yet (join a server with a resource page first)");
+        }
         else if (cmd == "settings") {
             for (const Setting& st : settingsList()) reply(std::string(st.name) + " = " + valueText(st) + "  (" + st.what + ")");
         } else if (cmd == "cmdlist") cmdlist();
@@ -326,10 +372,14 @@ void close(DWORD key) {
     g_open = false;
     ui::g_consoleOpen = false;
     g_closingKey = key;
+    g_finding = false;
     g_hist.reset();
 }
 
 void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
+    // In-game pages: a page holding the keyboard gets the keys, not us (the page window in front
+    // used to keep them from the game's window).
+    if (!isUp && nui::keyboardTaken()) return;
     if (isUp) {
         if (g_closingKey && key == g_closingKey) { g_closingKey = 0; g_holdFrames = 6; }
         return;
@@ -342,42 +392,60 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
             ui::g_consoleOpen = true;
             g_tabNext = -1;
             g_dead = 0;
+            g_toEnd = true;
             g_lastEdit = nowMs();
             blockGameInput(VH_BLOCK_KEYBOARD);
         }
         return;
     }
     std::lock_guard<std::mutex> lk(g_mu);
+    if (key == VK_ESCAPE && g_finding) {
+        if (wasDown) return;
+        g_finding = false;
+        g_find.clear();
+        g_level = concore::INFO;
+        return;
+    }
     if ((static_cast<int>(key) == g_key && !wasDown) || key == VK_ESCAPE) { close(key); return; }
     const bool shift = ui::modHeld(VK_SHIFT) || ui::modHeld(VK_LSHIFT) || ui::modHeld(VK_RSHIFT);
     const bool ctrl = ui::modHeld(VK_CONTROL) || ui::modHeld(VK_LCONTROL) || ui::modHeld(VK_RCONTROL);
     const bool alt = ui::modHeld(VK_MENU) || ui::modHeld(VK_LMENU) || ui::modHeld(VK_RMENU);
     g_lastEdit = nowMs();
     if (key != VK_TAB) g_tabNext = -1;
+    chatedit::Line& line = g_finding ? g_find : g_line;
     switch (key) {
     case VK_RETURN:
         if (wasDown) return;
-        if (!g_line.text.empty()) {
-            g_conLog.push("> " + g_line.text, concore::TYPED);
+        if (g_finding) { g_finding = false; return; }
+        if (g_line.text.empty()) { g_turnAsk = true; return; }
+        {
+            g_conLog.push("> " + g_line.text, concore::TYPED, true);
             g_hist.push(g_line.text);
             std::lock_guard<std::mutex> q(g_qMu);
             if (g_queue.size() < 32) g_queue.push_back(g_line.text);
         }
         g_hist.reset();
         g_line.clear();
-        g_scroll = 0;
+        g_toEnd = true;
         return;
-    case VK_LEFT: g_line.left(shift, ctrl); g_dead = 0; return;
-    case VK_RIGHT: g_line.right(shift, ctrl); g_dead = 0; return;
-    case VK_HOME: g_line.home(shift); return;
-    case VK_END: g_line.end(shift); return;
-    case VK_BACK: g_line.backspace(ctrl); g_dead = 0; return;
-    case VK_DELETE: g_line.del(ctrl); return;
-    case VK_UP: g_hist.up(g_line); return;
-    case VK_DOWN: g_hist.down(g_line); return;
-    case VK_PRIOR: g_scroll += 10; return;  // clamped by the frame, which knows how many lines there are
-    case VK_NEXT: g_scroll = std::max(0, g_scroll - 10); return;
+    case VK_LEFT: line.left(shift, ctrl); g_dead = 0; return;
+    case VK_RIGHT: line.right(shift, ctrl); g_dead = 0; return;
+    case VK_HOME: line.home(shift); return;
+    case VK_END: line.end(shift); return;
+    case VK_BACK: line.backspace(ctrl); g_dead = 0; return;
+    case VK_DELETE: line.del(ctrl); return;
+    case VK_UP:
+        if (ctrl) ++g_pickBy;
+        else if (!g_finding) g_hist.up(g_line);
+        return;
+    case VK_DOWN:
+        if (ctrl) --g_pickBy;
+        else if (!g_finding) g_hist.down(g_line);
+        return;
+    case VK_PRIOR: g_scrollBy += 10; return;  // clamped by the frame, which knows how many lines there are
+    case VK_NEXT: g_scrollBy -= 10; return;
     case VK_TAB: {
+        if (g_finding) return;
         // The first word only: the one that fits, else what all that fit share; again: each that fits in turn.
         if (g_line.text.find(' ') != std::string::npos) return;
         if (g_tabNext < 0) g_tabBase = g_line.text;
@@ -394,11 +462,19 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
     }
     if (ctrl && !alt) {
         switch (key) {
-        case 'A': g_line.selectAll(); break;
-        case 'C': if (g_line.hasSel()) ui::setClipboard(g_line.selected()); break;
-        case 'X': if (g_line.hasSel() && ui::setClipboard(g_line.selected())) g_line.eraseSel(); break;
-        case 'V': g_line.insert(ui::clipboardText(), kMaxChars); break;
-        case 'L': g_conLog.clear(); g_scroll = 0; break;
+        case 'A': line.selectAll(); break;
+        case 'C':
+            if (line.hasSel()) ui::setClipboard(line.selected());
+            else g_copyAsk = true;
+            break;
+        case 'X': if (line.hasSel() && ui::setClipboard(line.selected())) line.eraseSel(); break;
+        case 'V': line.insert(ui::clipboardText(), kMaxChars); break;
+        case 'L': g_conLog.clear(); g_toEnd = true; break;
+        case 'F':
+            g_finding = !g_finding;
+            if (g_finding) g_find.selectAll();
+            break;
+        case 'E': g_level = g_level == concore::INFO ? concore::ERR : g_level == concore::ERR ? concore::WARN : concore::INFO; break;
         }
         return;
     }
@@ -410,7 +486,7 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
     std::wstring keep;
     for (wchar_t c : wc)
         if (c >= 0x20 && c != 0x7F) keep += c;
-    if (!keep.empty()) g_line.insert(kit::narrow(keep), kMaxChars);
+    if (!keep.empty()) line.insert(kit::narrow(keep), kMaxChars);
 }
 
 void load() {
@@ -434,82 +510,36 @@ void step(uint64_t now) {
     }
     for (const std::string& l : q) run(l, now);
     resmonStep(now);
+    for (const std::string& l : scripts::profilerSaid()) reply(l);
 }
 
 // ---- every frame, after settings::frame ------------------------------------------------------------------------
 void drawPanel(uint64_t now) {
-    using namespace kit;
-    const float x = u(16), y = u(16), w = W - u(32), h = std::round(H * 0.44f);
-    const float px = std::round(u(16)), rowH = u(21), barH = u(36), headH = u(34);
-    rect(x, y, w, h, kNight0, 0.93f);
-    // The head: the name, and what the keys do.
-    text("CONSOLE", x + u(14), y + u(8), u(18), BLACK_IT, kSand, 1, 0, false, 40);
-    text("HELP COMMANDS · TAB COMPLETES · PGUP/PGDN SCROLL · F8 CLOSES", x + w - u(14), y + u(11), u(13), SEMI, kMist2, 1, 2,
-         false, 100);
-    stripe(x, y + headH, w * 0.25f, u(3), 1);
-    // The lines, newest at the bottom.
-    const float top = y + headH + u(10), barY = y + h - barH - u(8);
-    const int rows = std::max(1, static_cast<int>((barY - top - u(6)) / rowH));
-    const int total = static_cast<int>(g_conLog.size());
-    int scroll = std::clamp(g_scroll.load(), 0, std::max(0, total - rows));
-    g_scroll = scroll;
-    std::vector<concore::Line> lines = g_conLog.tail(static_cast<size_t>(rows), static_cast<size_t>(scroll));
-    // Long lines are cut: about how many characters fit, from the face's average width.
-    static float avg = 0;
-    static float avgPx = 0;
-    if (avgPx != px) { avgPx = px; avg = std::max(1.0f, plainMeasure("abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKL 0123456789:.", px) / 52.0f); }
-    const size_t fits = static_cast<size_t>(std::max(10.0f, (w - u(40)) / avg));
-    float ly = barY - u(6) - rowH * static_cast<float>(lines.size());
-    for (const concore::Line& l : lines) {
-        uint32_t c = l.level == concore::ERR ? kDanger : l.level == concore::WARN ? kWarn : l.level == concore::TYPED ? kAqua
-                   : l.level == concore::REPLY ? kSand : kMist;
-        std::string t = l.text;
-        if (chatedit::count(t) > fits) {
-            size_t at = 0, n = 0;
-            while (at < t.size() && n < fits - 1) { at = chatedit::nextChar(t, at); ++n; }
-            t = t.substr(0, at) + "~";
-        }
-        plain(t, x + u(16), ly, px, c, 1);
-        ly += rowH;
-    }
-    if (scroll > 0) {
-        char b[48];
-        snprintf(b, sizeof b, "%d LINES BELOW · PGDN", scroll);
-        text(b, x + w - u(14), barY - u(24), u(13), XBOLD, kSun, 1, 2, false, 100);
-    }
-    // The entry line.
+    static concore::View view;
+    static std::string flash;
+    static uint64_t flashAt = 0;
+    const consoleview::Place at = consoleview::place();
+    consoleview::layout(view, at);
+    view.sync(g_conLog);
     std::lock_guard<std::mutex> lk(g_mu);
-    rect(x + u(8), barY, w - u(16), barH, kNight2, 1);
-    rect(x + u(8), barY, u(3), barH, kAqua, 1);
-    const float tx = x + u(24), ty = barY + (barH - px * 1.25f) / 2;
-    plain(">", tx, ty, px, kAqua, 1);
-    const float ex = tx + u(18);
-    const std::string& e = g_line.text;
-    // The names that fit the first word, on the right.
-    float room = x + w - u(24) - ex;
-    if (!e.empty() && e.find(' ') == std::string::npos) {
-        std::vector<std::string> fit = concore::matches(g_tabNext >= 0 ? g_tabBase : e, g_names);
-        std::string hint;
-        for (size_t i = 0; i < fit.size() && i < 8; ++i) hint += (i ? "  " : "") + fit[i];
-        if (fit.size() > 8) hint += "  +" + std::to_string(fit.size() - 8);
-        if (!hint.empty()) {
-            float hw = plainMeasure(hint, std::round(u(14)));
-            plain(hint, x + w - u(24) - hw, barY + (barH - u(14) * 1.25f) / 2, std::round(u(14)), kMist2, 1);
-            room -= hw + u(16);
-        }
+    view.filter({g_find.text, static_cast<concore::Level>(g_level.load())});
+    if (g_toEnd.exchange(false)) view.toEnd();
+    view.scroll(g_scrollBy.exchange(0));
+    if (const int by = g_pickBy.exchange(0)) view.pick(by, at.rows);
+    if (g_turnAsk.exchange(false)) view.turn(at.rows);
+    if (g_copyAsk.exchange(false)) {
+        flash = !view.picked() ? "CTRL+UP PICKS A LINE FIRST" : ui::setClipboard(view.pickedText()) ? "COPIED" : "NOT COPIED";
+        flashAt = now;
     }
-    // The text, its end in view when it is longer than the bar.
-    size_t from = 0;
-    while (from < g_line.cur && plainMeasure(e.substr(from, g_line.cur - from), px) > room) from = chatedit::nextChar(e, from);
-    auto at = [&](size_t i) { i = std::max(i, from); return ex + plainMeasure(e.substr(from, i - from), px); };
-    if (g_line.hasSel()) {
-        float a0 = at(g_line.selLo()), a1 = at(g_line.selHi());
-        rect(a0, barY + u(7), a1 - a0, barH - u(14), kAqua, 0.42f);
-    }
-    std::string shown = e.substr(from);
-    while (!shown.empty() && plainMeasure(shown, px) > room) shown.resize(chatedit::prevChar(shown, shown.size()));
-    plain(shown, ex, ty, px, kSand, 1);
-    if (now - g_lastEdit < 600 || (now / 530) % 2 == 0) rect(std::round(at(g_line.cur)), barY + u(8), u(2), barH - u(16), kAqua, 1);
+    consoleview::Panel v;
+    v.view = &view;
+    v.entry = g_finding ? &g_find : &g_line;
+    v.finding = g_finding;
+    if (!g_line.text.empty() && g_line.text.find(' ') == std::string::npos)
+        v.fit = concore::matches(g_tabNext >= 0 ? g_tabBase : g_line.text, g_names);
+    if (now - flashAt < 1500) v.flash = flash;
+    v.lastEdit = g_lastEdit;
+    consoleview::draw(v, now);
 }
 
 void frame(uint64_t now) {

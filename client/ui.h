@@ -1,4 +1,4 @@
-﻿// ui.h: what VI:MP shows on screen while playing (not the F11 debug panel).
+// ui.h: what VI:MP shows on screen while playing (not the F11 debug panel).
 //
 // - Name tags over each remote player: a dark plate with a slanted edge, the name, a health bar, and under it
 //   the state and the distance; it shrinks and fades with distance, the edge turns orange for an armed
@@ -15,33 +15,24 @@
 // colours), and ui_preview.cpp draws the same views without the game.
 //
 // Included by vimp.cpp inside its anonymous namespace, after the remotes, the settings and worldToScreen;
-// ui_kit.h is included at the top of vimp.cpp.
+// ui_kit.h and gamewindow.h are included at the top of vimp.cpp.
 #pragma once
 
 namespace ui {
 
 // ---- settings (read once, from vimp.ini or VIMP_*) --------------------------------------------------
 struct UiSettings {
-    bool list = true;            // players_list=0: no list
     int listKey = VK_F3;         // players_key=F3
     float tagRange = 150.0f;     // tag_range: no tag past this many metres
-    bool notices = true;         // notices=0: no toasts
     float scale = 1.0f;          // ui_scale: everything bigger or smaller
-    float leadMs = 33.0f;        // tag_lead_ms: the name tags' timing (see "tag timing" below)
 } s;
 
 void load() {
-    s.list = iniString("players_list", "1") != "0";
-    s.notices = iniString("notices", "1") != "0";
     s.tagRange = static_cast<float>(std::atof(iniString("tag_range", "150").c_str()));
     s.scale = static_cast<float>(std::atof(iniString("ui_scale", "1").c_str()));
     if (s.scale < 0.5f || s.scale > 3.0f) s.scale = 1.0f;
-    s.leadMs = std::clamp(static_cast<float>(std::atof(iniString("tag_lead_ms", "33").c_str())), -200.0f, 200.0f);
-    std::string k = iniString("players_key", "F3");
-    int fnum = (k.size() > 1 && (k[0] == 'F' || k[0] == 'f')) ? std::atoi(k.c_str() + 1) : 0;
-    if (fnum >= 1 && fnum <= 24) s.listKey = VK_F1 + fnum - 1;
-    logf("ui: list %d (key F%d), tag range %.0f m, tag lead %.0f ms, notices %d, scale %.2f", (int)s.list,
-         s.listKey - VK_F1 + 1, s.tagRange, s.leadMs, (int)s.notices, s.scale);
+    if (int vk = keyByName(iniString("players_key", "F3"))) s.listKey = vk;
+    logf("ui: list key %s, tag range %.0f m, scale %.2f", keyIniName(s.listKey).c_str(), s.tagRange, s.scale);
 }
 
 // ---- the game window and text width ---------------------------------------------------------------
@@ -49,28 +40,12 @@ HWND g_game = nullptr;
 int g_w = 1920, g_h = 1080;
 uint64_t g_lastLook = 0;
 
-BOOL CALLBACK findGame(HWND w, LPARAM best) {
-    DWORD pid = 0;
-    GetWindowThreadProcessId(w, &pid);
-    if (pid != GetCurrentProcessId() || !IsWindowVisible(w)) return TRUE;
-    wchar_t cls[64] = {};
-    GetClassNameW(w, cls, 64);
-    if (wcscmp(cls, L"ViceHookOverlay") == 0 || wcscmp(cls, L"ConsoleWindowClass") == 0) return TRUE;
-    RECT r;
-    GetClientRect(w, &r);
-    auto* b = reinterpret_cast<std::pair<HWND, long>*>(best);
-    long area = (r.right - r.left) * (r.bottom - r.top);
-    if (area > b->second) *b = {w, area};
-    return TRUE;
-}
-
 void lookAtWindow(uint64_t now) {
     if (now - g_lastLook < 2000 && g_game) return;
     g_lastLook = now;
-    std::pair<HWND, long> best{nullptr, 0};
-    EnumWindows(findGame, reinterpret_cast<LPARAM>(&best));
-    if (!best.first) return;
-    g_game = best.first;
+    HWND found = gamewindow::find();
+    if (!found) return;
+    g_game = found;
     RECT r;
     GetClientRect(g_game, &r);
     if (r.right > 100 && r.bottom > 100) { g_w = r.right; g_h = r.bottom; }
@@ -90,11 +65,13 @@ void onRoster(const std::vector<uint8_t>& body) {
         return;
     }
     if (!g_rosterOn) logf("ui: the server lists every player (%zu now)", g_roster.size());
+    g_voice.updateRoster(g_roster);
     g_rosterOn = true;
 }
 
 // A new session or none: the list of the server before is no longer true.
 void rosterReset() {
+    g_voice.resetSession();
     g_roster.clear();
     g_rosterOn = false;
 }
@@ -103,7 +80,7 @@ uint64_t g_linkSince = 0;
 
 // A notice: `strong` (a name) then the rest, with the colour of its slanted edge. Also in vimp.log.
 void notice(const std::string& strong, const std::string& rest, uint32_t colour) {
-    if (s.notices && !g_srvUi.part[serverui::kNotices]) kit::notify(strong, rest, colour);
+    if (!g_srvUi.part[serverui::kNotices]) kit::notify(strong, rest, colour);
     logf("ui: %s%s%s", strong.c_str(), strong.empty() ? "" : " ", rest.c_str());
 }
 
@@ -126,78 +103,12 @@ float healthOf(const Remote& rm) {
     return std::clamp(static_cast<float>(rm.health) / static_cast<float>(g_maxHealth), 0.0f, 1.0f);
 }
 
-// ---- tag timing ---------------------------------------------------------------------------------------
-// ViceHook's overlay is a window of its own over the game: what we draw reaches the screen on its own path, not
-// with the game's frame, and the camera the game reports is the one of the frame it last rendered. So while the
-// camera turns, a tag can trail its player (or run ahead of it). tag_lead_ms moves the tags in time: positive
-// projects with the camera and the player where they will be that many ms later (for tags that trail), negative
-// where they were (for tags that run ahead), 0 as they are now. The settings menu (F2) changes it while playing.
-//
-// Each frame takes one camera for all the tags. A Track keeps the last half second of something (the camera's
-// place, its angles and field of view; each player's head) and answers where it is at a time: between samples
-// by interpolation, after the last one by its recent speed (over about 50 ms, so one uneven frame does not jerk
-// it), at most 200 ms on.
-double clockMs() {
-    static LARGE_INTEGER f{};
-    if (!f.QuadPart) QueryPerformanceFrequency(&f);
-    LARGE_INTEGER c;
-    QueryPerformanceCounter(&c);
-    return static_cast<double>(c.QuadPart) * 1000.0 / static_cast<double>(f.QuadPart);
-}
-
-struct Track {
-    struct S { double t; float v[3]; };
-    std::deque<S> h;
-    float period = 0;  // angles: kept continuous across the wrap (a turn past 180 degrees does not jump back)
-
-    void push(double t, float x, float y, float z) {
-        S n{t, {x, y, z}};
-        if (period > 0 && !h.empty())
-            for (int k = 0; k < 3; ++k) {
-                float d = n.v[k] - h.back().v[k];
-                n.v[k] -= period * std::round(d / period);
-            }
-        if (!h.empty() && t <= h.back().t) h.pop_back();
-        h.push_back(n);
-        while (h.size() > 2 && t - h.front().t > 500.0) h.pop_front();
-    }
-
-    void at(double t, float out[3]) const {
-        const S& last = h.back();
-        if (h.size() == 1 || t == last.t) { std::memcpy(out, last.v, sizeof last.v); return; }
-        if (t > last.t) {
-            const S* from = &h[h.size() - 2];
-            for (size_t i = h.size() - 1; i-- > 0;) {
-                from = &h[i];
-                if (last.t - h[i].t >= 50.0) break;
-            }
-            double span = last.t - from->t, ahead = std::min(t - last.t, 200.0);
-            for (int k = 0; k < 3; ++k)
-                out[k] = last.v[k] + static_cast<float>((last.v[k] - from->v[k]) / span * ahead);
-            return;
-        }
-        if (t <= h.front().t) { std::memcpy(out, h.front().v, sizeof last.v); return; }
-        for (size_t i = h.size() - 1; i > 0; --i) {
-            const S& a = h[i - 1];
-            const S& b = h[i];
-            if (t < a.t) continue;
-            float u = static_cast<float>((t - a.t) / (b.t - a.t));
-            for (int k = 0; k < 3; ++k) out[k] = a.v[k] + (b.v[k] - a.v[k]) * u;
-            return;
-        }
-        std::memcpy(out, h.front().v, sizeof last.v);
-    }
-};
-
 struct Cam {
     Vector3 pos, rot;
     float fov = 50.f;
 };
 // More tags at places in the world (drops.h: weapons on the ground), drawn with this frame's camera.
 void (*g_extraTags)(Vector3 mePos, const Cam& cam, uint64_t now) = nullptr;
-Track g_camPos, g_camRot, g_camFov;
-std::map<uint16_t, Track> g_heads;
-double g_frameT = 0;
 
 // The reading of the camera's angles the tags use (calibrated, else the one found in Larp 1; as worldToScreen).
 const ProjCand& reading() {
@@ -205,35 +116,11 @@ const ProjCand& reading() {
     return g_proj >= 0 && g_proj < static_cast<int>(g_cands.size()) ? g_cands[g_proj] : found;
 }
 
-// This frame's camera, as the tags will use it: sampled now, then moved by tag_lead_ms.
+// This frame's camera, as the game reports it (the tags' own projection, when the game's does not answer).
 Cam frameCamera() {
-    g_frameT = clockMs();
     Cam c;
     camNow(c.pos, c.rot, c.fov);
-    g_camRot.period = reading().rad ? 6.28318531f : 360.0f;
-    g_camPos.push(g_frameT, c.pos.x, c.pos.y, c.pos.z);
-    g_camRot.push(g_frameT, c.rot.x, c.rot.y, c.rot.z);
-    g_camFov.push(g_frameT, c.fov, 0, 0);
-    if (s.leadMs == 0) return c;
-    float v[3];
-    const double t = g_frameT + s.leadMs;
-    g_camPos.at(t, v);
-    c.pos = vec(v[0], v[1], v[2]);
-    g_camRot.at(t, v);
-    c.rot = vec(v[0], v[1], v[2]);
-    g_camFov.at(t, v);
-    c.fov = std::clamp(v[0], 1.0f, 170.0f);
     return c;
-}
-
-// A player's head this frame, moved by tag_lead_ms like the camera.
-Vector3 headAt(uint16_t id, Vector3 head) {
-    Track& tr = g_heads[id];
-    tr.push(g_frameT, head.x, head.y, head.z);
-    if (s.leadMs == 0) return head;
-    float v[3];
-    tr.at(g_frameT + s.leadMs, v);
-    return vec(v[0], v[1], v[2]);
 }
 
 // ---- name tags --------------------------------------------------------------------------------------
@@ -241,14 +128,13 @@ void tag(uint16_t id, const Remote& rm, Vector3 mePos, const Cam& cam, uint64_t 
     Vector3 pp = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
     float dx = pp.x - mePos.x, dy = pp.y - mePos.y, dz = pp.z - mePos.z;
     float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (dist > s.tagRange) return;
     Vector3 head = pp;
     head.z += g_cfg.tagHeight;
-    head = headAt(id, head);  // every frame, so the track has no holes when the tag comes back
-    if (dist > s.tagRange) return;
     float sx, sy;
-    if (!projectWith(reading(), head, cam.pos, cam.rot, cam.fov, sx, sy) || sx < -0.1f || sx > 1.1f || sy < -0.1f ||
-        sy > 1.1f)
-        return;
+    // The game's own projection places it; ours (from the camera) only when the game's does not answer.
+    bool on = nativeScreen(head, projectWith(reading(), head, cam.pos, cam.rot, cam.fov, sx, sy), sx, sy);
+    if (!on || sx < -0.1f || sx > 1.1f || sy < -0.1f || sy > 1.1f) return;
 
     kit::TagView v;
     v.name = rm.name.empty() ? "#" + std::to_string(id) : rm.name;
@@ -264,6 +150,7 @@ void tag(uint16_t id, const Remote& rm, Vector3 mePos, const Cam& cam, uint64_t 
     v.k = 0.75f + 0.25f * std::clamp(1.0f - (dist - 5.0f) / 60.0f, 0.0f, 1.0f);
     v.fade = std::clamp((s.tagRange - dist) / (s.tagRange * 0.4f), 0.0f, 1.0f);
     v.talking = g_voiceOn && g_voice.talking(id, now);
+    v.typing = typingsync::typingNow(id, now);
     kit::tag(v);
 }
 
@@ -353,6 +240,9 @@ uint64_t g_joinHideAfter = 0;
 // game: resources a server starts or restarts while one plays download behind the game and start when they are
 // whole (scripts.cpp), and a fade (death, a cutscene) is not a join. Only a refusal shows it again.
 bool g_joinScreenDone = false;
+// The server's loading screen shows (scripts::loadscreenUp, loadscreen.h): nothing of ours is drawn over it but the
+// connection-lost box, and the chat does not open. Set by tick before draw.
+bool g_loadscreen = false;
 
 bool worldReady(Ped me, bool meValid) {
     return meValid && !DLC::GET_IS_LOADING_SCREEN_ACTIVE() && CAM::IS_SCREEN_FADED_IN();
@@ -396,8 +286,6 @@ void drawJoinScreen(Ped me, bool meValid, uint64_t now) {
         j.phase = 5;
         j.headline = "CONNECTION REFUSED";
         j.detail = g_refused;
-        j.progress = 1.0f;
-        if (j.log.empty()) j.log = {"The server refused the connection"};
     } else if (g_myId < 0) {
         if (j.log.empty()) {
             j.log.push_back("Connecting to " + g_cfg.server);
@@ -508,7 +396,7 @@ void badge(uint64_t now) {
 struct Row { uint16_t id; std::string name; float dist; const Remote* rm; };
 
 void playerList(const std::vector<Row>& rows, bool meValid) {
-    if (!s.list || !g_listShown || g_srvUi.part[serverui::kPlayers]) return;
+    if (!g_listShown || g_srvUi.part[serverui::kPlayers]) return;  // the server's playerlist resource (serverui.h)
     std::vector<kit::RowView> out;
     if (meValid && g_myId >= 0) {
         kit::RowView me;
@@ -545,10 +433,10 @@ void playerList(const std::vector<Row>& rows, bool meValid) {
         r.dist = rows[i].dist;
         out.push_back(r);
     }
-    char sum[48], key[8];
+    char sum[48], key[16];
     if (g_rosterOn) snprintf(sum, sizeof sum, "%zu 在线 · %zu 附近", g_roster.size(), inRange);
     else snprintf(sum, sizeof sum, "%zu 附近", inRange);
-    snprintf(key, sizeof key, "F%d", s.listKey - VK_F1 + 1);
+    snprintf(key, sizeof key, "%s", keyIniName(s.listKey).c_str());
     kit::playerList(out, rows.size() - n, "PLAYERS", sum, key);
 }
 
@@ -558,18 +446,13 @@ void playerList(const std::vector<Row>& rows, bool meValid) {
 // the server as a KIND_CHAT blob; what comes back (ours too) is shown by onChat. See docs/PROTOCOL.md.
 // The entry line is a text field (chatedit.h): Left/Right, Home/End, Ctrl for words, Shift to select, Ctrl+A,
 // Ctrl+C/X/V with Windows' clipboard (and Ctrl/Shift+Insert), Up/Down for the lines sent before, Tab completes a
-// command. PgUp/PgDn scroll the lines back, Ctrl+Up/Down pick one, and Ctrl+C copies it. chat_style=classic: the
-// look of before (the keys stay).
+// command. PgUp/PgDn scroll the lines back, Ctrl+Up/Down pick one, and Ctrl+C copies it.
 constexpr size_t kMaxChatChars = 150;  // the server cuts longer lines (proto blob::MAX_CHAT_CHARS)
 bool g_typing = false;
 std::mutex g_editMu;                   // the key handler's thread edits, the frame draws
 chatedit::Line g_line;
 chatedit::History g_hist;
-std::string g_entry;                   // UTF-8: g_line.text as the frame last drew it (for the classic look)
-bool g_chatNew = true;                 // chat_style=new (default) or classic
 int g_chatLines = 7, g_chatLinesTyping = 12;  // chat_lines, chat_lines_typing
-bool g_chatUnknownSend = false;        // chat_unknown_send=1: a command the server does not list goes to it anyway
-bool g_chatCommands = true;            // chat_commands=0: no /help, /players... of ours: every line goes out as before
 int g_chatScroll = 0, g_chatPick = -1; // lines back from the newest; the picked one (-1: none)
 uint64_t g_lastEdit = 0;
 std::string g_flash;                   // "COPIED" a moment in the bar
@@ -578,14 +461,14 @@ std::string g_tabBase;                 // Tab pressed again: the next command th
 int g_tabNext = -1;
 std::atomic<bool> g_copyPickAsk{false};  // Ctrl+C on a picked line: copied by the frame (it owns the lines)
 wchar_t g_dead = 0;                    // a dead key (´ ¨ ` ^ ~) waiting for its letter
-int g_chatKey = VK_RETURN;             // chat_key=Enter (Enter, a letter, a digit or F1-F24)
+int g_chatKey = VK_RETURN;             // chat_key=Enter (any name keyByName reads; F2 and the launcher set it)
 DWORD g_chatClosingKey = 0;            // the key that sent or closed it, still held: the game must not get it
+DWORD g_chatOpenKey = 0;               // the key that opened it, until let go: its repeats type nothing (chat_key=T)
 int g_chatHoldFrames = 0;              // and a few frames after it is let go
-bool g_chatOn = true;                  // chat=0: no chat at all (the settings menu turns it on and off)
 bool g_menuOpen = false;               // the settings menu (settings.h) has the keyboard
 bool g_consoleOpen = false;            // the F8 console (console.h) has it
-// The chat as it is now: the player's own switch, and the server's (serverui.h, vimp_ui_chat).
-bool chatOn() { return g_chatOn && !g_srvUi.part[serverui::kChat]; }
+// The chat as it is now: the server's to decide (serverui.h: its chat resource, vimp_ui_chat). No switch of the player's.
+bool chatOn() { return !g_srvUi.part[serverui::kChat]; }
 
 size_t utf8Count(const std::string& s) {
     size_t n = 0;
@@ -705,6 +588,9 @@ std::string lineText(const kit::ChatLine& l) {
 }
 
 void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
+    // In-game pages: a page holding the keyboard gets the keys, not us (the page window in front
+    // used to keep them from the game's window).
+    if (!isUp && nui::keyboardTaken()) return;
     switch (key) {
     case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT: case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL:
     case VK_MENU: case VK_LMENU: case VK_RMENU:
@@ -725,9 +611,10 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
     }
     if (isUp) {
         if (g_chatClosingKey && key == g_chatClosingKey) { g_chatClosingKey = 0; g_chatHoldFrames = 6; }
+        if (key == g_chatOpenKey) g_chatOpenKey = 0;
         return;
     }
-    if (!chatOn() || g_menuOpen || g_consoleOpen) return;
+    if (!chatOn() || g_menuOpen || g_consoleOpen || g_loadscreen) return;
     if (!g_typing) {
         // Only once in the world and joined, and only on a fresh press (not the key repeating), and not the
         // Enter that just sent a line (still held).
@@ -740,11 +627,14 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
             g_chatPick = -1;
             g_lastEdit = nowMs();
             g_dead = 0;
+            g_chatOpenKey = key;
             blockGameInput(VH_BLOCK_KEYBOARD);  // from this frame on, not the next draw
         }
         return;
     }
     std::lock_guard<std::mutex> lk(g_editMu);
+    // A letter that opened the chat, held: Windows repeats it, and each repeat would type it into the line.
+    if (wasDown && key == g_chatOpenKey) return;
     if (key == VK_RETURN) {
         if (!wasDown) {  // a held Enter repeating would send the line and open the chat again
             if (!g_line.text.empty()) {
@@ -855,23 +745,12 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
 }
 
 void chatLoad() {
-    g_chatOn = iniString("chat", "1") != "0";
     std::string k = iniString("chat_key", "Enter");
-    std::string lower;
-    for (char c : k) lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (lower == "enter" || lower == "return") g_chatKey = VK_RETURN;
-    else if (k.size() == 1 && std::isalnum(static_cast<unsigned char>(k[0]))) g_chatKey = std::toupper(static_cast<unsigned char>(k[0]));
-    else if (k.size() > 1 && (k[0] == 'F' || k[0] == 'f') && std::atoi(k.c_str() + 1) >= 1 && std::atoi(k.c_str() + 1) <= 24)
-        g_chatKey = VK_F1 + std::atoi(k.c_str() + 1) - 1;
-    keyboardHandlerRegister(onKey);  // always: the settings menu may turn the chat on later
-    g_chatNew = iniString("chat_style", "new") != "classic";
+    if (int vk = keyByName(k)) g_chatKey = vk;
+    keyboardHandlerRegister(onKey);  // always: the server may start its chat resource later
     g_chatLines = std::clamp(std::atoi(iniString("chat_lines", "7").c_str()), 1, 30);
     g_chatLinesTyping = std::clamp(std::atoi(iniString("chat_lines_typing", "12").c_str()), 1, 40);
-    g_chatUnknownSend = iniString("chat_unknown_send", "0") == "1";
-    g_chatCommands = iniString("chat_commands", "1") != "0";
-    logf("ui: chat %d (key %s), style %s, %d lines (%d typing), commands %d%s", (int)g_chatOn, k.c_str(),
-         g_chatNew ? "new" : "classic", g_chatLines, g_chatLinesTyping, (int)g_chatCommands,
-         g_chatUnknownSend ? ", unknown commands sent to the server" : "");
+    logf("ui: chat key %s, %d lines (%d typing)", k.c_str(), g_chatLines, g_chatLinesTyping);
 }
 
 // /fps: frames a second over the last second, and its counter on screen (fpsShown).
@@ -889,7 +768,7 @@ void countFrame(uint64_t now) {
     }
 }
 
-// The chat, every frame: the new look (chatBox) or the classic one.
+// The chat, every frame (kit::chatBox).
 void drawChat(uint64_t now) {
     // The server's commands again each minute while we are in it (a resource may register one).
     if (g_myId >= 0 && g_serverVerAsked && now - g_srvChatAt > 60000) {
@@ -898,7 +777,6 @@ void drawChat(uint64_t now) {
     }
     if (g_srvUi.part[serverui::kChat]) return;  // the server has a chat of its own: the lines we had are not drawn either
     std::lock_guard<std::mutex> lk(g_editMu);
-    g_entry = g_line.text;
     // Keep the scroll and the picked line among the lines there are.
     const int lines = static_cast<int>(kit::g_chat.size());
     g_chatScroll = std::clamp(g_chatScroll, 0, std::max(0, lines - 1));
@@ -907,10 +785,6 @@ void drawChat(uint64_t now) {
     if (g_copyPickAsk.exchange(false) && g_chatPick >= 0 && g_chatPick < lines) {
         const kit::ChatLine& l = kit::g_chat[kit::g_chat.size() - 1 - g_chatPick];
         if (setClipboard(lineText(l))) { g_flash = "LINE COPIED"; g_flashAt = nowMs(); }
-    }
-    if (!g_chatNew) {
-        kit::chat(g_typing, g_entry);
-        return;
     }
     kit::ChatView v;
     v.typing = g_typing;
@@ -966,13 +840,16 @@ void onChat(const std::vector<uint8_t>& b) {
 // the menu). Set by tick before draw.
 bool g_pauseHud = false;
 
-int draw(Ped me, bool meValid, uint64_t now) {
+void prepareFrame(uint64_t now) {
     static bool loaded = false;
     if (!loaded) { load(); chatLoad(); loaded = true; }
     g_now = now;
     lookAtWindow(now);
     if (!kit::g_log) kit::g_log = [](const char* m) { logf("%s", m); };
     kit::begin(g_w, g_h, s.scale, now);
+}
+
+int draw(Ped me, bool meValid, uint64_t now) {
     if ((GetAsyncKeyState(s.listKey) & 1) && !g_menuOpen) g_listShown = !g_listShown;
     if (g_sentHealth != INT32_MIN) g_maxHealth = std::max<int>(g_maxHealth, static_cast<int16_t>(g_sentHealth & 0xFFFF));
 
@@ -1010,12 +887,7 @@ int draw(Ped me, bool meValid, uint64_t now) {
         order.push_back({dx * dx + dy * dy, id});
     }
     std::sort(order.rbegin(), order.rend());
-    for (auto it = g_heads.begin(); it != g_heads.end();) {
-        bool still = false;
-        for (auto& o : order) still = still || o.second == it->first;
-        it = still ? std::next(it) : g_heads.erase(it);
-    }
-    const bool tagsOn = g_cfg.tags && !g_srvUi.part[serverui::kTags] && !g_pauseHud;  // ours, and the server's (serverui.h)
+    const bool tagsOn = !g_srvUi.part[serverui::kTags] && !g_pauseHud;  // the server's playernames resource (serverui.h)
     if ((tagsOn || (g_extraTags && !g_pauseHud)) && meValid) {
         Cam cam = frameCamera();
         if (g_extraTags && !g_pauseHud) g_extraTags(mePos, cam, now);  // under the player tags
@@ -1042,10 +914,10 @@ int draw(Ped me, bool meValid, uint64_t now) {
         }
         if (!g_chatClosingKey && g_chatHoldFrames > 0) --g_chatHoldFrames;
     }
-    static bool fontWarm = false;  // chat_font_warm: the chat's face loaded as we join (kit::plainWarm)
-    if (!fontWarm && g_cfg.chatFontWarm && chatOn() && g_myId >= 0) {
+    static bool fontWarm = false;  // the chat's face loaded as we join (kit::plainWarm), not in the frame of its first line
+    if (!fontWarm && chatOn() && g_myId >= 0) {
         fontWarm = true;
-        logf("ui: chat font loaded ahead in %llu ms (chat_font_warm=0: at the first line)", (unsigned long long)kit::plainWarm());
+        logf("ui: chat font loaded ahead in %llu ms", (unsigned long long)kit::plainWarm());
     }
     if (!g_pauseHud) drawChat(now);
     countFrame(now);
@@ -1058,11 +930,11 @@ int draw(Ped me, bool meValid, uint64_t now) {
         lv.dropped = g_lost.dropped;
         lv.left = g_lost.left(now, count);
         lv.frac = g_lost.frac(now, count);
-        lv.quitting = g_cfg.connLostQuit;
         kit::lostBox(lv);
     }
-    if (joinScreenOpen(me, meValid, now)) drawJoinScreen(me, meValid, now);
-    else if (!g_pauseHud || g_link != 1) badge(now);  // a link that is not well shows under the menu too
+    if (joinScreenOpen(me, meValid, now)) {
+        if (!g_loadscreen) drawJoinScreen(me, meValid, now);
+    } else if (!g_loadscreen && (!g_pauseHud || g_link != 1)) badge(now);  // a link that is not well shows under the menu too
     else liftOverMap(now);  // keeps its glide where it was
     return shown;
 }

@@ -196,12 +196,23 @@ if ((Test-Path "$out\vimp.asi.antes") -and -not (Get-Process larp -ErrorAction S
 if ($script:ownServer) { Stop-Process -Id $script:ownServer.Id -Force -ErrorAction SilentlyContinue }
 Remove-Item $lock -ErrorAction SilentlyContinue
 Copy-Item "$mods\$vlog" "$out\vimp.log" -ErrorAction SilentlyContinue
+$traceBase = [IO.Path]::GetFileNameWithoutExtension($vlog)
+Copy-Item "$mods\$traceBase.trace.jsonl" "$out\$traceBase.trace.jsonl" -ErrorAction SilentlyContinue
 Get-ChildItem $mods -Filter 'vimp-rec-*.csv' | Where-Object LastWriteTime -gt (Get-Date).AddMinutes(-$Minutes - 2) | Copy-Item -Destination $out
 $base = [IO.Path]::GetFileNameWithoutExtension($vlog)
 foreach ($x in 'pista.csv', 'cajanegra.log') { Copy-Item "$mods\$base-$x" "$out\$x" -ErrorAction SilentlyContinue }
 if ($Vista) { Note "Frames skipped because another window covered the game: $script:skipped" }
 if ($Vista -and (Test-Path "$out\pista.csv")) { python "$repo\tools\vista.py" $out | ForEach-Object { Note $_ } }
-$sum = if (Test-Path "$out\vimp.log") { Select-String -Path "$out\vimp.log" -Pattern 'autotest:|population:|vehicle [0-9]|car command|tags: calibrated|jump test|placed|error|fail' | ForEach-Object Line } else { @('no vimp log') }
+$tracePath = "$out\$traceBase.trace.jsonl"
+$sum = if (Test-Path $tracePath) {
+    Get-Content $tracePath | ForEach-Object {
+        try { $j = $_ | ConvertFrom-Json } catch { return }
+        if ($j.type -ne 'log') { return }
+        $j.msg
+    } | Where-Object { $_ -match 'autotest:|population:|vehicle [0-9]|car command|tags: calibrated|jump test|placed|error|fail' }
+} elseif (Test-Path "$out\vimp.log") {
+    Select-String -Path "$out\vimp.log" -Pattern 'autotest:|population:|vehicle [0-9]|car command|tags: calibrated|jump test|placed|error|fail' | ForEach-Object Line
+} else { @('no vimp log or trace') }
 $sum | Set-Content "$out\resumen.txt"
 Note "Results in $out"
 $sum | Select-String 'autotest:'

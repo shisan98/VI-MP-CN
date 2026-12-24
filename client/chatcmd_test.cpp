@@ -35,6 +35,15 @@ int main() {
         check(route("me", s) == TO_SERVER, "/me goes out as a line");
         check(route("passive", s) == TO_SERVER && route("car", s) == TO_SERVER, "the server's go to it");
         check(route("nope", s) == UNKNOWN, "a server that lists its commands: an unknown one stays here");
+        ServerChat fallback = serverChat(R"({"vimpChat":{"commandFallback": true, "commands":["test"]}})");
+        check(fallback.fallback && route("nope", fallback) == TO_FALLBACK, "unknown chat uses the private route only when advertised");
+        check(route("test", fallback) == TO_SERVER && route("me", fallback) == TO_SERVER && route("help", fallback) == RUN_HERE,
+              "the capability does not change local commands, ordinary actions or registered commands");
+        check(!serverChat(R"({"vimpChat":{"commandFallback":false}})").fallback, "false does not request private fallback");
+        check(!serverChat(R"({"vimpChat":{"commandFallback":"true"}})").fallback, "the capability must be a JSON boolean");
+        auto request = fallbackRequest("/miss");
+        check(request[0] == 28 && request[1] == 0 &&
+              std::string(request.begin() + 2, request.end()) == "__vimp_internal:chatFallback/miss", "reliable private request bytes");
         ServerChat own = s;
         own.commands.push_back("time");
         check(route("time", own) == TO_SERVER, "a server command with our name wins");

@@ -1,6 +1,7 @@
 //! Resource files as the server gives them for the cache: sealed with ChaCha20 (RFC 8439) under the server's own
 //! key, so the launcher's download (`/vimp/file/<sha256>`) and the files in the players' cache cannot be read without
-//! it. The key reaches only a player that joined (blob::KIND_FILE_KEY); the game opens a file in memory when its
+//! it. The key reaches only a player that joined, wrapped under the key of its session (session.rs,
+//! blob::KIND_FILE_KEY_SEALED; an older client gets it plain, blob::KIND_FILE_KEY); the game opens a file in memory when its
 //! resource starts. A player that joined can still find the scripts in the game's memory: this keeps them from being
 //! copied off the cache folder or the HTTP port, not from a player who runs them.
 //!

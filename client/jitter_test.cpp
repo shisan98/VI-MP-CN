@@ -37,7 +37,46 @@ static void latenessTests() {
     for (int i = 0; i < 59; ++i) s.add(40, 0, k.window);
     s.add(5000, 0, k.window);
     CHECK(s.target(k) == k.minMs);
-    CHECK(s.late.back() == 1000);  // capped
+    CHECK(s.pct(1.0f) == 1000);  // capped
+}
+
+// Compare the exact target against a fully sorted reference after each mutation and on repeated reads of the
+// same owner. Include overwrites with identical arrival times, changing windows, and replicas at different rates.
+static void sharedLatenessTests() {
+    std::mt19937 rng(41);
+    Params k;
+    Lateness owner;
+    std::deque<int32_t> history;
+    bool same = true;
+    bool complete = true;
+    for (unsigned step = 0; step < 2400; ++step) {
+        const size_t windows[] = {60, 10, 4, 120, 0, 64};
+        k.window = windows[(step / 170) % 6];
+        const int32_t ms = static_cast<int32_t>(rng() % 2401) - 1200;
+        owner.add(ms, step / 8, k.window);
+        history.push_back(std::clamp<int32_t>(ms, -1000, 1000));
+        while (history.size() > k.window) history.pop_front();
+        std::vector<int32_t> sorted(history.begin(), history.end());
+        std::sort(sorted.begin(), sorted.end());
+        for (float q : {0.9f, 0.9f, 0.5f, 0.9f, 0.0f, 1.0f}) {
+            k.pct = q;
+            int32_t expected = INT32_MIN;
+            if (sorted.size() >= 5)
+                expected = sorted[static_cast<size_t>(q * static_cast<float>(sorted.size() - 1) + 0.5f)];
+            same &= owner.pct(q) == expected;
+            for (int interval : {8, 33, 50, 100}) {
+                k.intervalMs = interval;
+                k.marginMs = static_cast<int>(step % 15);
+                k.minMs = 50 + static_cast<int>(step % 120);
+                k.maxMs = 200 + static_cast<int>(step % 200);
+                int want = expected == INT32_MIN ? k.minMs :
+                    std::clamp(expected + interval + k.marginMs, k.minMs, k.maxMs);
+                complete &= owner.target(k) == want;
+            }
+        }
+    }
+    CHECK(same);
+    CHECK(complete);
 }
 
 static void delayTests() {
@@ -202,6 +241,12 @@ void intervalTests() {
     CHECK(jitter::senderInterval(t.data(), t.size()) == 33 || jitter::senderInterval(t.data(), t.size()) == 34);  // 30 Hz
     CHECK(jitter::senderInterval(t.data(), 3) == 50);            // too few: the default
     t.clear();
+    for (uint32_t i = 0; i < 30; ++i) t.push_back(1000 + (i * 1000) / 128);  // 128 Hz: 7 and 8 ms
+    CHECK(jitter::senderInterval(t.data(), t.size()) == 8);
+    t.clear();
+    for (uint32_t i = 0; i < 30; ++i) t.push_back(1000 + i * 2);  // faster than any vimp_pose_hz: the floor
+    CHECK(jitter::senderInterval(t.data(), t.size()) == 5);
+    t.clear();
     for (uint32_t i = 0; i < 20; ++i) t.push_back(5000 + i * 50 + (i >= 10 ? 2000 : 0));  // a 2 s pause in the middle
     CHECK(jitter::senderInterval(t.data(), t.size()) == 50);     // the pause is not a rate
     t.clear();
@@ -235,6 +280,7 @@ int main() {
     gapTests();
     stallTests();
     latenessTests();
+    sharedLatenessTests();
     delayTests();
     slewTests();
     networkTests();

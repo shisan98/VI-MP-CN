@@ -4,5 +4,6 @@
   { "code": "es", "name": "Español" },
   { "code": "pt-BR", "name": "Português (Brasil)" },
   { "code": "fr", "name": "Français" },
-  { "code": "de", "name": "Deutsch" }
+  { "code": "de", "name": "Deutsch" },
+  { "code": "it", "name": "Italiano" }
 ]

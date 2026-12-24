@@ -17,9 +17,21 @@ pub fn check(v: &str) -> Result<String, String> {
     })
 }
 
+pub fn launch_language(window: Option<String>, config: Option<String>) -> String {
+    [window, config].into_iter().flatten().find_map(|s| check(&s).ok()).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn language_passed_to_the_game() {
+        assert_eq!(launch_language(Some("pt-br".into()), Some("en".into())), "pt-BR");
+        assert_eq!(launch_language(None, Some("fr".into())), "fr");
+        assert_eq!(launch_language(Some("invalid".into()), None), "");
+        assert_eq!(launch_language(None, None), "");
+    }
     use crate::update::Json;
 
     fn json(code: &str) -> Vec<(String, Json)> {

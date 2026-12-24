@@ -77,7 +77,7 @@ EGG = {
     },
     "variables": [
         var("Git repository", "The VI:MP repository the server is built from.", "GIT_REPO",
-            "https://github.com/bcortezf/VI-MP.git", "required|string|max:256"),
+            "https://github.com/VI-MP/VI-MP.git", "required|string|max:256"),
         var("Branch", "The branch followed when Update from is branch (main, develop, feat/...).",
             "GIT_BRANCH", "main", "required|string|max:128"),
         var("Update from", "branch: the newest commit of Branch. stable: the newest stable release (what "

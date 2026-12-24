@@ -1,10 +1,4994 @@
 {
-  "_about": "Names VI:MP gives to GTA VI natives the NativeDB leaves unnamed (_0x...). tools/gen_fivem_natives.py uses them instead of N_0x<hash>. Only add one when the game's code shows what it does; say how in 'how'.",
+  "_about": "Names VI:MP gives to GTA VI natives. 'natives': natives the NativeDB leaves unnamed (_0x...), used instead of N_0x<hash>. 'corrections': natives the NativeDB names wrongly, with their right name, or null to leave them unnamed; 'was' is the NativeDB's name. tools/natives_vimp.py applies both for tools/gen_fivem_natives.py and tools/gen_docs_catalog.py. Only add one when the game's code, or the hash rule below, shows what it is; say how in 'how'. Hash rule: a GTA VI id is the GTA V or RDR2 id with its two 32-bit halves swapped and every bit inverted (1,802 of the NativeDB's names agree with it). 'contributors': people outside VI:MP who brought names, credited on vimp.app/natives. 'sources': the projects those names come from, credited there too. 'community': names a contributor brought for natives the NativeDB leaves unnamed; 'by' is the contributor, 'from' the sources that give the name, 'via' the index they were collected from, 'source_confidence' that index's own confidence. They are not tested in game by VI:MP. They are callable by their name and still as N_0x<hash>. 'param_types': parameters the NativeDB has wrong for a native it names. 'aliases': a second name for a native the NativeDB names. 'community_not_taken': names a contributor gave that VI:MP's own use of the native in the game contradicts.",
+  "result_types": {
+    "GET_ENTITY_MODEL": {
+      "id": "0x6DEF2C9A2589560C",
+      "ret": "uint64",
+      "how": "Client modelOf and the GetEntityModel script wrapper use the whole 64-bit result on build 1.0.2.1; see client/vimp.cpp and client/scripts.cpp. Unlike GetHashKey this is a game model key, not a 32-bit name hash."
+    },
+    "_0xB8F41C8FCC445A9F": {
+      "id": "0xB8F41C8FCC445A9F",
+      "ret": "uint64",
+      "how": "_GET_DOOR_FROM_HASH (below). Read in the exe, build 1.0.2.1: its handler returns the door record's 64-bit id, the one IS_DOOR_CLOSED reads as 64 bits."
+    }
+  },
+  "param_types": {
+    "_GET_SCENARIO_POINT_TYPE": {
+      "id": "0x5197855056DBAF4A",
+      "params": [
+        "entity"
+      ],
+      "how": "ShibaJr-EXE's pull request #530: the scenario point is a 128-bit handle, one entity and not (any, int). Tried in the game there on points made with CREATE_SCENARIO_POINT_HASH."
+    },
+    "_IS_SCENARIO_POINT_FLAG_SET": {
+      "id": "0xD047F9AF7A963C72",
+      "params": [
+        "entity",
+        "int"
+      ],
+      "how": "ShibaJr-EXE's pull request #530: the scenario point is a 128-bit handle, one entity and not (any, int), then the flag. Tried in the game there."
+    }
+  },
+  "aliases": {
+    "_UI_PROMPT_CONTEXT_SET_ENTITY": {
+      "id": "0x998BDC41B2EF8BF9",
+      "how": "ShibaJr-EXE's pull request #530: the NativeDB's _UI_PROMPT_CONTEXT_SET_VOLUME takes (prompt, entity) and binds the prompt to that entity. Tried in the game there on spawned props."
+    },
+    "CLOSE_PATROL_ROUTE": {
+      "id": "0x147BAA06E0592E15",
+      "how": "The name 0.3.8-beta.1 gave this native, from the community list. It closes the list menu (CLOSE_LIST_MENU, pull request #531); the old name stays callable."
+    }
+  },
+  "corrections": {
+    "0x59D3075D3CDA5945": {
+      "was": "SET_VEHICLE_BURNOUT",
+      "name": null,
+      "how": "Game build 1.0.2.1, read in the exe (2026-12-16, client/vehsync.h putBurnout): its handler sets a flag on the entity's own data and never makes a burnout. SET_VEHICLE_BURNOUT is 0x7DC679BC88D6D0F1 (below). The game's scripts call this one twice."
+    },
+    "0x27306B56B7FA2D4E": {
+      "was": "VI_GET_ENTITY_BONE_POSITION_PACKED",
+      "name": "GET_ENTITY_VELOCITY",
+      "how": "Hash rule: this id is the GTA V and RDR2 id 0x4805D2B1D8CF94A9 of GET_ENTITY_VELOCITY (alloc8or's gta5 and rdr3 NativeDB) with its 32-bit halves swapped and its bits inverted. gta6.gg's list (data 20261129) names it the same."
+    },
+    "0x4696A1E656B0C1F5": {
+      "was": "VI_GET_PLAYERS_LAST_VEHICLE_B",
+      "name": "GET_LAST_DRIVEN_VEHICLE",
+      "how": "Hash rule: this id is the RDR2 id 0xA94F3E0AB9695E19 of GET_LAST_DRIVEN_VEHICLE (alloc8or's rdr3 NativeDB) with its 32-bit halves swapped and its bits inverted. gta6.gg's list (data 20261129) names it the same."
+    },
+    "0xBE5AA4907B9D41DC": {
+      "was": "NETWORK_USE_LOGARITHMIC_BLENDING_THIS_FRAME",
+      "name": "BREAK_ALL_OBJECT_FRAGMENT_BONES",
+      "namespace": "OBJECT",
+      "how": "Hash rule: this id is the RDR2 id 0x8462BE2341A55B6F of BREAK_ALL_OBJECT_FRAGMENT_BONES (alloc8or's rdr3 NativeDB) with its 32-bit halves swapped and its bits inverted. gta6.gg's list (data 20261129) names it the same. client/objsync.h already calls it as that."
+    },
+    "0xF0738B2F5AC37282": {
+      "was": "SET_SKIDMARK_RANGE_SCALE",
+      "name": "SET_PARTICLE_FX_BULLET_IMPACT_SCALE",
+      "namespace": "GRAPHICS",
+      "how": "Hash rule: this id is the RDR2 id 0xA53C8D7D0F8C74D0 of SET_PARTICLE_FX_BULLET_IMPACT_SCALE (alloc8or's rdr3 NativeDB) with its 32-bit halves swapped and its bits inverted. gta6.gg's list (data 20261129) names it the same."
+    },
+    "0x03F702CB2068322B": {
+      "was": "DOOR_SYSTEM_GET_IS_PHYSICS_LOADED",
+      "name": "DOOR_SYSTEM_GET_IS_PHYSICS_LOADED",
+      "params": [
+        "uint"
+      ],
+      "how": "Game build 1.0.2.1: takes a 64-bit door ID hash, not a 32-bit 'any' integer (which callTyped truncates to 32 bits)."
+    },
+    "0x14F139BAADCF40CB": {
+      "was": "_DOOR_SYSTEM_CLEAR_FORCED_OPEN_PLAYER",
+      "name": "_DOOR_SYSTEM_CLEAR_FORCED_OPEN_PLAYER",
+      "params": [
+        "uint"
+      ],
+      "how": "Game build 1.0.2.1: takes a 64-bit door ID hash, not a 32-bit 'any' integer (which callTyped truncates to 32 bits)."
+    }
+  },
   "natives": {
     "0x62CFE87AB90C8339": {
       "name": "UI_PROMPT_SET_TEXT",
-      "params": ["int", "uint"],
+      "namespace": "HUD",
+      "params": [
+        "int",
+        "uint"
+      ],
       "how": "Game build 1.0.2.1, disassembled 2026-12-10: its handler (0x508ec0) takes (prompt, label hash), resolves the prompt id like the other UI_PROMPT_* handlers and looks the hash up in the game's text table (0x22db6c0 -> 0x1816dd0), storing the text object at prompt+0xB50. Checked in game the same day: a prompt given a game label's hash shows that label."
+    },
+    "0x7DC679BC88D6D0F1": {
+      "name": "SET_VEHICLE_BURNOUT",
+      "namespace": "VEHICLE",
+      "params": [
+        "entity",
+        "bool"
+      ],
+      "how": "Game build 1.0.2.1, read in the exe (2026-12-16, client/vehsync.h putBurnout): its handler sets bit 1 of the vehicle's word at +0xFC, next to the bit 2 that IS_VEHICLE_IN_BURNOUT reads. VI:MP's client uses it for a copy's burnout."
+    },
+    "0x720E1FEEB8C2F549": {
+      "name": "IS_SYSTEM_PAUSED",
+      "namespace": "MISC",
+      "params": [],
+      "how": "Game build 1.0.2.1 (VISE static analysis, MIT): handler 0x3E86BE0 calls 0x3EB0870 and returns a normalized BOOL (movzx eax, al). Checked in game 2026-12-14: returns false/true (0/1) in sync with SYS_PAUSE."
+    },
+    "0x9D3825FF88C2ACF0": {
+      "name": "GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL",
+      "namespace": "VEHICLE",
+      "params": [
+        "entity",
+        "any",
+        "any"
+      ],
+      "how": "Game build 1.0.2.1 (VISE static analysis, MIT; also confirmed in Exanety/vice-menu, MIT): handler 0x4A86FC0 -> impl 0x213C420 resolves CVehicle* and its powertrain component, summing CFuelTank[0..C12+0xC4-1] (stride 0x14 at C12+0xC8: +0x00 cap, +0x04 level) into (outCap, outLevel). Checked in game 2026-12-14 for the vehicle fuel gauge."
+    },
+    "0x27AF2B2CB362AC7B": {
+      "name": "SET_PETROL_LEVEL_FRACTION",
+      "namespace": "VEHICLE",
+      "params": [
+        "entity",
+        "float"
+      ],
+      "how": "Game build 1.0.2.1 (VISE static analysis, MIT; also confirmed in Exanety/vice-menu, MIT): handler 0x4A90D90 -> impl 0x5929C50 resolves CVehicle* and its powertrain component, rejects fraction < 0.0f or > 1.0f, and sets every CFuelTank level to fraction * capacity via 0x4A980. Checked in game 2026-12-14."
+    },
+    "0x00D31BCE46639701": {
+      "name": "GET_DOOR_FROM_ENTITY",
+      "namespace": "OBJECT",
+      "params": [
+        "entity"
+      ],
+      "how": "Game build 1.0.2.1: resolves an entity handle to its 64-bit building door ID (0 if the entity is not a registered building door). Checked in game on single and double building doors."
+    },
+    "0x395269F19E3F424E": {
+      "name": "REQUEST_SET_DOOR_FLAGS",
+      "namespace": "OBJECT",
+      "params": [
+        "uint",
+        "bool",
+        "int",
+        "int",
+        "int"
+      ],
+      "how": "Game build 1.0.2.1, disassembled (impl 0x17CA540): takes (doorId64, scripted, mask, value, extra) and applies active door flag overrides (bit 0 LOCKED, bit 19 open-ratio lock, bit 21 FORCE_LOCKED). Checked in game: clearing 0x00280001 unlocks locked building single and double doors; setting 0x1 locks them."
+    },
+    "0xADC134C21B0AB75D": {
+      "name": "CLEAR_DOOR_FLAGS_REQUEST",
+      "namespace": "OBJECT",
+      "params": [
+        "uint",
+        "bool"
+      ],
+      "how": "Game build 1.0.2.1: takes (doorId64, scripted) and clears a pending REQUEST_SET_DOOR_FLAGS override on a building door. Checked in game."
+    },
+    "0x3ADEA79DDF95AD81": {
+      "name": "IS_LOCKED_DOOR",
+      "namespace": "OBJECT",
+      "params": [
+        "uint"
+      ],
+      "how": "Game build 1.0.2.1: takes a 64-bit door ID and returns whether the door is currently locked. Checked in game before and after REQUEST_SET_DOOR_FLAGS."
+    },
+    "0x568293CB26F4DBBC": {
+      "name": "GET_DOOR_OPEN_RATIO",
+      "namespace": "OBJECT",
+      "params": [
+        "uint"
+      ],
+      "how": "Game build 1.0.2.1: takes a 64-bit door ID and returns its current swing/open ratio as a float (-1.0 to 1.0). Checked in game."
+    },
+    "0xD86113579EC79365": {
+      "name": "SET_DOOR_OPEN_RATIO",
+      "namespace": "OBJECT",
+      "params": [
+        "uint",
+        "float",
+        "bool",
+        "int"
+      ],
+      "how": "Game build 1.0.2.1: takes (doorId64, ratio, instant, force) and swings/opens an unlocked building door to the requested ratio. Checked in game on single and double doors."
+    },
+    "0xA1F27C0D57E673AA": {
+      "name": "CLOSE_DOOR",
+      "namespace": "OBJECT",
+      "params": [
+        "uint",
+        "bool",
+        "int"
+      ],
+      "how": "Game build 1.0.2.1: takes (doorId64, instant, flags) and closes a building door back to ratio 0.0. Checked in game."
+    },
+    "0xE7B4FE10ADC1E3B8": {
+      "name": "SET_DOOR_FLAG_ENABLED",
+      "namespace": "OBJECT",
+      "params": [
+        "uint",
+        "uint",
+        "bool"
+      ],
+      "how": "Game build 1.0.2.1, disassembled: takes (doorId64, flagMask64, enabled) and sets/clears script flag bits on the door record (+0x38). Checked in game."
+    },
+    "0x4C941FA2C85614FE": {
+      "name": "REGISTER_INTERACTION_GROUP",
+      "namespace": "PLAYER",
+      "params": [
+        "uint",
+        "vector3",
+        "entity",
+        "vector3",
+        "bool",
+        "bool",
+        "int",
+        "bool",
+        "bool"
+      ],
+      "how": "Game build 1.0.2.1 (RVA 0x4504DD0): registers a 3D world/entity interaction group and returns its group handle. Tested in game on ATM, branch, and vending prompts; matches rage.tools (_REGISTER_INTERACTION_GROUP).",
+      "by": "ShibaJr-EXE"
+    },
+    "0x2BE0C75F0255927C": {
+      "name": "GRANT_INTERACTION_GROUP",
+      "namespace": "PLAYER",
+      "params": [
+        "int"
+      ],
+      "how": "Game build 1.0.2.1 (RVA 0x45024E0): grants a registered 3D interaction group to the local player. Tested in game; matches rage.tools (_GRANT_INTERACTION_GROUP).",
+      "by": "ShibaJr-EXE"
+    },
+    "0xD3A9B7AF2AB611C6": {
+      "name": "INCLUDE_INTERACTION_GROUP",
+      "namespace": "PLAYER",
+      "params": [
+        "int"
+      ],
+      "how": "Game build 1.0.2.1 (RVA 0x45028E0): includes a registered 3D interaction group in active player evaluation. Tested in game; matches rage.tools (_INCLUDE_INTERACTION_GROUP).",
+      "by": "ShibaJr-EXE"
+    },
+    "0xA484B343073ABC02": {
+      "name": "ADD_INTERACTION_OPTION",
+      "namespace": "PLAYER",
+      "params": [
+        "int",
+        "uint"
+      ],
+      "how": "Game build 1.0.2.1 (RVA 0x44FBFC0): adds a player action option (type hash) to an interaction group and returns its action handle. Tested in game; matches rage.tools (_ADD_INTERACTION_OPTION).",
+      "by": "ShibaJr-EXE"
+    },
+    "0x9D6986B2C94D16FD": {
+      "name": "INCLUDE_INTERACTION",
+      "namespace": "PLAYER",
+      "params": [
+        "int"
+      ],
+      "how": "Game build 1.0.2.1 (RVA 0x4502930): includes a player action handle in active evaluation. Tested in game; matches rage.tools (_INCLUDE_INTERACTION).",
+      "by": "ShibaJr-EXE"
+    },
+    "0x1E2183CFA8476A5B": {
+      "name": "GRANT_INTERACTION",
+      "namespace": "PLAYER",
+      "params": [
+        "int"
+      ],
+      "how": "Game build 1.0.2.1 (RVA 0x4502530): grants a player action handle to the local player. Tested in game; matches rage.tools (_GRANT_INTERACTION).",
+      "by": "ShibaJr-EXE"
+    },
+    "0xD54B365970D5FA20": {
+      "name": "HOLD_INTERACTION_CLEAR",
+      "namespace": "PLAYER",
+      "params": [
+        "int"
+      ],
+      "how": "Game build 1.0.2.1 (RVA 0x45027F0): clears the hold-suppression flag (bit 2 of +0x8C) on a player action handle. Tested in game; matches rage.tools (_HOLD_INTERACTION_CLEAR).",
+      "by": "ShibaJr-EXE"
+    },
+    "0x485EF7B40D5F9D9C": {
+      "name": "CLEAR_INTERACTION_FLAG",
+      "namespace": "PLAYER",
+      "params": [
+        "int"
+      ],
+      "how": "Game build 1.0.2.1 (RVA 0x44FD180): clears the suppression flag on a player action handle so it becomes active. Tested in game; matches rage.tools (_CLEAR_INTERACTION_FLAG).",
+      "by": "ShibaJr-EXE"
+    },
+    "0x15233839FD942F2F": {
+      "name": "SET_PLAYER_ACTION_PAUSED",
+      "namespace": "PLAYER",
+      "params": [
+        "int",
+        "bool"
+      ],
+      "how": "Game build 1.0.2.1 (RVA 0x4507300): sets or clears the paused state on a player action handle. Tested in game; matches rage.tools (_SET_PLAYER_ACTION_PAUSED).",
+      "by": "ShibaJr-EXE"
+    },
+    "0x930F936E10AE013E": {
+      "name": "IS_INTERACTION_GROUP_VALID",
+      "namespace": "PLAYER",
+      "params": [
+        "int"
+      ],
+      "how": "Game build 1.0.2.1 (RVA 0x4502EE0): returns true if a 3D interaction group handle is currently registered. Tested in game; matches rage.tools (_IS_INTERACTION_GROUP_VALID).",
+      "by": "ShibaJr-EXE"
+    },
+    "0xD00BBC05BA38C563": {
+      "name": "UNREGISTER_INTERACTION_GROUP",
+      "namespace": "PLAYER",
+      "params": [
+        "int"
+      ],
+      "how": "Game build 1.0.2.1 (RVA 0x450A780): unregisters and removes a 3D interaction group handle. Tested in game; matches rage.tools (_UNREGISTER_INTERACTION_GROUP).",
+      "by": "ShibaJr-EXE"
+    },
+    "0xBB8CF52675D3F118": {
+      "name": "GLOBALLY_BLOCK_INTERACTION_BY_NAME",
+      "namespace": "PLAYER",
+      "params": [
+        "uint"
+      ],
+      "how": "Game build 1.0.2.1 (RVA 0x4502490): globally blocks a built-in player interaction by its name hash (e.g. 0x5D040C4D on vending machines). Tested in game; matches rage.tools (_GLOBALLY_BLOCK_INTERACTION_BY_NAME).",
+      "by": "ShibaJr-EXE"
+    },
+    "0x147BAA06E0592E15": {
+      "name": "CLOSE_LIST_MENU",
+      "namespace": "TASK",
+      "params": [],
+      "how": "Game build 1.0.2.1 (RVA 0x44BD8F0): closes the active 3D vertical list menu opened by OPEN_LIST_MENU_AT_COORDS. Tested in game; matches rage.tools (_CLOSE_LIST_MENU).",
+      "by": "ShibaJr-EXE"
+    },
+    "0x868B9264EC2C9BAA": {
+      "name": "TASK_CLEAR_LIST_MENU_ITEMS",
+      "namespace": "TASK",
+      "params": [],
+      "how": "Game build 1.0.2.1 (RVA 0x44BD260): clears queued items from the 3D list menu before populating new entries. Tested in game; matches rage.tools (_TASK_CLEAR_LIST_MENU_ITEMS).",
+      "by": "ShibaJr-EXE"
+    },
+    "0x2C6E0E183E98C78F": {
+      "name": "SET_ENTITY_LIST_MENU_HIGHLIGHT",
+      "namespace": "TASK",
+      "params": [
+        "int"
+      ],
+      "how": "Game build 1.0.2.1 (RVA 0x44C2FB0): sets the highlighted 0-based row index in the active 3D list menu. Tested in game; matches rage.tools (_SET_ENTITY_LIST_MENU_HIGHLIGHT).",
+      "by": "ShibaJr-EXE"
+    },
+    "0x99E3B31A96BBCDB7": {
+      "name": "OPEN_LIST_MENU_AT_COORDS",
+      "namespace": "TASK",
+      "params": [
+        "vector3",
+        "float",
+        "int"
+      ],
+      "how": "Game build 1.0.2.1 (RVA 0x44C1310): opens the 3D vertical list menu anchored at world coordinates. Tested in game; matches rage.tools (_OPEN_LIST_MENU_AT_COORDS).",
+      "by": "ShibaJr-EXE"
+    },
+    "0x19A22EB794602C16": {
+      "name": "CUT_GAMEPLAY_CAM_TO_RELATIVE_HEADING_AND_PITCH",
+      "namespace": "CAM",
+      "params": [
+        "float",
+        "float"
+      ],
+      "how": "Game build 1.0.2.1 (RVA 0x3CD0020): snaps the gameplay camera to a relative heading and pitch without interpolation. Tested in game to restore camera angle on list menu close; matches rage.tools (_CUT_GAMEPLAY_CAM_TO_RELATIVE_HEADING_AND_PITCH).",
+      "by": "ShibaJr-EXE"
+    },
+    "0x07956039D15A7F34": {
+      "name": "RELEASE_PED_VISIBILITY_TRACKING",
+      "namespace": "PED",
+      "params": [
+        "entity"
+      ],
+      "how": "Game build 1.0.2.1 (257 story script calls; counterpart to REQUEST_PED_VISIBILITY_TRACKING 0x67DFC8F39FF4422D). Checked in game on player and NPC peds. Pull request #604. Read in the exe: it empties the ped's list of tracked points and sets its state to -1. REQUEST_PED_VISIBILITY_TRACKING does nothing in this build.",
+      "by": "ShibaJr-EXE",
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xE938BD84E5FBA373": {
+      "name": "CLEAR_PED_TARGET_ACTION_DISABLE_FLAG",
+      "namespace": "PED",
+      "params": [
+        "entity",
+        "int"
+      ],
+      "how": "Game build 1.0.2.1 (164 story script calls; clears the flag bit set by SET_PED_TARGET_ACTION_DISABLE_FLAG 0x66E4AFB22913D6D9). Checked in game. Pull request #604. Read in the exe: it calls the function SET_PED_TARGET_ACTION_DISABLE_FLAG calls, with false for true.",
+      "by": "ShibaJr-EXE",
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x2BFDD4D201674F42": {
+      "name": "IS_PED_INCAPACITATED",
+      "namespace": "PED",
+      "params": [
+        "entity"
+      ],
+      "ret": "bool",
+      "how": "Game build 1.0.2.1 (15 story script calls; counterpart to SET_PED_CAN_BE_INCAPACITATED 0x2753BEA2BB08AA07). Checked in game on healthy, damaged, and dead peds. Pull request #604. Read in the exe: it returns one state bit of the ped. Nobody has seen it return true yet.",
+      "by": "ShibaJr-EXE",
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-ghidra-consensus-3"
+    },
+    "0xB8F41C8FCC445A9F": {
+      "name": "_GET_DOOR_FROM_HASH",
+      "namespace": "OBJECT",
+      "how": "Game build 1.0.2.1 (9823 story script calls): resolves a door handle from a door hash, feeding IS_DOOR_CLOSED and SET_DOOR_FLAG_ENABLED. Checked in game. Pull request #605. Read in the exe: it looks the hash up and returns the 64-bit door id IS_DOOR_CLOSED takes. In game only the hash 0 was tried, and it gave 0.",
+      "by": "ShibaJr-EXE",
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour-medium"
+    },
+    "0xCF71285B5BAF0D63": {
+      "name": "DOES_TEXT_BLOCK_EXIST",
+      "namespace": "HUD",
+      "how": "Game build 1.0.2.1 (88 story script calls). Checked in game across 3 runs: returned true for valid text block 0x8321A1B0 (ie_pracq) and false for invalid 0x12345678. Pull request #607.",
+      "by": "ShibaJr-EXE",
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x0AEFBBF666EBA88C": {
+      "name": "TEXT_BLOCK_REQUEST",
+      "namespace": "HUD",
+      "how": "Game build 1.0.2.1 (227 story script calls). Checked in game across 3 full load/unload cycles on 0x8321A1B0 (ie_pracq): returned true and caused TEXT_BLOCK_IS_LOADED to flip false -> true within 50ms. Pull request #607.",
+      "by": "ShibaJr-EXE",
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-signature-differs"
+    },
+    "0xDBAB40D05DCF1C47": {
+      "name": "TEXT_BLOCK_IS_LOADED",
+      "namespace": "HUD",
+      "how": "Game build 1.0.2.1 (112 story script calls). Checked in game across 3 full cycles on 0x8321A1B0 (ie_pracq): false before request, true after TEXT_BLOCK_REQUEST, false after TEXT_BLOCK_DELETE; false for invalid 0x12345678. Pull request #607.",
+      "by": "ShibaJr-EXE",
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xB256518B77DAB261": {
+      "name": "TEXT_BLOCK_DELETE",
+      "namespace": "HUD",
+      "how": "Game build 1.0.2.1 (174 story script calls). Checked in game across 3 full cycles on 0x8321A1B0 (ie_pracq): caused TEXT_BLOCK_IS_LOADED to flip true -> false within 50ms. Pull request #607.",
+      "by": "ShibaJr-EXE",
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x152651B84D5E9BBB": {
+      "name": "TASK_GO_TO_COORD_WHILE_AIMING_AT_ENTITY",
+      "namespace": "TASK",
+      "how": "Hash rule: swapped+inverted GTA V id 0xB2A16444EAD9AE47 (TASK_GO_TO_COORD_WHILE_AIMING_AT_ENTITY), 485 story script calls. Verified live in game across 2 runs: spawned NPC walked directly to target coord (6.00m -> 0.92m in run 1; 6.00m -> 2.06m in run 2). Pull request #612.",
+      "by": "ShibaJr-EXE",
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-listed"
+    },
+    "0x7BBFF09D6FE42966": {
+      "name": "TASK_GOTO_ENTITY_OFFSET_XY_AIMING",
+      "namespace": "TASK",
+      "how": "Hash rule: swapped+inverted RDR2 id 0x901BD69984400F62 (TASK_GOTO_ENTITY_OFFSET_XY_AIMING). Checked in game across 2 runs on a spawned NPC without error. Pull request #612. The unarmed NPC of that test did not move.",
+      "by": "ShibaJr-EXE",
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-ghidra-consensus-3"
+    },
+    "0xA2BD4F18E965537B": {
+      "name": "ACTIVATE_GOAL_CONTEXT",
+      "namespace": "MISC",
+      "how": "Game build 1.0.2.1 (3969 story script calls): adds a goal context hash to the current script thread's active set, returning the hash when newly inserted and 0 if already active. Verified live in game across 3 cycles on 0x6BF475D4 (1st=0x6BF475D4, 2nd=0, after DEACTIVATE_GOAL_CONTEXT=0x6BF475D4). Pull request #614.",
+      "by": "ShibaJr-EXE",
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-signature-differs"
+    },
+    "0xEB6E2CA502645108": {
+      "name": "DEACTIVATE_GOAL_CONTEXT",
+      "namespace": "MISC",
+      "how": "Game build 1.0.2.1 (4383 story script calls): removes a goal context hash from the current script thread's active set. Verified live in game across 3 cycles paired with ACTIVATE_GOAL_CONTEXT (re-enabling 0x6BF475D4 to return non-zero). Pull request #614.",
+      "by": "ShibaJr-EXE",
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0xDF426314DCD4B02A": {
+      "name": "IS_STUNT_JUMP_IN_PROGRESS",
+      "namespace": "MISC",
+      "how": "Game build 1.0.2.1 (4 story script calls): returns whether a stunt jump is currently active in the stunt jump manager. Checked in game across 3 runs (returned false outside stunt jumps). Pull request #614. Read in the exe: it returns a state of one global manager, false when there is none. Nobody has seen it return true yet.",
+      "by": "ShibaJr-EXE"
+    },
+    "0x8A3BB2FCB3507760": {
+      "name": "SET_ENTITY_COORDS_NO_OFFSET_DEFERRED",
+      "namespace": "ENTITY",
+      "how": "Game build 1.0.2.1 (1297 story script calls): queues a deferred no-offset entity teleport (entity, coords, p2, p3, p4, p5). Verified live in game across 3 cycles on a spawned NPC ped: moved accurately to all 3 target coordinates (-2974.4,-565.6,5.5 -> -2976.3,-566.3,5.5 -> -2978.2,-566.9,5.5).",
+      "by": "ShibaJr-EXE"
+    },
+    "0x2DAD857725B788D7": {
+      "name": "GET_ENTITY_LABEL_HASH",
+      "namespace": "ENTITY",
+      "how": "Game build 1.0.2.1 (8 story script calls): resolves an entity's localized text-label hash from item/entity components. Verified live in game: returned 0 for invalid handle 0 and 0x8330BF4F for a nearby world item prop (obj=3).",
+      "by": "ShibaJr-EXE"
+    },
+    "0x1F0EAFD4F24BE2A6": {
+      "name": "RELEASE_ENTITY_VISIBILITY_TRACKING",
+      "namespace": "ENTITY",
+      "how": "Game build 1.0.2.1 (778 story script calls): exact inverse of REQUEST_ENTITY_VISIBILITY_TRACKING (0xC5B54E29C0F739E9). Checked in game across 3 request/release cycles on a spawned NPC ped without error.",
+      "by": "ShibaJr-EXE"
+    },
+    "0x91C3DD274DB23C2B": {
+      "name": "GET_IS_LEFT_VEHICLE_HEADLIGHT_DAMAGED",
+      "namespace": "VEHICLE",
+      "how": "Game build 1.0.2.1 (handler 0x04A838A0): Verified live in game (2026-12-22, build 1.0.2.1 under VODKA): returns false on undamaged car, flips to true immediately after shooting bone headlight_l while 0xBC956B2BF73179A5 (right) stays false.",
+      "by": "ShibaJr-EXE"
+    },
+    "0xBC956B2BF73179A5": {
+      "name": "GET_IS_RIGHT_VEHICLE_HEADLIGHT_DAMAGED",
+      "namespace": "VEHICLE",
+      "how": "Game build 1.0.2.1 (handler 0x04A83900): Verified live in game (2026-12-22, build 1.0.2.1 under VODKA): returns false on undamaged car, flips to true immediately after shooting bone headlight_r while 0x91C3DD274DB23C2B (left) stays false.",
+      "by": "ShibaJr-EXE"
+    },
+    "0xD592797508A108A0": {
+      "name": "GET_NUM_AVAILABLE_VEHICLE_SEATS",
+      "namespace": "VEHICLE",
+      "how": "Game build 1.0.2.1 (107 story script calls): counts usable vehicle seats; when includeOccupied is true counts all usable seats, when false counts only unoccupied seats. Verified live in game across 2 cycles on a 1-seat forklift: empty(true=1,false=1) -> 1 ped seated(true=1,false=0) -> cleared(true=1,false=1).",
+      "by": "ShibaJr-EXE"
+    },
+    "0x065EEE33E7F82B83": {
+      "name": "IS_VEHICLE_GOING_BACKWARDS",
+      "namespace": "VEHICLE",
+      "how": "Game build 1.0.2.1 (48 story script calls): returns true when the vehicle is moving backwards (velocity dot forward < 0 above speed threshold). Verified live in game across 3 cycles: stopped=false, forward 10m/s=false, backward -10m/s=true, stopped=false.",
+      "by": "ShibaJr-EXE"
+    },
+    "0xA647587907CCC565": {
+      "name": "OVERRIDE_VEHICLE_MAX_SPEED",
+      "namespace": "VEHICLE",
+      "how": "Game build 1.0.2.1 (49 story script calls): overrides land/boat vehicle max speed in m/s (clamped to -99%..+100% of base max speed). Verified live in game across 2 cycles against GetVehicleEstimatedMaxSpeed on a forklift (base=5.85 -> set 3.0=3.00 -> set 15.0=11.70 [2x clamp] -> restore 5.85=5.85).",
+      "by": "ShibaJr-EXE"
+    },
+    "0x3FFEBA819F9FD60A": {
+      "name": "GET_VEHICLE_WHEEL_COUNT",
+      "namespace": "VEHICLE",
+      "how": "Game build 1.0.2.1 (6 story script calls): returns the wheel count from the vehicle wheels component (+0x94). Verified live in game: invalid(0)=0, forklift=4, sanchez=2.",
+      "by": "ShibaJr-EXE"
+    },
+    "0xB2A7B40FB307E3DD": {
+      "name": "GET_VEHICLE_WHEELS_CAN_BREAK",
+      "namespace": "VEHICLE",
+      "how": "Game build 1.0.2.1 (2 story script calls): getter counterpart to SET_VEHICLE_WHEELS_CAN_BREAK (0xFD8A04887C6EC83B). Verified live in game across 3 round-trip cycles: after false -> false, after true -> true.",
+      "by": "ShibaJr-EXE"
+    },
+    "0x64F3F1110638A77E": {
+      "name": "RESET_ALL_VEHICLE_DIRT",
+      "namespace": "VEHICLE",
+      "how": "Game build 1.0.2.1 (2 story script calls): clears all dirt layers on the vehicle dirt component. Verified live in game across 3 cycles with SetVehicleDirtLevel/GetVehicleDirtLevel: dirty=1.000 -> after reset=0.000.",
+      "by": "ShibaJr-EXE"
+    },
+    "0x6CAB093019D8AB2F": {
+      "name": "GET_DRIVER_SEAT_INDEX",
+      "namespace": "VEHICLE",
+      "how": "Game build 1.0.2.1 (28 story script calls): returns the vehicle's driver seat index (byte +0x40 minus 1 on seat component). Verified live in game on forklift: returned -1.",
+      "by": "ShibaJr-EXE"
+    },
+    "0x987CB4E695EEC1BF": {
+      "name": "GET_VEHICLE_NAME_HASH",
+      "namespace": "VEHICLE",
+      "how": "Game build 1.0.2.1 (37 story script calls): returns the vehicle's localized display-name hash (or 0 for invalid handles). Verified live in game: invalid(0)=0x0, forklift=0x58E49664.",
+      "by": "ShibaJr-EXE"
+    },
+    "0xE62D59D72E80E65E": {
+      "name": "SET_PLAYER_TARGETABILITY_OF_ENTITY",
+      "namespace": "PLAYER",
+      "how": "Game build 1.0.2.1: overrides player lock-on targetability on an entity (0..2, values > 2 reset to default 3). Verified live in game on spawned NPCs (s_m_m_dirtycops_00, a_m_m_aa_bigshot_beachpop_mixed_high_00) while aiming with RMB both armed and unarmed: mode 2 disables lock-on completely (IsPlayerTargettingEntity drops from ~22-26/60 ticks to 0/60, and in a 2-NPC side-by-side test forces lock-on onto the other NPC) while keeping free-aim (IsPlayerFreeAimingAtEntity / GetEntityPlayerIsFreeAimingAt) active; modes 0 and 1 allow lock-on; mode 3 restores default lock-on immediately.",
+      "by": "ShibaJr-EXE"
+    }
+  },
+  "contributors": {
+    "Schrubbdiwupp": {
+      "url": "https://discord.com/users/271359742511808512",
+      "what": "natives-batch1 (2026-12-20, TARS & Schrubbi): compiled the batch, matching the names collected in NotHGM/gta6-hash-database (from OpenRage and OnlyMoisties) against VI:MP's catalog, sorting them and adding each one's call count in the story scripts. Not tested in game."
+    },
+    "ShibaJr-EXE": {
+      "url": "https://github.com/ShibaJr-EXE",
+      "what": "names of natives called in the game first, with what each one did (2026-12-22, pull requests #604, #605, #607, #612 and #614)."
+    }
+  },
+  "sources": {
+    "nothgm": {
+      "name": "NotHGM/gta6-hash-database",
+      "url": "https://github.com/NotHGM/gta6-hash-database",
+      "licence": "MIT",
+      "what": "the index the names were collected from (data/natives/natives.tsv)"
+    },
+    "openrage": {
+      "name": "OpenRage",
+      "url": "https://github.com/ragetools/openrage",
+      "licence": "MIT",
+      "what": "native names of build 1.0.2.1 (natives-gta6-merged.json)"
+    },
+    "onlymoisties": {
+      "name": "OnlyMoisties",
+      "url": "https://github.com/OnlyMoisties/gta6-native-db",
+      "licence": "none stated: names and hashes only",
+      "what": "native names of the PS5 build 01.002.001"
+    },
+    "ragengineer": {
+      "name": "RAGEngineer",
+      "url": "https://github.com/RAGEngineer/GTAVI-Native-Database",
+      "licence": "MIT",
+      "what": "native names by namespace"
+    }
+  },
+  "community": {
+    "0x6E60C14FB1196778": {
+      "name": "CREATE_ANIM_SCENE",
+      "namespace": "ANIMSCENE",
+      "by": "Schrubbdiwupp",
+      "calls": 3544,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0xBF3072E0CFFAE89E": {
+      "name": "IS_PLAYER_CONTROL_ON",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 1923,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xF9A6FCBE6C5EBDEC": {
+      "name": "START_TASK_ITEM_INTERACTION",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 680,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0x24E30812CEDC0559": {
+      "name": "TASK_VEHICLE_FOLLOW_WAYPOINT_RECORDING",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 573,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-signature-differs"
+    },
+    "0xB43C52820BB931FC": {
+      "name": "GET_EVENT_DATA",
+      "namespace": "SCRIPT",
+      "by": "Schrubbdiwupp",
+      "calls": 550,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0xBE0F39BFDF49C015": {
+      "name": "PLAYER_ID",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 431,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x86D46EAE7127A875": {
+      "name": "SET_AMBIENT_VOICE_NAME",
+      "namespace": "AUDIO",
+      "by": "Schrubbdiwupp",
+      "calls": 374,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xD9EE36D7A7D55161": {
+      "name": "SET_PLAYER_CONTROL",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 350,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0x66E4AFB22913D6D9": {
+      "name": "SET_PED_TARGET_ACTION_DISABLE_FLAG",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 334,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x572591FA22E2583C": {
+      "name": "PREPARE_MUSIC_EVENT",
+      "namespace": "AUDIO",
+      "by": "Schrubbdiwupp",
+      "calls": 304,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x18C6D4AAB7600333": {
+      "name": "TASK_FOLLOW_AND_CONVERSE_WITH_PED",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 301,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-listed"
+    },
+    "0x9EB040991466AE6B": {
+      "name": "GET_ENTITY_ALBEDO",
+      "namespace": "ENTITY",
+      "by": "Schrubbdiwupp",
+      "calls": 276,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0x2753BEA2BB08AA07": {
+      "name": "SET_PED_CAN_BE_INCAPACITATED",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 259,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0xA7C52ECA04D493C8": {
+      "name": "TASK_COMBAT_HATED_TARGETS_NO_LOS_TEST",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 236,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0xDD4B49BEFF1901C9": {
+      "name": "IS_TRACKED_PED_VISIBILITY_PERCENTAGE_NOT_LESS_THAN",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 225,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x794E332BFAC1C285": {
+      "name": "TASK_LOOK_AT_ENTITY",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 219,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xB9548C32BD16DC09": {
+      "name": "IS_META_PED_USING_COMPONENT",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 212,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0xE645C63385285F13": {
+      "name": "SET_VEHICLE_NEEDS_TO_BE_HOTWIRED",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 212,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x028F05B3DB4CB0FA": {
+      "name": "SET_BLIP_PRIORITY",
+      "namespace": "MAP",
+      "by": "Schrubbdiwupp",
+      "calls": 169,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x873F10C9063A3585": {
+      "name": "TAKE_OWNERSHIP_OF_ANIM_SCENE",
+      "namespace": "ANIMSCENE",
+      "by": "Schrubbdiwupp",
+      "calls": 167,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-signature-differs"
+    },
+    "0x89076BDD80270C41": {
+      "name": "ADD_SHOCKING_EVENT_FOR_ENTITY",
+      "namespace": "EVENT",
+      "by": "Schrubbdiwupp",
+      "calls": 156,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-signature-differs"
+    },
+    "0x3AF3ADE13DC2D490": {
+      "name": "SET_PED_DIES_WHEN_INJURED",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 155,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0xEF04CB3267A60B06": {
+      "name": "SET_HELI_BLADES_FULL_SPEED",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 155,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0x098A5D55219FEBD4": {
+      "name": "GET_VEHICLE_DOOR_ANGLE_RATIO",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 152,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0x7407071E26401238": {
+      "name": "SET_PED_CAN_BE_DRAGGED_OUT",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 143,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0xD1B461FC37233075": {
+      "name": "IS_VEHICLE_WHEEL_DESTROYED",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 140,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0xD33613CFE552CF8A": {
+      "name": "GET_IS_VEHICLE_ENGINE_RUNNING",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 137,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0xADABD80B915ED8C2": {
+      "name": "SET_VEHICLE_EXTRA",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 136,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "onlymoisties:likely | openrage:exe-behaviour-medium"
+    },
+    "0x07A9CA3BC0D587C8": {
+      "name": "CANCEL_MUSIC_EVENT",
+      "namespace": "AUDIO",
+      "by": "Schrubbdiwupp",
+      "calls": 133,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x2FD87D99797956E1": {
+      "name": "STOP_CODE_GAMEPLAY_HINT",
+      "namespace": "CAM",
+      "by": "Schrubbdiwupp",
+      "calls": 116,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0x0067EE82A39D21CF": {
+      "name": "GET_CLOUD_TIME_AS_INT",
+      "namespace": "NETWORK",
+      "by": "Schrubbdiwupp",
+      "calls": 112,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x656F4E4D7BF52DB0": {
+      "name": "SET_VEHICLE_SEARCHLIGHT",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 111,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-signature-differs"
+    },
+    "0xF73BB8B4588F1292": {
+      "name": "IS_PED_IN_ANY_BOAT",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 109,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0xCF8C9C9D77880E7A": {
+      "name": "IS_VEHICLE_ATTACHED_TO_TOW_TRUCK",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 103,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x041DB127F268CA75": {
+      "name": "ADD_AMBIENT_SPAWN_RESTRICTION",
+      "namespace": "POPULATION",
+      "by": "Schrubbdiwupp",
+      "calls": 98,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xCF9B81F4F8A39054": {
+      "name": "GET_PLAYER_GROUP",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 97,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x2769FFACB6A9A4A5": {
+      "name": "REFRESH_CARRIED_PED_FOR_PED",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 93,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xCC398F7355E68EE2": {
+      "name": "TASK_LEAD_AND_CONVERSE",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 89,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-signature-differs"
+    },
+    "0x293DE5FCF74F740B": {
+      "name": "SET_PED_INFINITE_AMMO",
+      "namespace": "WEAPON",
+      "by": "Schrubbdiwupp",
+      "calls": 81,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x07B414C1EA578383": {
+      "name": "NETWORK_SET_VEHICLE_DRIVEN_LOCATION",
+      "namespace": "NETWORK",
+      "by": "Schrubbdiwupp",
+      "calls": 80,
+      "from": [
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xACC25696A15377DC": {
+      "name": "SET_PED_OWNS_ANIMAL",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 79,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0x8C811EE775562FF5": {
+      "name": "ADD_COVER_POINT",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 78,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0x96ECCB0515355B5A": {
+      "name": "POPULATE_NOW",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 75,
+      "from": [
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x7042B9CCAD69C9EC": {
+      "name": "SET_DISPATCH_COPS_FOR_PLAYER",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 75,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x02A77F5F1904E205": {
+      "name": "CLEAR_POP_CONTROL_SPHERE",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 74,
+      "from": [
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0xA029F63007796864": {
+      "name": "SET_PLAYER_FORCED_ZOOM",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 71,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x6241EB3F464A92E9": {
+      "name": "IS_THIS_MODEL_A_CAR",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 70,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x61DEA2C9752A9062": {
+      "name": "SET_VEHICLE_IS_WANTED",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 66,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x88638E3B8C6873BA": {
+      "name": "SET_VEHICLE_HEADLIGHT_SHADOWS",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 65,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x62DC67671EB57C32": {
+      "name": "SET_VEHICLE_CAN_DEFORM_WHEELS",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 64,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xA3AE83F2BD1CAD11": {
+      "name": "TASK_STAY_IN_COVER",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 57,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xC427798F0A4DD78D": {
+      "name": "IS_VEHICLE_ATTACHED_TO_TRAILER",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 53,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x8E92571EF628502C": {
+      "name": "DETECT_PLAYER_SHOT_NEAR_PED",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 51,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xB9A1D69F41F0839E": {
+      "name": "GET_VEHICLE_CLASS",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 50,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0x2E5EA8FE0EB8929E": {
+      "name": "REMOVE_ALL_PROJECTILES_OF_TYPE",
+      "namespace": "WEAPON",
+      "by": "Schrubbdiwupp",
+      "calls": 50,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0xBC58A442E1F84703": {
+      "name": "SET_VEHICLE_CAN_ENGINE_MISSFIRE",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 49,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xB156FF787B8057AC": {
+      "name": "NETWORK_SET_LOCAL_PLAYER_INVINCIBLE_TIME",
+      "namespace": "NETWORK",
+      "by": "Schrubbdiwupp",
+      "calls": 48,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xBB37C9E0E033A2A5": {
+      "name": "HAS_SCRIPT_WITH_NAME_HASH_LOADED",
+      "namespace": "SCRIPT",
+      "by": "Schrubbdiwupp",
+      "calls": 48,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xDF6B189FEBC2F881": {
+      "name": "SET_TIMECYCLE_MODIFIER",
+      "namespace": "GRAPHICS",
+      "by": "Schrubbdiwupp",
+      "calls": 47,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x2CADEF1668B9A779": {
+      "name": "TASK_GO_TO_ENTITY_WHILE_AIMING_AT_ENTITY",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 46,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-listed"
+    },
+    "0x45EDAF98C943DDED": {
+      "name": "SET_VEHICLE_WILL_FORCE_OTHER_VEHICLES_TO_STOP",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 46,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xABC5EDE96572F653": {
+      "name": "REQUEST_VOLUME_LOCK_WITH_ARGS",
+      "namespace": "VOLUME",
+      "by": "Schrubbdiwupp",
+      "calls": 46,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xF68C07BB40B1A8E9": {
+      "name": "ADD_VEHICLE_STUCK_CHECK_WITH_WARP",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 45,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-signature-differs"
+    },
+    "0xD7CA5AE9D45F5198": {
+      "name": "IS_THIS_MODEL_A_BICYCLE",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 45,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0x535078529427C5E3": {
+      "name": "IS_THIS_MODEL_A_PLANE",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 45,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xCAC8B3FE410DB19E": {
+      "name": "GIVE_LOADOUT_TO_PED",
+      "namespace": "WEAPON",
+      "by": "Schrubbdiwupp",
+      "calls": 44,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-ghidra-official"
+    },
+    "0xF64ADA162607BAAB": {
+      "name": "ADD_ROPE",
+      "namespace": "PHYSICS",
+      "by": "Schrubbdiwupp",
+      "calls": 43,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x5228E1BFB8B1B049": {
+      "name": "DISTANT_COP_CAR_SIRENS",
+      "namespace": "AUDIO",
+      "by": "Schrubbdiwupp",
+      "calls": 42,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x45F06CF45EEF51DA": {
+      "name": "SET_FOLLOW_PED_CAM_VIEW_MODE",
+      "namespace": "CAM",
+      "by": "Schrubbdiwupp",
+      "calls": 41,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x344739AAF8F29535": {
+      "name": "SET_PED_ARMOUR",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 40,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x239E7047ECACEBD3": {
+      "name": "ATTACH_VEHICLE_ON_TO_TRAILER",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 40,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-ghidra-medium-official"
+    },
+    "0x06AE570AB66D82EB": {
+      "name": "STOP_SCRIPT_GLOBAL_SHAKING",
+      "namespace": "CAM",
+      "by": "Schrubbdiwupp",
+      "calls": 37,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0x71172154609F503F": {
+      "name": "SET_FAR_DRAW_VEHICLES",
+      "namespace": "STREAMING",
+      "by": "Schrubbdiwupp",
+      "calls": 37,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xEA900015AEBAFFA7": {
+      "name": "CONTROL_LANDING_GEAR",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 37,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0xB0FD0B996326BA85": {
+      "name": "GET_CONVERTIBLE_ROOF_STATE",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 37,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x0FF237CD046BCD0F": {
+      "name": "SET_VEHICLE_CAN_LEAK_PETROL",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 36,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x2241C9B6F0DCF21F": {
+      "name": "HAS_BULLET_IMPACTED_ENTITY",
+      "namespace": "MISC",
+      "by": "Schrubbdiwupp",
+      "calls": 35,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x2B04D92D74EB602D": {
+      "name": "LOWER_CONVERTIBLE_ROOF",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 35,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-ghidra-official"
+    },
+    "0xFF8B3ED722711A96": {
+      "name": "CHAL_ADD_GOAL_PROGRESS_INT_BY_SCORE_ID",
+      "namespace": "STATS",
+      "by": "Schrubbdiwupp",
+      "calls": 34,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0x903D65451CCA559A": {
+      "name": "OVERRIDE_LODSCALE_THIS_FRAME",
+      "namespace": "STREAMING",
+      "by": "Schrubbdiwupp",
+      "calls": 34,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-ghidra-medium-official"
+    },
+    "0xA8495F4E84092CC4": {
+      "name": "SET_HELI_BLADES_SPEED",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 34,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0x00D76C63BC94B752": {
+      "name": "SET_VEHICLE_CAN_LEAK_OIL",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 34,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x3AE90DD31506F196": {
+      "name": "SHAKE_SCRIPT_GLOBAL",
+      "namespace": "CAM",
+      "by": "Schrubbdiwupp",
+      "calls": 33,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x3ABE57D595F9AD3F": {
+      "name": "SET_GRASS_CULL_SPHERE",
+      "namespace": "GRAPHICS",
+      "by": "Schrubbdiwupp",
+      "calls": 33,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x0A6AED2813CDC146": {
+      "name": "GET_PED_QUALITY",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 33,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x6E20D1C36CF323AE": {
+      "name": "SMASH_VEHICLE_WINDOW",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 33,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0xC7E1919B2766AE15": {
+      "name": "DECOR_SET_PLAYER_INDEX",
+      "namespace": "DECORATOR",
+      "by": "Schrubbdiwupp",
+      "calls": 32,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0xDEDA33888CCE42E0": {
+      "name": "IS_THIS_MODEL_A_BIKE",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 32,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0x50DA6AD7E0691AF6": {
+      "name": "SET_VEHICLE_BRAKE_LIGHTS",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 32,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xAD391AC84969651A": {
+      "name": "UILOG_HAS_DISPLAYED_CACHED_OBJECTIVE",
+      "namespace": "UILOG",
+      "by": "Schrubbdiwupp",
+      "calls": 30,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xA1F1DEE0AEDBD5CF": {
+      "name": "SET_VEHICLE_BRAKE",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 30,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0x244BE52884A66C63": {
+      "name": "UNLOCK_RADIO_STATION_TRACK_LIST",
+      "namespace": "AUDIO",
+      "by": "Schrubbdiwupp",
+      "calls": 29,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x0328E842CB0780BF": {
+      "name": "INVENTORY_REMOVE_INVENTORY_ITEM_WITH_ITEMID",
+      "namespace": "INVENTORY",
+      "by": "Schrubbdiwupp",
+      "calls": 29,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x09AEDBC5D4EFE526": {
+      "name": "IS_ANY_POSITIONAL_SPEECH_PLAYING",
+      "namespace": "AUDIO",
+      "by": "Schrubbdiwupp",
+      "calls": 28,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x749C90C786F9A031": {
+      "name": "GET_PLAYER_SWITCH_TYPE",
+      "namespace": "STREAMING",
+      "by": "Schrubbdiwupp",
+      "calls": 28,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x3D4DCE627CB666A2": {
+      "name": "SET_VEHICLE_DISABLE_TOWING",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 28,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x15A8D414E7A35DC4": {
+      "name": "SET_AIRCRAFT_PILOT_SKILL_NOISE_SCALAR",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 27,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xE785627253B5B4E5": {
+      "name": "STOP_CINEMATIC_CAM_SHAKING",
+      "namespace": "CAM",
+      "by": "Schrubbdiwupp",
+      "calls": 26,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0xECDECAA4EBA97F19": {
+      "name": "GIVE_PED_HASH_COMMAND",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 26,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0x1379A0B8ED06694C": {
+      "name": "TASK_PLACE_CARRIED_ENTITY_ON_MOUNT",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 26,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xB9874E62FB539C94": {
+      "name": "IS_THIS_MODEL_A_HELI",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 26,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x1CCF9BB8A9653CFA": {
+      "name": "IS_VEHICLE_DOOR_DAMAGED",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 26,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0xA209FC5638E6AE66": {
+      "name": "SET_ENTITY_RECORDS_COLLISIONS",
+      "namespace": "ENTITY",
+      "by": "Schrubbdiwupp",
+      "calls": 25,
+      "from": [
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x697685707DB9A009": {
+      "name": "GET_CARRIER_AS_MOUNT",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 25,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xFEFB9B03C69ACE9A": {
+      "name": "IS_PED_OPENING_DOOR",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 25,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-ghidra-medium-official"
+    },
+    "0x4BBD850EEB898E4A": {
+      "name": "SET_VEHICLE_DISABLE_HEIGHT_MAP_AVOIDANCE",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 25,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0xA9B6118CA4C44E16": {
+      "name": "ADD_SCENARIO_BLOCKING_AREA",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 24,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0x0ED48AFE8A2DE9E3": {
+      "name": "GET_MAKE_NAME_FROM_VEHICLE_MODEL",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 24,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0xC84DC8F4AF232CC2": {
+      "name": "UNFREEZE_RADIO_STATION",
+      "namespace": "AUDIO",
+      "by": "Schrubbdiwupp",
+      "calls": 23,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x2B125D88CA7D6825": {
+      "name": "CLEAR_PED_DECORATIONS",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 23,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xD49F6A56CC71810A": {
+      "name": "TASK_GOTO_ENTITY_OFFSET_XY",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 23,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xA998F96C4C70F6A3": {
+      "name": "IS_TRACKED_POINT_VALID",
+      "namespace": "GRAPHICS",
+      "by": "Schrubbdiwupp",
+      "calls": 22,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x9E8C7CE1C021404F": {
+      "name": "LOG10",
+      "namespace": "MISC",
+      "by": "Schrubbdiwupp",
+      "calls": 22,
+      "from": [
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x4E2FDF60E29312C1": {
+      "name": "FORCE_ALL_HEADING_VALUES_TO_ALIGN",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 21,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0x3A50383585BB93AA": {
+      "name": "SET_PED_ALERTNESS",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 21,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x90DCE48DDC4A0657": {
+      "name": "REMOVE_VEHICLE_UPSIDEDOWN_CHECK",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 21,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xA8D6909BDF987ECD": {
+      "name": "CAN_USE_WEAPON_ON_PARACHUTE",
+      "namespace": "WEAPON",
+      "by": "Schrubbdiwupp",
+      "calls": 21,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x3A60943E38F056FC": {
+      "name": "ADD_VEHICLE_UPSIDEDOWN_CHECK",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 20,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x1D786AA96BCE2FAF": {
+      "name": "DOES_VEHICLE_HAVE_ROOF",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 19,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x8CE5AE8F25EDCFF7": {
+      "name": "START_VEHICLE_ALARM",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 19,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x3BCD389ECE902BE9": {
+      "name": "NETWORK_IS_IN_TUTORIAL_SESSION",
+      "namespace": "NETWORK",
+      "by": "Schrubbdiwupp",
+      "calls": 18,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xF138ABC713B17A4C": {
+      "name": "GET_PLAYER_SWITCH_STATE",
+      "namespace": "STREAMING",
+      "by": "Schrubbdiwupp",
+      "calls": 18,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x1220024A2C5E21A7": {
+      "name": "CLEAR_ENTITY_LAST_WEAPON_DAMAGE",
+      "namespace": "ENTITY",
+      "by": "Schrubbdiwupp",
+      "calls": 17,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x194761E6759EF93A": {
+      "name": "SET_ENTITY_CUSTOM_PICKUP_RADIUS",
+      "namespace": "ENTITY",
+      "by": "Schrubbdiwupp",
+      "calls": 17,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0x3B8DE6D73078E050": {
+      "name": "IS_BIG_VEHICLE",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 17,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x9189233313C710AC": {
+      "name": "IS_BOAT_ANCHORED",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 17,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0xED60C59FF0F96510": {
+      "name": "SET_VEHICLE_LIVERY",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 17,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x26FA619ECE2C18F9": {
+      "name": "DISABLE_INTERIOR",
+      "namespace": "INTERIOR",
+      "by": "Schrubbdiwupp",
+      "calls": 16,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x74A4D9418BADF123": {
+      "name": "SET_PED_ENABLE_WEAPON_BLOCKING",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 16,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x19790927DA74AB5D": {
+      "name": "TASK_SET_CROUCH_MOVEMENT",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 16,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xC2AA01AE86445C34": {
+      "name": "DETACH_VEHICLE_FROM_TRAILER",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 16,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0x338BA50A44ED0EE7": {
+      "name": "IS_FLASH_LIGHT_ON",
+      "namespace": "WEAPON",
+      "by": "Schrubbdiwupp",
+      "calls": 16,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x7A3440DE25F038B4": {
+      "name": "SET_INTERIOR_ACTIVE",
+      "namespace": "INTERIOR",
+      "by": "Schrubbdiwupp",
+      "calls": 15,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x966C42A658E1B4E8": {
+      "name": "SET_PED_MIN_MOVE_BLEND_RATIO",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 15,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xEC7A2C2F79854901": {
+      "name": "FREEZE_RADIO_STATION",
+      "namespace": "AUDIO",
+      "by": "Schrubbdiwupp",
+      "calls": 14,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x2DAFA3BA20273F5A": {
+      "name": "GET_PED_INDEX_FROM_ENTITY_INDEX",
+      "namespace": "ENTITY",
+      "by": "Schrubbdiwupp",
+      "calls": 14,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x4983A0AA5394A213": {
+      "name": "IS_PED_GESTURING",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 14,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0x9F92467B100B1FDC": {
+      "name": "SET_PLAYER_SHORT_SWITCH_STYLE",
+      "namespace": "STREAMING",
+      "by": "Schrubbdiwupp",
+      "calls": 14,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x52D51748927C61DD": {
+      "name": "REMOVE_VEHICLE_STUCK_CHECK",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 14,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0xF912E34CC5C474BD": {
+      "name": "SET_VEHICLE_WILL_TELL_OTHERS_TO_HURRY",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 14,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xAB5BBB5919FF09E0": {
+      "name": "IS_GAME_IN_CONTROL_OF_MUSIC",
+      "namespace": "AUDIO",
+      "by": "Schrubbdiwupp",
+      "calls": 13,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xF55FE44ED5868091": {
+      "name": "SET_RADAR_ZOOM_TO_DISTANCE",
+      "namespace": "HUD",
+      "by": "Schrubbdiwupp",
+      "calls": 13,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xACE77ABDA781F87A": {
+      "name": "CLEAR_GPS_PLAYER_WAYPOINT",
+      "namespace": "MAP",
+      "by": "Schrubbdiwupp",
+      "calls": 13,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xF96536DD12A0B022": {
+      "name": "STOP_PLAYER_SWITCH",
+      "namespace": "STREAMING",
+      "by": "Schrubbdiwupp",
+      "calls": 13,
+      "from": [
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0x6C87037D8038A882": {
+      "name": "GET_PED_LAST_WEAPON_IMPACT_COORD",
+      "namespace": "WEAPON",
+      "by": "Schrubbdiwupp",
+      "calls": 13,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0x8BA6C1B45C849525": {
+      "name": "DOES_TEXT_LABEL_EXIST",
+      "namespace": "HUD",
+      "by": "Schrubbdiwupp",
+      "calls": 12,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0x7DA0B9A687078D28": {
+      "name": "TEXT_BLOCK_IS_STREAMED",
+      "namespace": "HUD",
+      "by": "Schrubbdiwupp",
+      "calls": 12,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x81F5674876E7FB8D": {
+      "name": "CREATE_PICKUP_ROTATE",
+      "namespace": "OBJECT",
+      "by": "Schrubbdiwupp",
+      "calls": 12,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-signature-differs"
+    },
+    "0xEF835089D65467A5": {
+      "name": "DISABLE_ALL_CONTROL_ACTIONS",
+      "namespace": "PAD",
+      "by": "Schrubbdiwupp",
+      "calls": 12,
+      "from": [
+        "onlymoisties",
+        "openrage",
+        "ragengineer"
+      ],
+      "via": "nothgm",
+      "source_confidence": "ragengineer:"
+    },
+    "0x9A7EE6A1D6661AD0": {
+      "name": "SET_VEHICLE_POPULATION_BUDGET",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 12,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x73BC36E97F8814A2": {
+      "name": "BLIP_SIREN",
+      "namespace": "AUDIO",
+      "by": "Schrubbdiwupp",
+      "calls": 11,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x1B95E258670B3C14": {
+      "name": "SET_MINIMAP_HIDE_FOW",
+      "namespace": "MAP",
+      "by": "Schrubbdiwupp",
+      "calls": 11,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x5071F60BB354A77E": {
+      "name": "GET_EVENT_EXISTS",
+      "namespace": "SCRIPT",
+      "by": "Schrubbdiwupp",
+      "calls": 11,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xD7D7C7A6864E6652": {
+      "name": "CLEAR_VEHICLE_PETROLTANK_FIRE_CULPRIT",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 11,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-ghidra-medium-official"
+    },
+    "0x8E42F445123DFA25": {
+      "name": "IS_TURRET_SEAT",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 11,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0x7B979FB614C5499E": {
+      "name": "RAISE_CONVERTIBLE_ROOF",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 11,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-ghidra-official"
+    },
+    "0xE92DAF88603C3425": {
+      "name": "SET_DISABLE_EXPLODE_FROM_BODY_DAMAGE_ON_COLLISION",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 11,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x82C12348BE8EF532": {
+      "name": "GET_CURRENT_TRACK_SOUND_NAME",
+      "namespace": "AUDIO",
+      "by": "Schrubbdiwupp",
+      "calls": 10,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0x53B5B8096C181FAB": {
+      "name": "REGISTER_SCRIPT_WITH_AUDIO",
+      "namespace": "AUDIO",
+      "by": "Schrubbdiwupp",
+      "calls": 10,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x7E522A2A9192BA71": {
+      "name": "SET_PORTAL_SETTINGS_OVERRIDE",
+      "namespace": "AUDIO",
+      "by": "Schrubbdiwupp",
+      "calls": 10,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x0F729B8EE9DD1766": {
+      "name": "MAP_ENABLE_REGION_BLIP",
+      "namespace": "MAP",
+      "by": "Schrubbdiwupp",
+      "calls": 10,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xFC9F28BE7220A67E": {
+      "name": "IS_PICKUP_WEAPON_OBJECT_VALID",
+      "namespace": "OBJECT",
+      "by": "Schrubbdiwupp",
+      "calls": 10,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xEBD307C0D2ACD155": {
+      "name": "TASK_FOLLOW_ENTITY_ALONG_WAYPOINT_RECORDING_AT_OFFSET",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 10,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xF79734D90E203BC7": {
+      "name": "UNLOCK_IS_UNLOCK_FLAG_SET",
+      "namespace": "UNLOCK",
+      "by": "Schrubbdiwupp",
+      "calls": 10,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0xC4AD19D8F7614287": {
+      "name": "CLEAR_VEHICLE_GENERATOR_AREA_OF_INTEREST",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 10,
+      "from": [
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xA81D93C14400F82A": {
+      "name": "GET_VEHICLE_MODEL_VALUE",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 10,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xEAFCEB0E8164EABF": {
+      "name": "IS_THIS_MODEL_A_QUADBIKE",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 10,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x12BD107A5DF6EB7D": {
+      "name": "GET_PED_WEAPONTYPE_IN_SLOT",
+      "namespace": "WEAPON",
+      "by": "Schrubbdiwupp",
+      "calls": 10,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xB996FBF1B9CC5802": {
+      "name": "GET_CAM_SPLINE_NODE_INDEX",
+      "namespace": "CAM",
+      "by": "Schrubbdiwupp",
+      "calls": 9,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x52217E13FD005437": {
+      "name": "DETACH_VEHICLE_FROM_TOW_TRUCK",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 9,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x119635536CC86D8E": {
+      "name": "SET_VEHICLE_REDUCE_GRIP",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 9,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x3F23BABC5DC9BDD9": {
+      "name": "REMOVE_PORTAL_SETTINGS_OVERRIDE",
+      "namespace": "AUDIO",
+      "by": "Schrubbdiwupp",
+      "calls": 8,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x43ACC5F135472E82": {
+      "name": "SET_RADAR_ZOOM",
+      "namespace": "HUD",
+      "by": "Schrubbdiwupp",
+      "calls": 8,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0x619D2A7C39F89B95": {
+      "name": "GET_PLAYER_SHORT_SWITCH_STATE",
+      "namespace": "STREAMING",
+      "by": "Schrubbdiwupp",
+      "calls": 8,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xBF5E0AC0FB7E20F1": {
+      "name": "GET_IS_PED_AIMING_IN_THE_AIR",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 8,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xDCBB31CE88D92416": {
+      "name": "SET_TEAM_CARRIABLE_ENTITY",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 8,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0x91753F641F5D1848": {
+      "name": "DETACH_ENTITY_FROM_CARGOBOB",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 8,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-ghidra-medium-official"
+    },
+    "0x796B354617DD1CEB": {
+      "name": "SET_BIKE_ON_STAND",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 8,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout+model"
+    },
+    "0xAD1D7BF5EC838174": {
+      "name": "SET_FLEEING_VEHICLES_USE_SWITCHED_OFF_NODES",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 8,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x7B3970ECBECF5106": {
+      "name": "SET_ENTITY_INITIAL_VELOCITY",
+      "namespace": "ENTITY",
+      "by": "Schrubbdiwupp",
+      "calls": 7,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x199A58B6202B1C44": {
+      "name": "GET_MAX_NUMBER_OF_LOCAL_PHOTOS",
+      "namespace": "GRAPHICS",
+      "by": "Schrubbdiwupp",
+      "calls": 7,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x13EF4B1E67AE2185": {
+      "name": "CLEAR_AREA_OF_PEDS",
+      "namespace": "MISC",
+      "by": "Schrubbdiwupp",
+      "calls": 7,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-ghidra-medium-official"
+    },
+    "0xD6344483D0CD661B": {
+      "name": "ROTATE_OBJECT",
+      "namespace": "OBJECT",
+      "by": "Schrubbdiwupp",
+      "calls": 7,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0x77F2547ADB18F370": {
+      "name": "SET_PLAYER_NOISE_MULTIPLIER",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 7,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xD47F7ED518D78418": {
+      "name": "GET_HELI_MAIN_ROTOR_HEALTH",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 7,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0xA2E21E7BB392A436": {
+      "name": "IS_AMMO_VALID",
+      "namespace": "WEAPON",
+      "by": "Schrubbdiwupp",
+      "calls": 7,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x24BA3073F323F757": {
+      "name": "GET_IS_INITIAL_LOADING_SCREEN_ACTIVE",
+      "namespace": "DLC",
+      "by": "Schrubbdiwupp",
+      "calls": 6,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0xB3184092721004CE": {
+      "name": "PROCESS_ENTITY_ATTACHMENTS",
+      "namespace": "ENTITY",
+      "by": "Schrubbdiwupp",
+      "calls": 6,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x67DFC8F39FF4422D": {
+      "name": "REQUEST_PED_VISIBILITY_TRACKING",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 6,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x7CFBFA5CE1F132D0": {
+      "name": "SET_SPECIAL_ABILITY_MULTIPLIER",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 6,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x7AE4A5CBB10B55CC": {
+      "name": "EVALUATE_PED_CARRIABLE_STRUGGLE_AVAILABLE",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 6,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0xE2890029CD45BC3A": {
+      "name": "TASK_SHARK_CIRCLE_COORD",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 6,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0xDB6F2B9CDDEE9300": {
+      "name": "ARE_PLANE_PROPELLERS_INTACT",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 6,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-ghidra-medium-official"
+    },
+    "0x8D195A833E7B9681": {
+      "name": "DOES_VEHICLE_HAVE_STUCK_VEHICLE_CHECK",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 6,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0x18E48FD30685E9FA": {
+      "name": "GET_DISPLAY_NAME_FROM_VEHICLE_MODEL",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 6,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "onlymoisties:guess | openrage:model-verified-medium"
+    },
+    "0x08DEC77710F86AAA": {
+      "name": "GET_VEHICLE_DIRT_LEVEL",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 6,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0xBAFAA7F73ED6833B": {
+      "name": "SET_DISABLE_PRETEND_OCCUPANTS",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 6,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xB7820AED37E20D40": {
+      "name": "SET_VEHICLE_NO_EXPLOSION_DAMAGE_FROM_DRIVER",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 6,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xECE8CF69D3B02227": {
+      "name": "FREEZE_MICROPHONE",
+      "namespace": "AUDIO",
+      "by": "Schrubbdiwupp",
+      "calls": 5,
+      "from": [
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x22D9B7EEC3D13712": {
+      "name": "LOCK_RADIO_STATION_TRACK_LIST",
+      "namespace": "AUDIO",
+      "by": "Schrubbdiwupp",
+      "calls": 5,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0xAC6DFA7D490B7DAE": {
+      "name": "SUPPRESS_AGITATION_EVENTS_NEXT_FRAME",
+      "namespace": "EVENT",
+      "by": "Schrubbdiwupp",
+      "calls": 5,
+      "from": [
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0x7F8ADB0301DBABC2": {
+      "name": "GET_PLAYER_DISMOUNT_TIMESTAMP",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 5,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x7E8A1661E70C1641": {
+      "name": "IS_SWITCH_READY_FOR_DESCENT",
+      "namespace": "STREAMING",
+      "by": "Schrubbdiwupp",
+      "calls": 5,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x0DBE8AFEE93E1FA1": {
+      "name": "SETTIMERA",
+      "namespace": "SYSTEM",
+      "by": "Schrubbdiwupp",
+      "calls": 5,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x0E6ECF1C245613A7": {
+      "name": "ATTACH_VEHICLE_TO_CARGOBOB",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 5,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xD7BA8774BEA96B8F": {
+      "name": "CLEAR_VEHICLE_ROUTE_HISTORY",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 5,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x219079AB3CB207EC": {
+      "name": "IS_VEHICLE_HIGH_DETAIL",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 5,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x83EC5DAEB55542D8": {
+      "name": "SET_CAN_RESPRAY_VEHICLE",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 5,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0xC4BEC4FE44FB40C6": {
+      "name": "GET_COLLISION_NORMAL_OF_LAST_HIT_FOR_ENTITY",
+      "namespace": "ENTITY",
+      "by": "Schrubbdiwupp",
+      "calls": 4,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0x9F5C8751A026B099": {
+      "name": "GET_IS_PREDATOR",
+      "namespace": "ENTITY",
+      "by": "Schrubbdiwupp",
+      "calls": 4,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x92C93F43E72CA7D7": {
+      "name": "GET_DEFAULT_SCRIPT_RENDERTARGET_RENDER_ID",
+      "namespace": "HUD",
+      "by": "Schrubbdiwupp",
+      "calls": 4,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0xEA1AD9F269938B4E": {
+      "name": "SET_ALLOW_LOCKON_TO_PED_IF_FRIENDLY",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 4,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0x6D678B0C53CF4581": {
+      "name": "SET_PED_PATH_CLIMB_COST_MODIFIER",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 4,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x5D6B73FD4A1FFE7F": {
+      "name": "STOP_PED_WEAPON_FIRING_WHEN_DROPPED",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 4,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x97A994169AF43049": {
+      "name": "GET_DEADEYE_ABILITY_DEPLETION_DELAY",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 4,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x052867662CC3A791": {
+      "name": "SET_GLOBAL_BLOCK_CAN_BE_ACCESSED",
+      "namespace": "SCRIPT",
+      "by": "Schrubbdiwupp",
+      "calls": 4,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xCE14282DFE4FBBCE": {
+      "name": "CHAL_ADD_GOAL_PROGRESS_FLOAT_BY_SCORE_ID",
+      "namespace": "STATS",
+      "by": "Schrubbdiwupp",
+      "calls": 4,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-ghidra-official"
+    },
+    "0xC3DA0D0CF636657D": {
+      "name": "SET_STREAMING",
+      "namespace": "STREAMING",
+      "by": "Schrubbdiwupp",
+      "calls": 4,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xA69487C411F10BD8": {
+      "name": "SET_ANIM_RATE",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 4,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xFDC3FF6D4426BD55": {
+      "name": "DETACH_VEHICLE_FROM_ANY_CARGOBOB",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 4,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x46BF6C6691559A1D": {
+      "name": "GET_BREAKABLE_VEHICLE_LOCK_OBJECT",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 4,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xEE4205B1CDCE0A87": {
+      "name": "GET_IS_BOAT_CAPSIZED",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 4,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x0B586D9EFBE0BE69": {
+      "name": "GET_VEHICLE_CAUSE_OF_DESTRUCTION",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 4,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0x2DD645A598C57886": {
+      "name": "PLAY_SOUND",
+      "namespace": "AUDIO",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x353680C7EFF988BE": {
+      "name": "SET_CINEMATIC_CAM_SHAKE_AMPLITUDE",
+      "namespace": "CAM",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xE43A0FAFD2A6321A": {
+      "name": "SET_GAMEPLAY_CAM_MAX_MOTION_BLUR_STRENGTH_THIS_UPDATE",
+      "namespace": "CAM",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "onlymoisties:likely | openrage:context+layout"
+    },
+    "0xC3856A76111FE6C8": {
+      "name": "DATABINDING_ADD_DATA_FLOAT",
+      "namespace": "DATABINDING",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0xAC69B7B41EFE003A": {
+      "name": "DISABLE_COMPOSITE_SHOTGUN_DECALS",
+      "namespace": "GRAPHICS",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xAC491CAF5FD9421C": {
+      "name": "SET_BINK_MOVIE_AUDIO_FRONTEND",
+      "namespace": "GRAPHICS",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x816B3FF0E9A2B799": {
+      "name": "INVENTORY_IS_INVENTORY_ITEM_EQUIPPED",
+      "namespace": "INVENTORY",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x80C6E1F184E0E32E": {
+      "name": "GET_LENGTH_OF_LITERAL_STRING",
+      "namespace": "MISC",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x1ACBD22F4F52F0C1": {
+      "name": "REMOVE_POP_MULTIPLIER_SPHERE",
+      "namespace": "MISC",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0xF6BF758C39719D5A": {
+      "name": "CLONE_PED",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "onlymoisties:likely | openrage:exe-ghidra-consensus"
+    },
+    "0x3807D83E3CB68889": {
+      "name": "GET_PED_ATTITUDE",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x79066333149CF13C": {
+      "name": "REQUEST_META_PED_COMPONENT",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0x545B9DF63BF0C37A": {
+      "name": "REQUEST_PED_VEHICLE_VISIBILITY_TRACKING",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x7BEA0023BBB4007C": {
+      "name": "GET_TIME_SINCE_PLAYER_DROVE_AGAINST_TRAFFIC",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x67F00F0822E9711A": {
+      "name": "GET_TIME_SINCE_PLAYER_DROVE_ON_PAVEMENT",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xA165B007F6008060": {
+      "name": "GET_TIME_SINCE_PLAYER_HIT_PED",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x344BA8917949F47F": {
+      "name": "GET_TIME_SINCE_PLAYER_HIT_VEHICLE",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x7C0C547C04BDE545": {
+      "name": "SET_PLAYER_CAN_LEAVE_PARACHUTE_SMOKE_TRAIL",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x7FB384F8DD8F14DF": {
+      "name": "SET_PLAYER_INVINCIBLE",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x6445CE99F491AAEC": {
+      "name": "TASK_COMBAT_PED_AT_COORDS",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x75184D8663916D1F": {
+      "name": "IS_VEHICLE_SEARCHLIGHT_ON",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x251E01C350C5B397": {
+      "name": "SET_VEHICLE_INACTIVE_DURING_PLAYBACK",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xBF8DB1700AE93DC1": {
+      "name": "SET_VEHICLE_SIREN",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x9D56A17DE82BD0C7": {
+      "name": "SET_VEHICLE_TURRET_SPEED_THIS_FRAME",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 3,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0x4F4A39ADD16BF546": {
+      "name": "LOCK_RADIO_STATION",
+      "namespace": "AUDIO",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-signature-differs"
+    },
+    "0x80EDDF9E68B3948F": {
+      "name": "SET_ANIMAL_MOOD",
+      "namespace": "AUDIO",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x40EFC0472B82B810": {
+      "name": "SET_PLAYER_ANGRY",
+      "namespace": "AUDIO",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x8F2AF5909D142522": {
+      "name": "GET_FINAL_RENDERED_CAM_FAR_CLIP",
+      "namespace": "CAM",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x480B3D4C08C4EA8E": {
+      "name": "GET_CARRIABLE_FROM_ENTITY",
+      "namespace": "ENTITY",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0x8F9A393434BD93EF": {
+      "name": "GET_LAST_ENTITY_TO_DAMAGE_ENTITY",
+      "namespace": "ENTITY",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0xBAE671650F1973DD": {
+      "name": "CLEAR_TV_CHANNEL_PLAYLIST",
+      "namespace": "GRAPHICS",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x32745BC262D684F9": {
+      "name": "DISABLE_DOWNWASH_PTFX",
+      "namespace": "GRAPHICS",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xCC2F12410497F564": {
+      "name": "DISABLE_IN_WATER_PTFX",
+      "namespace": "GRAPHICS",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xC242E7CD0E84F211": {
+      "name": "DISABLE_REGION_VFX",
+      "namespace": "GRAPHICS",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x2E0E737BE23808C2": {
+      "name": "DISABLE_VEHICLE_DISTANTLIGHTS",
+      "namespace": "GRAPHICS",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xD156EE4F49B5BE78": {
+      "name": "FORCE_PARTICLE_FX_IN_VEHICLE_INTERIOR",
+      "namespace": "GRAPHICS",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xE5F7625EAC31B93F": {
+      "name": "UI_PROMPT_SET_MANUAL_RESOLVED",
+      "namespace": "HUD",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0xF2EDD71C5A9AE9B1": {
+      "name": "GET_ROOM_KEY_FOR_GAME_VIEWPORT",
+      "namespace": "INTERIOR",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xC1E9863F280D9A9B": {
+      "name": "GET_RATIO_OF_CLOSEST_POINT_ON_LINE",
+      "namespace": "MISC",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-listed"
+    },
+    "0x62D6FDFEA82F839E": {
+      "name": "SET_CLOUD_SETTINGS_OVERRIDE",
+      "namespace": "MISC",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x670513015E5CCC78": {
+      "name": "SET_SNOW",
+      "namespace": "MISC",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x6AA98A5ECE88B9C7": {
+      "name": "IS_COMMERCE_DATA_FETCH_IN_PROGRESS",
+      "namespace": "NETWORK",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x62A9BE8131B3751D": {
+      "name": "IS_COMMERCE_DATA_VALID",
+      "namespace": "NETWORK",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x1BBE0783347BF462": {
+      "name": "NETWORK_HAVE_ONLINE_PRIVILEGES",
+      "namespace": "NETWORK",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x68F3A3FA45CE9514": {
+      "name": "NETWORK_IS_SIGNED_ONLINE",
+      "namespace": "NETWORK",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xCF8DF71A16CBEA4C": {
+      "name": "CREATE_GRAVITY_WELL",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0x809AA2B646E54C41": {
+      "name": "IS_PED_LANDING",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0x9021C1961FBF4B10": {
+      "name": "GET_LOCAL_PLAYER_AIM_STATE",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x7B0EB0FC814EBD45": {
+      "name": "GET_LOCAL_PLAYER_GAMEPAD_AIM_STATE",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x3D2CC1941DB023F0": {
+      "name": "GET_WANTED_LEVEL_RADIUS",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x2DF725BF818561D3": {
+      "name": "SET_PLAYER_PARACHUTE_SMOKE_TRAIL_COLOR",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0xCB8BC0376085ADD5": {
+      "name": "GET_SHAPE_TEST_RESULT_INCLUDING_MATERIAL",
+      "namespace": "SHAPETEST",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-listed"
+    },
+    "0x1AAAD5644BD46B02": {
+      "name": "GET_PACKED_STAT_BOOL_CODE",
+      "namespace": "STATS",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x89E617DC04FBE9CF": {
+      "name": "GET_PACKED_STAT_INT_CODE",
+      "namespace": "STATS",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xD301044DAD16B74D": {
+      "name": "GET_IDEAL_PLAYER_SWITCH_TYPE",
+      "namespace": "STREAMING",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-listed"
+    },
+    "0x41E264A6206A2CCB": {
+      "name": "SET_ALL_MAPDATA_CULLED",
+      "namespace": "STREAMING",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x31226DE2E6DC2476": {
+      "name": "GET_ITEM_INTERACTION_PROMPT_PROGRESS",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0x7B50C4B17652077A": {
+      "name": "GET_PROP_FOR_SCENARIO_POINT",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-ghidra-official"
+    },
+    "0x32EE013EC1515AEE": {
+      "name": "SET_COVER_TASK_TARGET",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0x5BC35F59B5296BF2": {
+      "name": "ARE_ALL_VEHICLE_WINDOWS_INTACT",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x73ECAFC5B85FCEBB": {
+      "name": "DOES_VEHICLE_HAVE_WEAPONS",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0x7BD652D27F35005D": {
+      "name": "SET_PLANE_TURBULENCE_MULTIPLIER",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-ghidra-medium-official"
+    },
+    "0x2CA2B25AA4F2F072": {
+      "name": "SET_TRAILER_LEGS_RAISED",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-ghidra-medium-official"
+    },
+    "0x175210AED6D16017": {
+      "name": "SET_VEHICLE_TOW_TRUCK_ARM_POSITION",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x2A22DD533106013E": {
+      "name": "EXPLODE_PROJECTILES",
+      "namespace": "WEAPON",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-ghidra-official"
+    },
+    "0x8CB2BC12796D1755": {
+      "name": "GET_MAX_AMMO_BY_TYPE",
+      "namespace": "WEAPON",
+      "by": "Schrubbdiwupp",
+      "calls": 2,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0xFB20B8A5825E7177": {
+      "name": "SET_PED_IS_DRUNK",
+      "namespace": "AUDIO",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xA5376627704B4511": {
+      "name": "SET_PED_WALLA_DENSITY",
+      "namespace": "AUDIO",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xA26E871147659F51": {
+      "name": "GET_CAM_FAR_CLIP",
+      "namespace": "CAM",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x5C1AA3DF0CD60C71": {
+      "name": "GET_FINAL_RENDERED_CAM_NEAR_CLIP",
+      "namespace": "CAM",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x56AAA4BB12ED791B": {
+      "name": "SET_CAM_SPLINE_SMOOTHING_STYLE",
+      "namespace": "CAM",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x848A876352892F16": {
+      "name": "COLLECTABLE_INCREMENT_NUM_TURNED_IN",
+      "namespace": "COLLECTABLE",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x7147EE9826BD19E9": {
+      "name": "DATABINDING_ADD_DATA_BOOL_FROM_PATH",
+      "namespace": "DATABINDING",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x0F04157E0D2A0329": {
+      "name": "GET_DISTANCE_ENTITY_TO_COORD",
+      "namespace": "ENTITY",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "onlymoisties:guess | openrage:exe-behaviour-medium"
+    },
+    "0x9FBD092A5F0B2ED2": {
+      "name": "SET_ENTITY_RENDER_SCORCHED",
+      "namespace": "ENTITY",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xDB107A3FA834D989": {
+      "name": "ADD_DECAL",
+      "namespace": "GRAPHICS",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-signature-differs"
+    },
+    "0x08659E40A09AAA6C": {
+      "name": "DOES_VEHICLE_HAVE_CREW_EMBLEM",
+      "namespace": "GRAPHICS",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0x7EA9CE4910A25596": {
+      "name": "DRAW_SPRITE_ALPHA_MODE_UV",
+      "namespace": "GRAPHICS",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage",
+        "ragengineer"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-ghidra-consensus | ragengineer:"
+    },
+    "0xFBAD8EC050374802": {
+      "name": "END_SKIDMARK_DECALS",
+      "namespace": "GRAPHICS",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x108DEA55A83574A6": {
+      "name": "REMOVE_PARTICLE_FX_FROM_ENTITY",
+      "namespace": "GRAPHICS",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0x2F40D851A5AE175E": {
+      "name": "SET_NIGHTVISION",
+      "namespace": "GRAPHICS",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0x0D96F281DFAF76C5": {
+      "name": "SET_PARTICLE_FX_LOOPED_EMITTER_SIZE",
+      "namespace": "GRAPHICS",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0xB43236C66B9511CB": {
+      "name": "CLEAR_FLOATING_HELP",
+      "namespace": "HUD",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xD46FFD61197283D9": {
+      "name": "SET_BLIP_SCALE_2D",
+      "namespace": "HUD",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-ghidra-official"
+    },
+    "0x8790E747CED66069": {
+      "name": "UI_PROMPT_SET_HOLD_MODE",
+      "namespace": "HUD",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x97EAFF1094810C75": {
+      "name": "UI_PROMPT_SET_STANDARDIZED_HOLD_MODE",
+      "namespace": "HUD",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0xD1E3705136AD7FE8": {
+      "name": "UI_PROMPT_SET_TAG",
+      "namespace": "HUD",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0x0307BB72CAD44418": {
+      "name": "ITEMDATABASE_FILLOUT_ACQUIRE_COST",
+      "namespace": "ITEMDATABASE",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0xEE2CB9F59BC22092": {
+      "name": "HAS_BULLET_IMPACTED_IN_BOX",
+      "namespace": "MISC",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x89DB83537C66BE27": {
+      "name": "IS_AREA_OCCUPIED",
+      "namespace": "MISC",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-listed"
+    },
+    "0x128B4AF1E366DE4D": {
+      "name": "IS_JAPANESE_VERSION",
+      "namespace": "MISC",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xA45AD5720492E7C4": {
+      "name": "IS_PROSPERO_VERSION",
+      "namespace": "MISC",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x12B59CE98E74147F": {
+      "name": "NETWORK_BAIL",
+      "namespace": "NETWORK",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-signature-differs"
+    },
+    "0x16F673F7EF8D8444": {
+      "name": "NETWORK_HANDLE_FROM_STRING",
+      "namespace": "NETWORK",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-ghidra-medium-official"
+    },
+    "0x022B466821EE9130": {
+      "name": "SET_ENTITY_FLAG_SUPPRESS_SHADOW",
+      "namespace": "OBJECT",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x9EA506425251CEF5": {
+      "name": "SET_PICKUP_HIDDEN_WHEN_UNCOLLECTABLE",
+      "namespace": "OBJECT",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-ghidra-medium-official"
+    },
+    "0xBA8FE47081B718C3": {
+      "name": "GIVE_PED_PICKUP_OBJECT",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x72E5B1FD17513080": {
+      "name": "IS_PED_BEING_HOGTIED",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x03F6C255F1B3A65F": {
+      "name": "IS_USING_SLIPSTREAM",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0x6210BAEAC5E57E0E": {
+      "name": "REMOVE_PED_PREFERRED_COVER_SET",
+      "namespace": "PED",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0xF4F8302A9720DDC6": {
+      "name": "CHANGE_PLAYER_PED",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xC8DE3428BE5FEAE4": {
+      "name": "GET_TIME_SINCE_LAST_DEATH",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x2914A92283CD0C67": {
+      "name": "GET_TIME_SINCE_LAST_NEAR_MISS",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0xA490FD69BDBE9F54": {
+      "name": "IS_PLAYER_FREE_FOR_AMBIENT_TASK",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x3D243633C505CAE3": {
+      "name": "SET_PLAYER_VEHICLE_DEFENSE_MODIFIER",
+      "namespace": "PLAYER",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x61911F28A157AEF7": {
+      "name": "CHAL_MISSION_ADD_GOAL_PROGRESS_INT",
+      "namespace": "STATS",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xFB5814D79144F589": {
+      "name": "STAT_SET_CHEAT_IS_ACTIVE",
+      "namespace": "STATS",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x634900612E798E5C": {
+      "name": "ENABLE_SWITCH_PAUSE_BEFORE_DESCENT",
+      "namespace": "STREAMING",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-ghidra-official"
+    },
+    "0xA927CEBDEDC50CFB": {
+      "name": "IS_SWITCH_SKIPPING_DESCENT",
+      "namespace": "STREAMING",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x2DDE16B244EC816F": {
+      "name": "IS_SWITCH_TO_MULTI_FIRSTPART_FINISHED",
+      "namespace": "STREAMING",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0x072D43FA5D8F67C2": {
+      "name": "SET_PLAYER_SWITCH_ESTABLISHING_SHOT",
+      "namespace": "STREAMING",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x4EF83194F9141FBD": {
+      "name": "SET_ANIM_FILTER",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xC5915E096167EC72": {
+      "name": "SWAP_REINS_FOR_PEDS",
+      "namespace": "TASK",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0xEFC0EC16E9C3227D": {
+      "name": "ATTACH_ENTITY_TO_CARGOBOB",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-signature-differs"
+    },
+    "0x17BBFE4ACBF7D4FB": {
+      "name": "CAN_ANCHOR_BOAT_HERE",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x8220BB95272A44A8": {
+      "name": "CLEAR_LAST_DRIVEN_VEHICLE",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x47C77FC1BD0B5A74": {
+      "name": "CREATE_PICK_UP_ROPE_FOR_CARGOBOB",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x2A6CF278FD7300BD": {
+      "name": "DETACH_VEHICLE_FROM_ANY_TOW_TRUCK",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0xCAC92F6C14265773": {
+      "name": "GET_RANDOM_VEHICLE_BACK_BUMPER_IN_SPHERE",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x067936C0C47A72C9": {
+      "name": "GET_RANDOM_VEHICLE_FRONT_BUMPER_IN_SPHERE",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x9BF5426069120B2A": {
+      "name": "GET_RANDOM_VEHICLE_IN_SPHERE",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0x295D8BE7A3545C70": {
+      "name": "GET_VEHICLE_CLASS_FROM_NAME",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0x3C606152DC93FBC2": {
+      "name": "IS_ANY_PED_RAPPELLING_FROM_HELI",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0x2A3EF9B7C56C783A": {
+      "name": "IS_RECIPE_AVAILABLE_FOR_VEHICLE",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 1
+    },
+    "0xAC4B03AA1BBE659C": {
+      "name": "IS_VEHICLE_ON_FIRE",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xB556764C21EF8306": {
+      "name": "REMOVE_PICK_UP_ROPE_FOR_CARGOBOB",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0x0A928622DD3031B6": {
+      "name": "SET_DISABLE_TURRET_MOVEMENT",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xC4FFB93352332618": {
+      "name": "SET_FORKLIFT_FORK_HEIGHT",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0xC29302BCC12E9057": {
+      "name": "SET_HELI_RESIST_TO_EXPLOSION",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xB4CE654F54B6E26B": {
+      "name": "SET_PICKUP_ROPE_LENGTH_FOR_CARGOBOB",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0xBD1954EDD1219FC6": {
+      "name": "SET_VEHICLE_ALLOW_NO_PASSENGERS_LOCKON",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x10BB3CFC3250A9D5": {
+      "name": "SET_VEHICLE_DAMAGE_SCALES",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:context+layout"
+    },
+    "0x039B66B0C22181AA": {
+      "name": "SET_VEHICLE_DOOR_OPEN_FOR_PATHFINDER",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list"
+    },
+    "0xDC8C912209CD9763": {
+      "name": "SET_VEHICLE_EXTENDED_REMOVAL_RANGE",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified"
+    },
+    "0xB355AA74DF65D1B5": {
+      "name": "SET_VEHICLE_TURNS_TO_FACE_COORD",
+      "namespace": "VEHICLE",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0xECA8AB6AC51AEF1F": {
+      "name": "REQUEST_WEAPON_HIGH_DETAIL_MODEL",
+      "namespace": "WEAPON",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    },
+    "0x2D1DB6A23A7663B3": {
+      "name": "SET_PED_DROPS_WEAPON",
+      "namespace": "WEAPON",
+      "by": "Schrubbdiwupp",
+      "calls": 1,
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:model-verified-medium"
+    }
+  },
+  "community_not_taken": {
+    "0x14E5F2782BB15189": {
+      "name": "RETURN_TRAIN_INFO_FROM_HANDLE",
+      "by": "Schrubbdiwupp",
+      "why": "it restores a vehicle's condition and deformation (client/dentrestore.h follows it, docs/ENGINE-ADDRESSES.md), not RETURN_TRAIN_INFO_FROM_HANDLE",
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0xD55E176AFBCE32A7": {
+      "name": "TASK_HOGTIEABLE",
+      "by": "Schrubbdiwupp",
+      "why": "its handler builds TASK_CLIMB in mode 3, the game's own jump (client/vimp.cpp runs it for a copy's jump), not TASK_HOGTIEABLE",
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
+    },
+    "0x6C140CF048131153": {
+      "name": "CLEAR_VEHICLE_TASKS",
+      "by": "Schrubbdiwupp",
+      "why": "_CLEAR_VEHICLE_TASKS (0x7283AAD6EBE439B3) already gives scripts ClearVehicleTasks; this name would hide it and change what existing scripts call",
+      "from": [
+        "onlymoisties",
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:exe-behaviour+list-medium"
+    },
+    "0x147BAA06E0592E15": {
+      "name": "CLOSE_PATROL_ROUTE",
+      "by": "Schrubbdiwupp",
+      "why": "it closes the 3D vertical list menu opened by OPEN_LIST_MENU_AT_COORDS (tested in game on build 1.0.2.1; rage.tools also names it _CLOSE_LIST_MENU), not CLOSE_PATROL_ROUTE",
+      "from": [
+        "openrage"
+      ],
+      "via": "nothgm",
+      "source_confidence": "openrage:layout"
     }
   }
 }

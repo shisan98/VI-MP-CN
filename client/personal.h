@@ -479,7 +479,8 @@ struct State {
     float engine = -1, body = -1;  // the vehicle's health, 0 to 1000 (-1: on foot)
     int hour = 0, minute = 0;
     uint32_t weatherHash = 0;
-    bool voiceOn = false, talking = false, voiceOpen = false;
+    bool voiceOn = false, talking = false;
+    std::string voiceMode = "ptt";
     float voiceRange = 0;
     bool paused = false;
 };
@@ -516,7 +517,7 @@ inline std::string stateJson(const State& s) {
     o += ",\"time\":{\"hour\":" + std::to_string(s.hour) + ",\"minute\":" + std::to_string(s.minute) + "}";
     o += ",\"weather\":" + (w.empty() ? std::string("null") : "\"" + w + "\"") + ",\"weatherHash\":" + std::to_string(s.weatherHash);
     o += ",\"voice\":{\"on\":" + std::string(s.voiceOn ? "true" : "false") + ",\"talking\":" + (s.talking ? "true" : "false") +
-         ",\"mode\":\"" + (s.voiceOpen ? "open" : "ptt") + "\",\"range\":" + jsonNumber(s.voiceRange, 1) + "}";
+         ",\"mode\":\"" + s.voiceMode + "\",\"range\":" + jsonNumber(s.voiceRange, 1) + "}";
     o += ",\"paused\":" + std::string(s.paused ? "true" : "false") + "}";
     return o;
 }

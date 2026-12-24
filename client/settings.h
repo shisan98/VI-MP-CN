@@ -7,6 +7,9 @@
 // The voice rows pick the microphone and the speakers (Windows' list, read again each time the menu opens),
 // show the microphone's level live, let you hear yourself and play a test chime: no server needed.
 //
+// A Servers page (lobby.h) lists the saved and public servers: Enter twice on one restarts the game on it. Offline,
+// the menu opens there by itself once the world is up.
+//
 // A second page (Tab, Page Up/Down, or the pad's shoulder buttons) holds the test and debug switches: the sync,
 // combat, weapon, vehicle, outfit and connection keys of vimp.ini that take effect while playing. A few that only
 // count when the game starts are there too, marked "restart": changing one only writes vimp.ini.
@@ -58,10 +61,6 @@ std::vector<Choice> numbers(std::initializer_list<float> vs, const std::function
 
 std::string percent(float v) { return std::to_string(static_cast<int>(std::lround(v * 100))) + "%"; }
 std::string metresLabel(float v) { return std::to_string(static_cast<int>(v)) + " m"; }
-std::string msLabel(float v) {
-    int ms = static_cast<int>(std::lround(v));
-    return ms == 0 ? "0 ms (as reported)" : (ms > 0 ? "+" : "") + std::to_string(ms) + " ms";
-}
 
 Opt toggle(const char* key, const char* group, const char* label, const char* hint, bool* flag,
            std::function<void(bool)> after = nullptr) {
@@ -159,7 +158,7 @@ void voiceRows(std::vector<Opt>& o) {
         m.get = [] { return std::string(); };
         m.set = [](const std::string&) {};
         m.meter = [] { return g_voiceOn ? kit::micMeter(g_voice.micLevel.load()) : 0.0f; };
-        m.mark = [] { return g_cfg.voiceOpen ? kit::micMeter(g_cfg.vadLevel) : -1.0f; };
+        m.mark = [] { return g_cfg.voiceMode == voice::Mode::Open ? kit::micMeter(g_cfg.vadLevel) : -1.0f; };
         o.push_back(m);
     }
     {
@@ -167,7 +166,7 @@ void voiceRows(std::vector<Opt>& o) {
               {{"1", "On"}, {"0", "Off"}}, true, false};
         h.transient = true;
         h.get = [] { return std::string(g_voice.monitor.load() ? "1" : "0"); };
-        h.set = [](const std::string& v) { g_voice.monitor = v != "0"; };
+        h.set = [](const std::string& v) { g_voice.monitor = !g_voice.listenOnly() && v != "0"; };
         o.push_back(h);
     }
     {
@@ -184,35 +183,77 @@ std::string secondsLabel(float v) { return v == 0 ? "Never" : std::to_string(sta
 
 // Weapon keys: the letter, or none.
 Opt keyRow(const char* key, const char* group, const char* label, const char* hint, int* vk) {
-    Opt o{key, group, label, hint, {{"none", "None"}, {"E", "E"}, {"F", "F"}, {"G", "G"}, {"Q", "Q"}, {"X", "X"}, {"Z", "Z"}}, false, false};
-    o.get = [vk] {
-        if (!*vk) return std::string("none");
-        if ((*vk >= '0' && *vk <= '9') || (*vk >= 'A' && *vk <= 'Z')) return std::string(1, static_cast<char>(*vk));
-        return keyName(*vk);
-    };
+    Opt o{key, group, label, hint, {{"none", "None"}, {"B", "B"}, {"E", "E"}, {"F", "F"}, {"G", "G"}, {"Q", "Q"}, {"X", "X"}, {"Z", "Z"}}, false, false};
+    o.get = [vk] { return keyIniName(*vk); };
     o.set = [vk](const std::string& v) { *vk = keyByName(v); };
     o.page = 1;
     return o;
+}
+
+extern int g_menuKey;  // below
+
+// A key's label in the menu: "Caps Lock" for CAPSLOCK and the like; letters and F keys as they are.
+std::string keyLabel(const std::string& n) {
+    if (n == "none") return "None";
+    if (n == "CAPSLOCK") return "Caps Lock";
+    if (n == "LALT") return "Left Alt";
+    if (n == "UP" || n == "DOWN" || n == "LEFT" || n == "RIGHT") return std::string(1, n[0]) + chatcmd::lower(n.substr(1)) + " arrow";
+    return n;
+}
+
+// A key on the settings page (group Keys), applied at once: `names` are its choices as vimp.ini writes them; one the
+// player set by hand stays a choice. `none` among them lets it be turned off; else a key that is not one is ignored.
+Opt keyOpt(const char* key, const char* label, const char* hint, int* vk, std::vector<std::string> names) {
+    std::vector<Choice> ch;
+    bool noneOk = false;
+    for (const std::string& n : names) {
+        ch.push_back({n, keyLabel(n)});
+        noneOk = noneOk || n == "none";
+    }
+    Opt o{key, "Keys", label, hint, ch, false, false};
+    o.get = [vk] { return keyIniName(*vk); };
+    o.set = [vk, noneOk](const std::string& v) {
+        int k = keyByName(v);
+        if (k || noneOk) *vk = k;
+    };
+    o.refresh = [ch](Opt& self) {
+        self.choices = ch;
+        std::string cur = self.get();
+        bool have = false;
+        for (auto& c : ch) have = have || c.value == cur;
+        if (!have) self.choices.insert(self.choices.begin(), {cur, keyLabel(cur)});
+    };
+    o.refresh(o);
+    return o;
+}
+
+// The game's keys, on the settings page. console_key and big_map_key are read when the game starts.
+void keyRows(std::vector<Opt>& o) {
+    o.push_back(keyOpt("chat_key", "Open the chat", "Enter, or a letter if you prefer.", &ui::g_chatKey, {"Enter", "T", "Y", "U"}));
+    o.push_back(keyOpt("players_key", "Player list", "Shows and hides the list of players.", &ui::s.listKey, {"F3", "F1", "F12", "P"}));
+    o.push_back(keyOpt("voice_key", "Push to talk", "Held to talk, when Talk is push to talk.", &g_cfg.voiceKey, {"N", "CAPSLOCK", "LALT", "B", "Z"}));
+    o.push_back(keyOpt("menu_key", "This menu", "Opens and closes these settings.", &g_menuKey, {"F2", "F1", "F12"}));
+    o.push_back(keyOpt("debug_key", "Debug panel", "Shows and hides the debug panel, when it is on.", &g_cfg.debugKey, {"F11", "F12", "F1"}));
+    o.push_back(keyOpt("scoreboard_key", "Scoreboard", "Held to show the scoreboard.", &g_cfg.scoreboardKey, {"F4", "F1", "F12", "none"}));
+    o.push_back(keyOpt("map_key", "Minimap", "Brings the game's minimap up for a few seconds.", &g_cfg.mapKey, {"DOWN", "UP", "LEFT", "RIGHT", "none"}));
+    Opt c = restartRow("console_key", "Keys", "Console", "Opens the F8 console. Takes effect when the game starts again.", "F8",
+                       {{"F8", "F8"}, {"F1", "F1"}, {"F12", "F12"}});
+    c.page = 0;
+    o.push_back(c);
+    Opt m = restartRow("big_map_key", "Keys", "Big map", "Opens the game's map (game 1.0.2.1). Takes effect when the game starts again.", "none",
+                       {{"none", "None"}, {"M", "M"}});
+    m.page = 0;
+    o.push_back(m);
 }
 
 // The debug and tests page. Each row's key is read by vimp.cpp once at start into g_cfg, and used where it counts:
 // changing g_cfg here is enough, unless `apply` says what else to do.
 void debugRows(std::vector<Opt>& o) {
     const char* P = "Players and world";
-    o.push_back(dtoggle("player_blips", P, "Player blips", "A blip on every other player's copy (minimap and map).",
-                        &g_cfg.playerBlips, [] { pblips::apply(); }));
     o.push_back(dtoggle("players_only", P, "Players only", "None of the game's own people or traffic.", &g_cfg.playersOnly,
                         [] { if (g_cfg.playersOnly) population::emptyWorld(); }));
     o.push_back(dtoggle("empty_world", P, "Empty world", "No people, traffic or parked cars over the whole map (with players_only=1).",
                         &g_cfg.emptyWorld, [] { if (g_cfg.playersOnly) population::emptyWorld(); }));
-    {
-        Opt m{"interp", P, "Interpolation", "Hermite: copies move on a curve between poses. Linear: straight lines.",
-              {{"hermite", "Hermite"}, {"linear", "Linear"}}, false, false};
-        m.get = [] { return std::string(g_cfg.interpHermite ? "hermite" : "linear"); };
-        m.set = [](const std::string& v) { g_cfg.interpHermite = v != "linear"; };
-        m.page = 1;
-        o.push_back(m);
-    }
     o.push_back(dtoggle("world_sync", P, "Server's clock and weather", "The time and weather the server says, the same for everyone.",
                         &g_cfg.worldSync, [] { if (g_cfg.worldSync) wsync::hello(); }));
     o.push_back(dtoggle("explosion_sync", P, "Explosions", "Explosions in your game are shown in the others' games, and theirs in yours.",
@@ -223,7 +264,6 @@ void debugRows(std::vector<Opt>& o) {
     o.push_back(modes("damage_by_me", C, "Damage by me", "Which drops of a copy's health are ours.",
                       &g_cfg.damageByMe, {{"0", "0: as before"}, {"1", "1: record or shot"}, {"2", "2: record only"}}));
     o.push_back(dtoggle("damage_sync", C, "Damage sync", "Health a copy loses to us goes to its player.", &g_cfg.damageSync));
-    o.push_back(dtoggle("melee_sync", C, "Melee sync", "Another player's punches played with the game's fighting.", &g_cfg.meleeSync));
     o.push_back(dtoggle("melee_blame", C, "Melee blame", "A copy in reach that loses health while you fight: your blow.", &g_cfg.meleeBlame));
     o.push_back(modes("melee_react", C, "Melee react", "A blow taken is felt: a cry and a small push.", &g_cfg.meleeReact,
                       {{"1", "On"}, {"0", "Off"}}));
@@ -235,24 +275,20 @@ void debugRows(std::vector<Opt>& o) {
     o.push_back(dtoggle("shot_sync", C, "Shot sync", "Other players' shots fire a harmless bullet from their copy.", &g_cfg.shotSync));
     o.push_back(dtoggle("shot_vehicle", C, "Drive-by shots", "Shots from a car are shown too.", &g_cfg.shotVehicle));
     o.push_back(dtoggle("aim_sync", C, "Aim sync", "A copy raises its weapon while its player aims.", &g_cfg.aimSync));
-    o.push_back(dtoggle("shot_task", C, "Shot task", "An aiming copy fires with the weapon task (animation, flash).", &g_cfg.shotTask));
     o.push_back(dtoggle("death_sync", C, "Death sync", "A player's death kills their copy here.", &g_cfg.deathSync));
 
     const char* W = "Weapons";
-    o.push_back(dtoggle("weapon_give", W, "Weapon give", "The weapon another player holds is given to their copy.", &g_cfg.weaponGive));
-    o.push_back(dtoggle("weapon_give_internal", W, "Weapon give, second way",
-                        "When the inventory refuses a weapon, it is given another way.", &g_cfg.weaponGiveInternal));
-    o.push_back(dtoggle("weapon_drop_sync", W, "Weapon drops", "Dropped weapons lie on the ground for everyone.", &g_cfg.weaponDropSync,
-                        [] { if (g_cfg.weaponDropSync) drops::hello(); else drops::reset(); }));
-    o.push_back(dtoggle("weapon_drop_on_death", W, "Drop on death", "When you die, the weapon you held is dropped.", &g_cfg.weaponDropOnDeath));
     o.push_back(keyRow("weapon_drop_key", W, "Drop key", "Lets the weapon in hand go.", &g_cfg.weaponDropKey));
     o.push_back(keyRow("weapon_pickup_key", W, "Pick up key", "Picks up a weapon on the ground near you.", &g_cfg.weaponPickupKey));
+    o.push_back(dtoggle("body_weapons", W, "Weapons on the body", "Carried weapons show on the copy's back and hips.", &g_cfg.bodyWeapons));
+    o.push_back(keyRow("point_key", W, "Point key", "Held to point where the camera looks.", &g_cfg.pointKey));
 
     const char* V = "Vehicles";
     o.push_back(keyRow("passenger_key", V, "Passenger key", "Gets you into the nearest car's free passenger seat.", &g_cfg.passengerKey));
     o.push_back(dtoggle("veh_wreck", V, "Wrecks", "A car that blows up in its driver's game blows up in yours.", &g_cfg.vehWreck));
     o.push_back(dtoggle("car_park", V, "Parked cars stay", "A car you leave behind stays in everyone's game.", &g_cfg.carPark));
-    o.push_back(dtoggle("veh_siren", V, "Sirens", "Send the siren and fit police parts on copies.", &g_cfg.vehSiren));
+    o.push_back(modes("car_copies_max", V, "Car copies at most", "The most cars of other players made at once; the farthest wait.", &g_cfg.carCopiesMax,
+                      {{"16", "16"}, {"32", "32"}, {"64", "64"}, {"96", "96"}, {"128", "128"}}));
     o.push_back(dtoggle("veh_parts", V, "Vehicle damage", "Doors, tyres, windows, body and engine health.", &g_cfg.vehParts));
     o.push_back(dtoggle("veh_burnout", V, "Burnouts", "Burnouts shown on copies.", &g_cfg.vehBurnout));
 
@@ -280,7 +316,6 @@ void debugRows(std::vector<Opt>& o) {
         c.page = 1;
         o.push_back(c);
     }
-    o.push_back(dtoggle("conn_lost_quit", N, "Close the game", "When the countdown ends, the game closes.", &g_cfg.connLostQuit));
 
     const char* L = "Logs";
     o.push_back(restartRow("prompt_debug", L, "Prompt log", "In vimp.log, why each resource prompt is drawn or not.", "0",
@@ -294,45 +329,54 @@ std::vector<Opt>& opts() {
     if (!o.empty()) return o;
     o.push_back(toggle("debug", "Interface", "Debug panel", "The network and sync panel, top left, and the world marks.",
                        &g_cfg.debug, [](bool on) { if (on) g_debugShown = true; }));
-    o.push_back(toggle("tags", "Interface", "Name tags", "Names, health and state over other players.", &g_cfg.tags));
     o.push_back(number("tag_range", "Interface", "Name tag distance", "Players further away get no tag.", &ui::s.tagRange,
                        numbers({50, 100, 150, 250, 500}, metresLabel)));
-    o.push_back(number("tag_lead_ms", "Interface", "Name tag timing",
-                       "Turn the camera: if the tags trail their players, raise it; if they run ahead, lower it.",
-                       &ui::s.leadMs, numbers({-100, -67, -33, 0, 17, 33, 50, 67, 100, 133}, msLabel)));
-    o.push_back(toggle("players_list", "Interface", "Player list", "Top right; its key shows and hides it.", &ui::s.list,
-                       [](bool on) { if (on) ui::g_listShown = true; }));
-    o.push_back(toggle("notices", "Interface", "Notices", "When the link drops or comes back, and for drops.",
-                       &ui::s.notices));
-    o.push_back(toggle("chat", "Interface", "Text chat", "Off: no chat lines and Enter does nothing.", &ui::g_chatOn));
-    {
-        Opt c{"chat_style", "Interface", "Chat look", "New: plates, wrapped lines, times and commands. Classic: as before.",
-              {{"new", "New"}, {"classic", "Classic"}}, false, false};
-        c.get = [] { return std::string(ui::g_chatNew ? "new" : "classic"); };
-        c.set = [](const std::string& v) { ui::g_chatNew = v != "classic"; };
-        o.push_back(c);
-    }
     o.push_back(toggle("disable_phone", "Interface", "Game phone off",
                        "On: the game's phone does not open (INPUT_PHONE disabled, and the T key kept from the game).",
                        &g_phoneOff));
     o.push_back(number("ui_scale", "Interface", "Interface size", "Everything VI:MP draws, bigger or smaller.", &ui::s.scale,
                        numbers({0.75f, 0.9f, 1, 1.1f, 1.25f, 1.5f}, percent)));
-    o.push_back(toggle("voice", "Voice", "Voice chat", "Off: you neither hear nor are heard.", &g_cfg.voice, [](bool on) {
-        if (on && !g_voiceOn) voiceStart();
-    }));
     {
-        Opt m{"voice_mode", "Voice", "Talk", "", {{"ptt", "Push to talk"}, {"open", "Open microphone"}}, false, false};
-        static std::string hint = "Push to talk: hold " + keyName(g_cfg.voiceKey) + ". Open: whenever the microphone hears you.";
+        // The player's own switch; voiceFollowResources opens the microphone within a second, if a resource uses voice.
+        Opt v = toggle("voice", "Voice", "Voice chat", "Off: you neither hear nor are heard.", &g_cfg.voice);
+        v.refresh = [](Opt& self) {
+            bool here = g_myId < 0 || voice::scripted().active;
+            self.hint = here ? "Off: you neither hear nor are heard."
+                             : "No resource on this server uses voice chat (voice, pma-voice...). Your settings stay for the next.";
+        };
+        o.push_back(v);
+    }
+    {
+        Opt m{"voice_mode", "Voice", "Talk", "", {{"ptt", "Push to talk"}, {"open", "Open microphone"}, {"listen", "Listen only"}}, false, false};
+        static std::string hint = "Push to talk: hold " + keyName(g_cfg.voiceKey) + ". Open: when you speak. Listen only: never open the microphone.";
         m.hint = hint.c_str();
-        m.get = [] { return std::string(g_cfg.voiceOpen ? "open" : "ptt"); };
-        m.set = [](const std::string& v) { g_cfg.voiceOpen = v == "open"; };
+        m.get = [] { return std::string(voice::modeName(g_cfg.voiceMode)); };
+        m.set = [](const std::string& v) {
+            auto next = voice::parseMode(v);
+            const bool devicesChange = (g_cfg.voiceMode == voice::Mode::Listen) != (next == voice::Mode::Listen);
+            g_cfg.voiceMode = next;
+            if (devicesChange && g_voiceOn) { voiceStop(); voiceStart(); }
+        };
         o.push_back(m);
     }
     o.push_back(number("voice_volume", "Voice", "Voice volume", "How loud the others are.", &g_cfg.voiceVolume,
                        numbers({0, 0.25f, 0.5f, 0.75f, 1, 1.25f, 1.5f, 2}, percent)));
     o.push_back(number("mic_gain", "Voice", "Microphone gain", "How loud you are to the others.", &g_cfg.micGain,
                        numbers({0.5f, 0.75f, 1, 1.5f, 2, 3}, percent)));
+    {
+        Opt l = modes("chat_lines", "Interface", "Chat lines", "Lines of chat shown while you are not typing.", &ui::g_chatLines,
+                      {{"3", "3"}, {"5", "5"}, {"7", "7"}, {"10", "10"}, {"15", "15"}});
+        l.set = [](const std::string& v) { ui::g_chatLines = std::clamp(std::atoi(v.c_str()), 1, 30); };
+        l.page = 0;
+        o.push_back(l);
+        Opt t = modes("chat_lines_typing", "Interface", "Chat lines while typing", "Lines of chat shown while you type.",
+                      &ui::g_chatLinesTyping, {{"8", "8"}, {"12", "12"}, {"16", "16"}, {"20", "20"}, {"30", "30"}});
+        t.set = [](const std::string& v) { ui::g_chatLinesTyping = std::clamp(std::atoi(v.c_str()), 1, 40); };
+        t.page = 0;
+        o.push_back(t);
+    }
     voiceRows(o);
+    keyRows(o);
     debugRows(o);
     return o;
 }
@@ -492,9 +536,18 @@ void watch(uint64_t now) {
 
 // ---- the menu -------------------------------------------------------------------------------------------
 bool g_open = false;
-int g_page = 0;           // 0 settings, 1 debug and tests
-int g_sels[2] = {0, 0};   // the chosen row of each page, an index into rows(page)
-const char* kPageTitle[2] = {"设置", "调试 · 测试"};
+// Pages: 0 settings, 1 debug and tests (the rows of opts()), 2 servers (lobby.h). Tab goes servers, settings, debug.
+constexpr int kServers = 2;
+int g_page = 0;
+int g_sels[3] = {0, 0, 0};  // the chosen row of each page: an index into rows(page), or into serverRows()
+const char* kPageTitle[3] = {"设置", "调试 · 测试", "服务器"};
+int nextPage(int p) { return p == kServers ? 0 : p == 0 ? 1 : kServers; }
+
+// The Servers page: Refresh, then the servers in the order lobby.h keeps them.
+std::vector<serverlist::Server> serverRows() {
+    std::lock_guard<std::mutex> lk(lobby::g_mu);
+    return lobby::g_list;
+}
 
 // The rows of a page, as indexes into opts().
 std::vector<int> rows(int page) {
@@ -518,9 +571,28 @@ void close(DWORD key) {
 }
 
 void change(int dir) {
+    if (g_page == kServers) {
+        if (dir < 0) return;
+        int sel = g_sels[kServers];
+        if (sel == 0) {
+            lobby::refresh();
+            return;
+        }
+        std::vector<serverlist::Server> list = serverRows();
+        if (sel - 1 < static_cast<int>(list.size())) lobby::press(list[static_cast<size_t>(sel - 1)], g_now);
+        return;
+    }
     std::vector<int> r = rows(g_page);
-    if (r.empty()) return;
-    Opt& o = opts()[r[std::clamp(g_sels[g_page], 0, static_cast<int>(r.size()) - 1)]];
+    const auto resourceRows = g_page == 0 ? scripts::settingRows() : std::vector<resource_settings::Row>{};
+    const int count = static_cast<int>(r.size() + resourceRows.size());
+    if (!count) return;
+    const int selected = std::clamp(g_sels[g_page], 0, count - 1);
+    if (selected >= static_cast<int>(r.size())) {
+        g_status = scripts::toggleSetting(resourceRows[selected - r.size()].id) ? "Change queued" : "Change failed";
+        g_statusAt = g_now;
+        return;
+    }
+    Opt& o = opts()[r[selected]];
     if (o.button) {
         o.set(o.choices[0].value);
         logf("settings: %s", o.key);
@@ -544,28 +616,40 @@ void change(int dir) {
     g_statusAt = g_now;
 }
 
+void openMenu(int page) {
+    g_open = true;
+    ui::g_menuOpen = true;
+    g_status.clear();
+    g_page = page;
+    for (auto& o : opts())
+        if (o.refresh) o.refresh(o);
+    // The server list is read again when it is a minute old.
+    if (page == kServers && (!lobby::g_readAt || GetTickCount64() - lobby::g_readAt > 60000)) lobby::refresh();
+}
+
 void onKey(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
+    // In-game pages: a page holding the keyboard gets the keys, not us (the page window in front
+    // used to keep them from the game's window).
+    if (!isUp && nui::keyboardTaken()) return;
     if (isUp) {
         if (g_closingKey && key == g_closingKey) { g_closingKey = 0; g_holdFrames = 10; }
         return;
     }
     if (g_closingKey) return;
     if (!g_open) {
-        if (static_cast<int>(key) == g_menuKey && !wasDown && !ui::g_typing && !ui::g_consoleOpen) {
-            g_open = true;
-            ui::g_menuOpen = true;
-            g_status.clear();
-            for (auto& o : opts())
-                if (o.refresh) o.refresh(o);
-        }
+        // Offline (lobby.h) it opens on the servers; in a server, on the settings as before.
+        if (static_cast<int>(key) == g_menuKey && !wasDown && !ui::g_typing && !ui::g_consoleOpen) openMenu(lobby::g_on ? kServers : 0);
         return;
     }
-    int n = static_cast<int>(rows(g_page).size());
+    int n = g_page == kServers ? static_cast<int>(serverRows().size()) + 1 : static_cast<int>(rows(g_page).size());
+    if (g_page == 0) n += static_cast<int>(scripts::settingRows().size());
     int& sel = g_sels[g_page];
+    if (n) sel = std::clamp(sel, 0, n - 1);
     if ((static_cast<int>(key) == g_menuKey && !wasDown) || key == VK_ESCAPE || key == VK_GAMEPAD_B) close(key);
     else if (key == VK_TAB || key == VK_NEXT || key == VK_PRIOR || key == VK_GAMEPAD_LEFT_SHOULDER || key == VK_GAMEPAD_RIGHT_SHOULDER) {
-        g_page = 1 - g_page;
+        g_page = nextPage(g_page);
         g_status.clear();
+        if (g_page == kServers && (!lobby::g_readAt || GetTickCount64() - lobby::g_readAt > 60000)) lobby::refresh();
     } else if (n == 0) return;
     else if (key == VK_UP || key == VK_GAMEPAD_DPAD_UP) sel = (sel + n - 1) % n;
     else if (key == VK_DOWN || key == VK_GAMEPAD_DPAD_DOWN) sel = (sel + 1) % n;
@@ -574,10 +658,7 @@ void onKey(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
 }
 
 void load() {
-    std::string k = iniString("menu_key", "F2");
-    int fnum = (k.size() > 1 && (k[0] == 'F' || k[0] == 'f')) ? std::atoi(k.c_str() + 1) : 0;
-    if (fnum >= 1 && fnum <= 24) g_menuKey = VK_F1 + fnum - 1;
-    else if (k.size() == 1 && std::isalnum(static_cast<unsigned char>(k[0]))) g_menuKey = std::toupper(static_cast<unsigned char>(k[0]));
+    if (int vk = keyByName(iniString("menu_key", "F2"))) g_menuKey = vk;
     readAll();
     keyboardHandlerRegister(onKey);
     logf("settings: menu on %s, %zu rows, watching %s", keyName(g_menuKey).c_str(), opts().size(), iniPath().c_str());
@@ -594,6 +675,10 @@ void frame(uint64_t now) {
             o.due = false;
             o.apply();
         }
+    if (lobby::g_wantMenu) {
+        lobby::g_wantMenu = false;
+        if (!g_open && !ui::g_typing && !ui::g_consoleOpen) openMenu(kServers);
+    }
     if (!g_open) {
         if (g_closingKey || g_holdFrames > 0) {
             blockGameInput(VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV);
@@ -607,8 +692,28 @@ void frame(uint64_t now) {
     kit::MenuView v;
     v.keyName = keyName(g_menuKey);
     v.title = kPageTitle[g_page];
-    v.pages = std::string("TAB ") + kPageTitle[1 - g_page];
-    v.sel = g_sels[g_page];
+    v.pages = std::string("TAB ") + kPageTitle[nextPage(g_page)];
+    if (g_page == kServers) {
+        std::vector<serverlist::Server> list = serverRows();
+        v.sel = g_sels[kServers] = std::clamp(g_sels[kServers], 0, static_cast<int>(list.size()));
+        v.status = lobby::status(now);
+        kit::MenuRow refresh;
+        refresh.label = lobby::g_on ? "Offline: pick a server to play on" : "Playing on " + g_cfg.server;
+        refresh.value = "Refresh";
+        refresh.button = true;
+        refresh.hint = "Enter twice on a server: the game restarts on it";
+        v.rows.push_back(refresh);
+        for (const auto& s : list) {
+            kit::MenuRow r;
+            r.group = s.group == "saved" ? "SAVED" : "PUBLIC";
+            r.label = serverlist::title(s);
+            r.value = s.official ? "official · " + serverlist::value(s) : serverlist::value(s);
+            r.hint = s.addr;
+            v.rows.push_back(r);
+        }
+        kit::menu(v);
+        return;
+    }
     if (!g_status.empty() && now - g_statusAt < 2500) v.status = g_status;
     for (int at : rows(g_page)) {
         Opt& o = opts()[at];
@@ -626,6 +731,20 @@ void frame(uint64_t now) {
         r.button = o.button;
         v.rows.push_back(r);
     }
+    if (g_page == 0) {
+        for (const auto& setting : scripts::settingRows()) {
+            kit::MenuRow r;
+            r.group = "Resource: " + setting.resource;
+            r.label = setting.label;
+            r.hint = "Saved for this resource on this device.";
+            r.toggle = setting.value ? 1 : 0;
+            r.plain = true;
+            v.rows.push_back(std::move(r));
+        }
+    }
+    if (!v.rows.empty()) g_sels[g_page] = std::clamp(g_sels[g_page], 0, static_cast<int>(v.rows.size()) - 1);
+    else g_sels[g_page] = 0;
+    v.sel = g_sels[g_page];
     kit::menu(v);
 }
 

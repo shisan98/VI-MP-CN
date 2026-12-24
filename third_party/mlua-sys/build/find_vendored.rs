@@ -37,9 +37,18 @@ pub fn probe_lua() {
         "GLM_FORCE_INLINE",
         "GLM_FORCE_Z_UP",
         "GLM_FORCE_DEFAULT_ALIGNED_GENTYPES",
-        "GLM_FORCE_SSE2",
     ] {
         b.define(d, None);
+    }
+    // FiveM builds its Lua with GLM's SSE2 code, which only x86 has (emmintrin.h): a server built for arm64 (the
+    // linux-arm64 archive) failed there. Elsewhere GLM's plain C++, without intrinsics.
+    match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("x86") | Ok("x86_64") => {
+            b.define("GLM_FORCE_SSE2", None);
+        }
+        _ => {
+            b.define("GLM_FORCE_PURE", None);
+        }
     }
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows" {
         b.define("LUA_USE_LONGJMP", None);

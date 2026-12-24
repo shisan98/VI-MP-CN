@@ -17,14 +17,15 @@ constexpr uint32_t kPistol = 0x1B06D571, kUnarmed = 0x5595784F;
 // A copy in a pretend game.
 struct Stub : combat::CopyView {
     int hp = 200;
-    bool byMe = false, byCar = false, refuseSet = false;
+    bool byMe = false, byCar = false, byOther = false, refuseSet = false;
     float at[3] = {5, 0, 0};
     int sets = 0;
     bool health(int& h) override { h = hp; return true; }
     bool dead() override { return hp <= 0; }
     bool damagedByMe() override { return byMe; }
     bool damagedByMyCar() override { return byCar; }
-    void clearDamage() override { byMe = byCar = false; }
+    bool damagedByOther() override { return byOther; }
+    void clearDamage() override { byMe = byCar = byOther = false; }
     void setHealth(int h) override {
         if (refuseSet) return;
         hp = h;
@@ -400,6 +401,26 @@ void meleeFights() {
         check(l.damage == 0 && l.unconfirmed == 25, "a drop well after the fight is not ours");
     }
     {
+        // Three in a brawl: another player's copy hits this one while we fight beside it.
+        Stub g;
+        g.at[0] = 1.5f;
+        combat::Blame b;
+        b.note(0, fighting(0, 0));
+        combat::HealthTrack t;
+        t.update(g, cfg, b, 200, false, 0);
+        g.hurt(25);
+        g.byOther = true;
+        combat::Outcome o = t.update(g, cfg, b, 200, false, 50);
+        o.damage += t.update(g, cfg, b, 200, false, 50 + combat::kHitSumMs).damage;
+        check(o.damage == 0 && o.unconfirmed == 25, "a blow the record puts on another copy is not ours");
+        check(g.hp == 200, "and the copy is put back");
+        g.hurt(25, true);
+        g.byOther = true;
+        o = t.update(g, cfg, b, 200, false, 400);
+        o = t.update(g, cfg, b, 200, false, 400 + combat::kHitSumMs);
+        check(o.damage == 25 && o.recorded, "one the record puts on us too is ours");
+    }
+    {
         combat::Config off = cfg;
         off.meleeBlame = false;
         Stub g;
@@ -427,7 +448,29 @@ void meleeFights() {
         combat::Blame gun;
         gun.note(0, fighting(kPistol, 0));
         float near[3] = {1.5f, 0, 0};
-        check(!gun.meleeHit(near, 10), "nor with a gun in hand");
+        check(!gun.meleeHit(near, 10), "nor with a gun in hand and no blow");
+        // With a gun drawn our ped strikes with its butt or its feet: the blow says so.
+        combat::Me butt = fighting(kPistol, 0);
+        butt.blow = true;
+        gun.note(20, butt);
+        check(gun.meleeHit(near, 30) && !gun.meleeHit(near, 21 + combat::kMeleeBlameMs), "a blow with a gun in hand is ours, for as long");
+        Stub hit;
+        hit.at[0] = 1.5f;
+        combat::HealthTrack h;
+        h.update(hit, cfg, gun, 200, false, 30);
+        hit.hurt(70);
+        h.update(hit, cfg, gun, 200, false, 40);
+        o = h.update(hit, cfg, gun, 200, false, 40 + combat::kHitSumMs);
+        check(o.damage == 70 && o.melee, "and is told as a blow, not as a shot");
+        check(combat::blowWeapon(0) == 0xA2719263u && combat::blowWeapon(kPistol) == 0xA2719263u && combat::blowWeapon(0x6B992EEE) == 0x6B992EEE,
+              "with fists or the melee weapon in hand, never 0 nor a gun");
+        butt.shot = true;
+        butt.to[0] = 5.0f;
+        gun.note(400, butt);
+        hit.hurt(30);
+        h.update(hit, cfg, gun, 200, false, 410);
+        o = h.update(hit, cfg, gun, 200, false, 410 + combat::kHitSumMs);
+        check(o.damage == 30 && !o.melee, "a shot in the middle of it stays a shot");
         combat::Blame car;
         combat::Me m = fighting(0, 0);
         m.inVehicle = true;
@@ -466,6 +509,33 @@ void hurts() {
     check(h.due(100, true, 5400) == -1, "nothing on the dead");
 }
 
+void armour() {
+    float none[combat::kArmourParts] = {-1, -1, -1, -1, -1, -1};
+    check(combat::absorb(none, 40) == 40, "no armour: the whole hurt reaches health");
+    float vest[combat::kArmourParts] = {-1, 150, -1, -1, -1, -1};
+    check(combat::absorb(vest, 40) == 0 && vest[1] == 110, "a vest takes a hurt it can hold");
+    check(combat::absorb(vest, 130) == 20 && vest[1] == 0, "what the vest cannot hold goes to health");
+    check(combat::absorb(vest, 30) == 30, "a spent vest takes nothing");
+    float two[combat::kArmourParts] = {10, 20, -1, -1, -1, -1};
+    check(combat::absorb(two, 25) == 0 && two[1] == 0 && two[0] == 5, "the torso first, then the head");
+    check(combat::absorb(two, -5) == 0 && two[0] == 5, "nothing taken from nothing");
+}
+
+void hitReacts() {
+    combat::HitReact r;
+    check(r.update(200, false, 0, 1000) == 0, "the first health seen: nothing");
+    check(r.update(180, false, 0, 1100) == 20, "a drop of 20 is felt");
+    check(r.update(178, false, 0, 3000) == 0, "a drop of 2: nothing");
+    check(r.update(150, false, 0, 3500) == 28, "a drop after the gap is felt (from the last seen health)");
+    check(r.update(130, false, 0, 4000) == 0, "within the gap: nothing");
+    check(r.update(100, false, 4500, 5000) == 0, "a drop of ours here: nothing");
+    check(r.update(70, false, 4500, 6600) == 30, "ours long ago: felt");
+    check(r.update(0, true, 0, 9000) == 0, "its death: nothing");
+    check(r.update(200, false, 0, 12000) == 0, "alive again: the first health seen");
+    check(r.update(260, false, 0, 13000) == 0, "health going up: nothing");
+    check(r.update(0, false, 0, 14000) == 0 && r.update(200, false, 0, 15000) == 0, "health not known: starts over");
+}
+
 }  // namespace
 
 int main() {
@@ -479,6 +549,8 @@ int main() {
     byMeFilter();
     meleeFights();
     hurts();
+    armour();
+    hitReacts();
     if (fails) {
         printf("%d FAILED\n", fails);
         return 1;

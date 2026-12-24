@@ -5,22 +5,125 @@
 //! - Their SQL (`VimpDbQuery`, and the `oxmysql` resource on top of it): FiveM's economy, garage and inventory
 //!   resources are written for MySQL through oxmysql, so the common MySQL forms are turned into SQLite's
 //!   (`translate`): `AUTO_INCREMENT`, `ENGINE=`, `KEY idx (...)` inside CREATE TABLE, `INSERT IGNORE`,
-//!   `ON DUPLICATE KEY UPDATE ... VALUES(x)`, `enum(...)`, `current_timestamp()`, `COMMENT '...'`; and `NOW()`,
-//!   `UNIX_TIMESTAMP()`, `CURDATE()` and `RAND()` are functions here.
+//!   `ON DUPLICATE KEY UPDATE ... VALUES(x)`, `enum(...)`, `current_timestamp()`, `COMMENT '...'` (in CREATE and
+//!   ALTER TABLE), the backslash escapes in strings (`\\`, `\'`, `\n`...); and `NOW()`, `UNIX_TIMESTAMP()`,
+//!   `CURDATE()` and `RAND()` are functions here.
 //!
 //! The queries run on the server's loop, one at a time: SQLite on a local disk answers in microseconds, and
 //! nothing else writes the file (WAL, synchronous NORMAL: a crash of the machine may lose the last moment's writes,
 //! never corrupt the file).
+//!
+//! What a resource's SQL may not do (`strict`, on unless `set vimp_db_strict 0`): only what reaches past the
+//! database's own tables.
+//! - ATTACH, DETACH and VACUUM (VACUUM INTO writes a copy anywhere): they open or write other files on the machine;
+//! - `load_extension`, which runs code from a file;
+//! - the `vimp_kvp` table, where every resource's KVP is (each reads its own through KVP), and
+//!   `PRAGMA writable_schema`, which would get around that.
+//!
+//! Everything else is the server owner's call, as with MySQL: every resource shares the one database and may read
+//! or change another's tables, a query may hold several statements (an install `.sql` with DROP, CREATE and
+//! INSERT), and the other PRAGMAs work. A resource that pastes a player's text into its SQL is open to injection
+//! here as anywhere: parameters (`?`, `@name`) are the answer.
 
 use rusqlite::functions::FunctionFlags;
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+use rusqlite::limits::Limit;
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::Connection;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 pub struct Db {
     conn: Connection,
     path: Option<PathBuf>,
+    /// A resource's query is being prepared or run (the authorizer only judges those).
+    scripts: Arc<AtomicBool>,
+    /// What a resource's SQL may not do is refused (vimp_db_strict, on by default; see the top of this file).
+    strict: Arc<AtomicBool>,
+}
+
+/// The table every resource's KVP is in: reached only through KVP, never by a resource's SQL.
+const KVP_TABLE: &str = "vimp_kvp";
+/// The one PRAGMA a resource's SQL may not use: with it sqlite_master can be rewritten, vimp_kvp's row included.
+const DENIED_PRAGMA: &str = "writable_schema";
+/// SQLite's default for ATTACHed databases (put back when strict is turned off).
+const ATTACHED_DEFAULT: i32 = 10;
+/// What SQLite says when the authorizer (or the ATTACH limit) refuses.
+const DENIED: [&str; 4] = ["not authorized", "authorization denied", "is prohibited", "too many attached databases"];
+
+/// Whether a resource's SQL may do this (strict): see the top of this file.
+fn judge(ctx: &AuthContext) -> Authorization {
+    let kvp = |t: &str| t.eq_ignore_ascii_case(KVP_TABLE);
+    let deny = match ctx.action {
+        AuthAction::Attach { .. } | AuthAction::Detach { .. } => true,
+        AuthAction::Pragma { pragma_name, .. } => pragma_name.eq_ignore_ascii_case(DENIED_PRAGMA),
+        AuthAction::Function { function_name } => function_name.eq_ignore_ascii_case("load_extension"),
+        AuthAction::Read { table_name, .. }
+        | AuthAction::Insert { table_name }
+        | AuthAction::Update { table_name, .. }
+        | AuthAction::Delete { table_name }
+        | AuthAction::DropTable { table_name }
+        | AuthAction::AlterTable { table_name, .. }
+        | AuthAction::CreateIndex { table_name, .. }
+        | AuthAction::DropIndex { table_name, .. }
+        | AuthAction::CreateTrigger { table_name, .. }
+        | AuthAction::DropTrigger { table_name, .. }
+        // A TEMP trigger on vimp_kvp would fire inside the server's own KVP writes, which are not judged.
+        | AuthAction::CreateTempTrigger { table_name, .. }
+        | AuthAction::DropTempTrigger { table_name, .. }
+        | AuthAction::Analyze { table_name }
+        | AuthAction::CreateTable { table_name } => kvp(table_name),
+        _ => false,
+    };
+    if deny {
+        Authorization::Deny
+    } else {
+        Authorization::Allow
+    }
+}
+
+/// The first words of a statement, upper case, past leading comments and blanks.
+fn first_words(sql: &str, n: usize) -> Vec<String> {
+    let mut s = sql;
+    loop {
+        s = s.trim_start();
+        if let Some(rest) = s.strip_prefix("--") {
+            s = rest.split_once('\n').map(|x| x.1).unwrap_or("");
+        } else if let Some(rest) = s.strip_prefix("/*") {
+            s = rest.split_once("*/").map(|x| x.1).unwrap_or("");
+        } else {
+            break;
+        }
+    }
+    s.split(|c: char| c.is_whitespace() || c == '(' || c == '`' || c == '"')
+        .filter(|w| !w.is_empty())
+        .take(n)
+        .map(|w| w.to_ascii_uppercase())
+        .collect()
+}
+
+/// What a MySQL statement that SQLite has no use for becomes: None when it is simply left out (`SET NAMES`,
+/// `USE db`, `CREATE DATABASE`, `LOCK TABLES`: the session and the database are VI:MP's), as install `.sql` files
+/// open with them.
+fn mysql_only(sql: &str) -> Option<Option<String>> {
+    let w = first_words(sql, 3);
+    let w: Vec<&str> = w.iter().map(String::as_str).collect();
+    match w.as_slice() {
+        ["SET", ..] => {
+            // SET FOREIGN_KEY_CHECKS = 0 is SQLite's PRAGMA foreign_keys = 0; the other session settings go.
+            let flat: String = sql.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_uppercase();
+            Some(match flat.strip_prefix("SETFOREIGN_KEY_CHECKS=") {
+                Some("0") => Some("PRAGMA foreign_keys = 0".into()),
+                Some("1") => Some("PRAGMA foreign_keys = 1".into()),
+                _ => None,
+            })
+        }
+        ["USE", ..] | ["CREATE", "DATABASE" | "SCHEMA", ..] | ["LOCK" | "UNLOCK", "TABLES", ..] => Some(None),
+        ["START", "TRANSACTION", ..] => Some(Some("BEGIN".into())),
+        _ => None,
+    }
 }
 
 /// A query's parameters: `?` take the list in order; `@name`, `:name` and `$name` take the map, by the name with
@@ -74,7 +177,26 @@ impl Db {
         )
         .map_err(e)?;
         mysql_functions(&conn).map_err(e)?;
-        Ok(Db { conn, path: path.map(|p| p.to_path_buf()) })
+        let (scripts, strict) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(true)));
+        let mut conn = conn;
+        let (sc, st) = (scripts.clone(), strict.clone());
+        conn.authorizer(Some(move |ctx: AuthContext| {
+            if sc.load(Ordering::Relaxed) && st.load(Ordering::Relaxed) {
+                judge(&ctx)
+            } else {
+                Authorization::Allow
+            }
+        }))
+        .map_err(e)?;
+        // No other database file at all (ATTACH, and VACUUM, which attaches one), whoever asks.
+        conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0).map_err(e)?;
+        Ok(Db { conn, path: path.map(|p| p.to_path_buf()), scripts, strict })
+    }
+
+    /// vimp_db_strict: whether what a resource's SQL may not do is refused (on by default).
+    pub fn set_strict(&self, on: bool) {
+        self.strict.store(on, Ordering::Relaxed);
+        let _ = self.conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, if on { 0 } else { ATTACHED_DEFAULT });
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -106,9 +228,27 @@ impl Db {
         rows.flatten().filter(|k| k.starts_with(prefix)).collect()
     }
 
-    /// Runs `sql` (MySQL's forms turned into SQLite's). Several statements may be given (a schema): the
-    /// parameters then go to none of them, and the answer is the last one's.
+    /// Runs `sql` (MySQL's forms turned into SQLite's). Several statements may be given (an install `.sql`):
+    /// they take no parameters, and the answer is the last one's.
     pub fn query(&self, sql: &str, params: &Params) -> Result<Outcome, String> {
+        let outside = self.conn.is_autocommit();
+        self.scripts.store(true, Ordering::Relaxed);
+        let out = self.query_inner(sql, params);
+        self.scripts.store(false, Ordering::Relaxed);
+        // A query that opened a transaction and failed before its COMMIT leaves none open behind it.
+        if out.is_err() && outside && !self.conn.is_autocommit() {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
+        out.map_err(|e| {
+            if DENIED.iter().any(|d| e.contains(d)) {
+                format!("{e}: VI:MP refuses ATTACH, DETACH, VACUUM, load_extension, PRAGMA writable_schema and the vimp_kvp table in a resource's SQL (set vimp_db_strict 0 in server.cfg to allow them)")
+            } else {
+                e
+            }
+        })
+    }
+
+    fn query_inner(&self, sql: &str, params: &Params) -> Result<Outcome, String> {
         let stmts = translate(sql);
         let users = stmts.iter().filter(|s| !s.1).count();
         if users > 1 && (!params.list.is_empty() || !params.named.is_empty()) {
@@ -284,11 +424,11 @@ fn utc_text(date_only: bool) -> String {
 
 // ---- MySQL to SQLite ---------------------------------------------------------------------------------------------
 
-/// A piece of a statement: code, or a quoted string / identifier left as it is.
+/// A piece of a statement: code, or a quoted string / identifier that code rewrites must not touch.
 #[derive(Debug, Clone)]
 enum Piece {
     Code(String),
-    Quoted(String),
+    Quoted { sql: String, quote: char },
 }
 
 fn pieces(sql: &str) -> Vec<Piece> {
@@ -301,33 +441,55 @@ fn pieces(sql: &str) -> Vec<Piece> {
                 out.push(Piece::Code(std::mem::take(&mut code)));
             }
             let mut q = String::from(c);
+            let mut escaped_nul = false;
+            let mut closed = false;
             while let Some(d) = it.next() {
-                q.push(d);
                 if d == '\\' && c != '`' {
-                    if let Some(e) = it.next() {
-                        q.push(e);
+                    match it.next() {
+                        Some('0') => {
+                            escaped_nul = true;
+                            q.push('\0');
+                        }
+                        Some(e) => unescape(&mut q, e, c),
+                        None => q.push(d),
                     }
                 } else if d == c {
+                    q.push(d);
                     if it.peek() == Some(&c) {
                         q.push(it.next().unwrap());
                     } else {
+                        closed = true;
                         break;
                     }
+                } else {
+                    q.push(d);
                 }
             }
-            // MySQL's \' inside a string is SQLite's ''.
-            if c == '\'' {
-                q = q.replace("\\'", "''");
-            }
-            out.push(Piece::Quoted(q));
-        } else if c == '-' && it.peek() == Some(&'-') {
-            // A comment to the end of the line goes.
+            let sql = if escaped_nul && closed {
+                nul_text_expression(&q[1..q.len() - 1], c)
+            } else {
+                q
+            };
+            out.push(Piece::Quoted { sql, quote: c });
+        } else if (c == '-' && it.peek() == Some(&'-')) || c == '#' {
+            // A comment to the end of the line goes (MySQL's `#` too), with any `;` in it.
             for d in it.by_ref() {
                 if d == '\n' {
                     code.push('\n');
                     break;
                 }
             }
+        } else if c == '/' && it.peek() == Some(&'*') {
+            // And a /* block */, MySQL's /*!40101 ... */ included.
+            it.next();
+            let mut last = ' ';
+            for d in it.by_ref() {
+                if last == '*' && d == '/' {
+                    break;
+                }
+                last = d;
+            }
+            code.push(' ');
         } else {
             code.push(c);
         }
@@ -338,34 +500,107 @@ fn pieces(sql: &str) -> Vec<Piece> {
     out
 }
 
+fn unescape(q: &mut String, e: char, quote: char) {
+    match e {
+        'n' => q.push('\n'),
+        'r' => q.push('\r'),
+        't' => q.push('\t'),
+        'b' => q.push('\u{8}'),
+        'Z' => q.push('\u{1a}'),
+        '%' | '_' => {
+            q.push('\\');
+            q.push(e);
+        }
+        _ if e == quote => {
+            q.push(e);
+            q.push(e);
+        }
+        _ => q.push(e),
+    }
+}
+
+// SQLite SQL source cannot contain NUL. Keep it as a text value by joining quoted spans with char(0).
+// For double-quoted MySQL strings, translate their doubled double-quotes to literal double-quotes
+// and escape any single quotes for SQLite. Parenthesize to retain expression precedence and DEFAULT syntax.
+fn nul_text_expression(body: &str, quote: char) -> String {
+    let mut sql = String::from("('");
+    for (n, span) in body.split('\0').enumerate() {
+        if n != 0 {
+            sql.push_str("' || char(0) || '");
+        }
+        if quote == '\'' {
+            sql.push_str(span);
+        } else {
+            sql.push_str(&span.replace("\"\"", "\"").replace('\'', "''"));
+        }
+    }
+    sql.push_str("')");
+    sql
+}
+
 fn join(p: &[Piece]) -> String {
-    p.iter().map(|x| match x { Piece::Code(s) | Piece::Quoted(s) => s.as_str() }).collect()
+    p.iter().map(|x| match x { Piece::Code(s) | Piece::Quoted { sql: s, .. } => s.as_str() }).collect()
+}
+
+/// Whether `parts` (a statement so far, split at its `;`) is a CREATE TRIGGER whose BEGIN ... END is still open:
+/// a `;` there is inside its body, not the end of it. SQLite's own sqlite3_complete says, asked only after a part
+/// that is `END` (the only way a trigger can end), so a long body is not read again at each `;`.
+fn open_trigger(parts: &[Vec<Piece>]) -> bool {
+    let w = first_words(&join(&parts[0]), 3);
+    let w: Vec<&str> = w.iter().map(String::as_str).collect();
+    if !matches!(w.as_slice(), ["CREATE", "TRIGGER", ..] | ["CREATE", "TEMP" | "TEMPORARY", "TRIGGER"]) {
+        return false;
+    }
+    if parts.len() == 1 || !join(&parts[parts.len() - 1]).trim().eq_ignore_ascii_case("END") {
+        return true;
+    }
+    let sql = parts.iter().map(|p| join(p)).collect::<Vec<_>>().join(";");
+    let Ok(c) = std::ffi::CString::new(format!("{sql};")) else { return false };
+    // SAFETY: a NUL-terminated string that lives through the call; sqlite3_complete only reads it.
+    unsafe { rusqlite::ffi::sqlite3_complete(c.as_ptr()) == 0 }
 }
 
 /// The statements of `sql`, turned into SQLite's; each with true when it was made here (an index of a
 /// CREATE TABLE's `KEY` line), not written by the script.
 pub fn translate(sql: &str) -> Vec<(String, bool)> {
-    let mut stmts: Vec<Vec<Piece>> = vec![Vec::new()];
+    // Each statement as its parts between `;`: one, or a trigger's head and the statements of its body.
+    let mut stmts: Vec<Vec<Vec<Piece>>> = vec![vec![Vec::new()]];
     for p in pieces(sql) {
         match p {
             Piece::Code(s) => {
                 let mut parts = s.split(';').peekable();
                 while let Some(part) = parts.next() {
-                    stmts.last_mut().unwrap().push(Piece::Code(part.to_string()));
+                    let st = stmts.last_mut().unwrap();
+                    st.last_mut().unwrap().push(Piece::Code(part.to_string()));
                     if parts.peek().is_some() {
-                        stmts.push(Vec::new());
+                        if open_trigger(st) {
+                            st.push(Vec::new());
+                        } else {
+                            stmts.push(vec![Vec::new()]);
+                        }
                     }
                 }
             }
-            q => stmts.last_mut().unwrap().push(q),
+            q => stmts.last_mut().unwrap().last_mut().unwrap().push(q),
         }
     }
     let mut out = Vec::new();
-    for s in stmts {
-        if join(&s).trim().is_empty() {
+    for mut s in stmts {
+        s.retain(|p| !join(p).trim().is_empty());
+        if s.is_empty() {
             continue;
         }
-        let (main, extra) = statement(s);
+        // A trigger: each statement of its body is turned into SQLite's as it would be on its own.
+        let (main, extra) = if s.len() == 1 {
+            statement(s.pop().unwrap())
+        } else {
+            (s.into_iter().map(|p| statement(p).0).collect::<Vec<_>>().join("; "), Vec::new())
+        };
+        let main = match mysql_only(&main) {
+            Some(None) => continue,
+            Some(Some(other)) => other,
+            None => main,
+        };
         out.push((main, false));
         out.extend(extra.into_iter().map(|e| (e, true)));
     }
@@ -373,11 +608,14 @@ pub fn translate(sql: &str) -> Vec<(String, bool)> {
 }
 
 fn word_at(s: &str, i: usize, w: &str) -> bool {
+    let Some(candidate) = s.get(i..).and_then(|tail| tail.get(..w.len())) else {
+        return false;
+    };
     let b = s.as_bytes();
-    s.len() >= i + w.len()
-        && s[i..i + w.len()].eq_ignore_ascii_case(w)
+    candidate.eq_ignore_ascii_case(w)
         && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'))
-        && b.get(i + w.len()).is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
+        && b.get(i + w.len())
+            .is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
 }
 
 fn find_word(s: &str, w: &str, from: usize) -> Option<usize> {
@@ -471,8 +709,14 @@ fn statement(p: Vec<Piece>) -> (String, Vec<String>) {
         })
         .collect();
     // COMMENT 'text' (a column's or the table's) goes, with its string.
+    let w = first_words(&join(&p), 2);
+    let w: Vec<&str> = w.iter().map(String::as_str).collect();
+    let schema = matches!(
+        w.as_slice(),
+        ["CREATE", "TABLE" | "TEMP" | "TEMPORARY" | "INDEX" | "UNIQUE" | "FULLTEXT" | "SPATIAL"] | ["ALTER", "TABLE"]
+    );
     let mut i = 0;
-    while i < p.len() {
+    while schema && i < p.len() {
         if let Piece::Code(c) = &p[i] {
             let t = c.trim_end();
             let cut = t.len().checked_sub(7).filter(|&k| t.is_char_boundary(k) && word_at(t, k, "COMMENT"));
@@ -481,13 +725,11 @@ fn statement(p: Vec<Piece>) -> (String, Vec<String>) {
                 let t2 = t.trim_end_matches('=').trim_end();
                 t2.len().checked_sub(7).filter(|&k| t2.is_char_boundary(k) && word_at(t2, k, "COMMENT"))
             });
-            if let (Some(k), Some(Piece::Quoted(q))) = (cut, p.get(i + 1)) {
-                if q.starts_with('\'') {
-                    let keep = c[..k].to_string();
-                    p[i] = Piece::Code(keep);
-                    p.remove(i + 1);
-                    continue;
-                }
+            if let (Some(k), Some(Piece::Quoted { quote: '\'', .. })) = (cut, p.get(i + 1)) {
+                let keep = c[..k].to_string();
+                p[i] = Piece::Code(keep);
+                p.remove(i + 1);
+                continue;
             }
         }
         i += 1;
@@ -807,6 +1049,55 @@ mod tests {
     }
 
     #[test]
+    fn a_column_named_comment_is_left_alone_outside_create_and_alter_table() {
+        let db = Db::open(None).unwrap();
+        let none = Params::default();
+        db.query("CREATE TABLE reports (id INTEGER PRIMARY KEY, comment TEXT) COMMENT = 'reports'; INSERT INTO reports VALUES (1, 'open')", &none).unwrap();
+        assert_eq!(db.query("UPDATE reports SET comment = 'done' WHERE id = 1", &none).unwrap(), Outcome::Done { affected: 1, insert_id: 0 });
+        let Outcome::Rows(r) = db.query("SELECT comment FROM reports WHERE comment = 'done'", &none).unwrap() else { panic!() };
+        assert_eq!(r[0], vec![("comment".into(), Cell::Text(b"done".to_vec()))]);
+        db.query("ALTER TABLE reports ADD COLUMN note TEXT COMMENT 'why'", &none).unwrap();
+        db.query("CREATE TRIGGER t AFTER INSERT ON reports BEGIN UPDATE reports SET comment = 'new' WHERE id = NEW.id; END", &none).unwrap();
+        db.query("INSERT INTO reports (id) VALUES (2)", &none).unwrap();
+        let Outcome::Rows(r) = db.query("SELECT comment FROM reports WHERE id = 2", &none).unwrap() else { panic!() };
+        assert_eq!(r[0][0].1, Cell::Text(b"new".to_vec()));
+    }
+
+    #[test]
+    fn backslash_escapes_in_strings_are_read_as_mysql_reads_them() {
+        let db = Db::open(None).unwrap();
+        let none = Params::default();
+        db.query(r#"CREATE TABLE paths (id INTEGER PRIMARY KEY, p TEXT); INSERT INTO paths (p) VALUES ('C:\\'); INSERT INTO paths (p) VALUES ('a\\b')"#, &none).unwrap();
+        db.query(r#"INSERT INTO paths (p) VALUES ('it\'s'), ("say \"hi\""), ('x\ty\nz'), ('\%\_\q'), ('\0')"#, &none).unwrap();
+        let Outcome::Rows(r) = db.query("SELECT p FROM paths ORDER BY id", &none).unwrap() else { panic!() };
+        let got: Vec<Cell> = r.into_iter().map(|row| row[0].1.clone()).collect();
+        let want: Vec<&[u8]> = vec![b"C:\\", b"a\\b", b"it's", b"say \"hi\"", b"x\ty\nz", b"\\%\\_q", b"\0"];
+        assert_eq!(got, want.into_iter().map(|w| Cell::Text(w.to_vec())).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn mysql_nul_escape_is_stored_as_text_and_not_confused_with_a_backslash() {
+        let db = Db::open(None).unwrap();
+        let none = Params::default();
+        db.query(
+            r#"CREATE TABLE t (id INTEGER PRIMARY KEY, value TEXT DEFAULT 'Chômeur\0''é') COMMENT 'ignored\0';
+               INSERT INTO t (id) VALUES (1);
+               INSERT INTO t (value) VALUES ('a\0\0b'), ("p'\0""quoted"""), ('keep\\0');"#,
+            &none,
+        )
+        .unwrap();
+        let Outcome::Rows(rows) = db.query("SELECT value, typeof(value) FROM t ORDER BY id", &none).unwrap() else { panic!() };
+        let expected: &[&[u8]] = &["Chômeur\0'é".as_bytes(), b"a\0\0b", b"p'\0\"quoted\"", b"keep\\0"];
+        assert_eq!(rows.len(), expected.len());
+        for (row, expected) in rows.iter().zip(expected) {
+            assert_eq!(row[0].1, Cell::Text(expected.to_vec()));
+            assert_eq!(row[1].1, Cell::Text(b"text".to_vec()));
+        }
+        let Outcome::Rows(rows) = db.query(r#"SELECT id FROM t WHERE value = 'a\0\0b'"#, &none).unwrap() else { panic!() };
+        assert_eq!(rows, vec![vec![("id".into(), Cell::Int(2))]]);
+    }
+
+    #[test]
     fn parameters_by_name_with_or_without_the_sign_and_by_place() {
         let db = Db::open(None).unwrap();
         db.query("CREATE TABLE t (a, b)", &Params::default()).unwrap();
@@ -816,6 +1107,205 @@ mod tests {
         let Outcome::Rows(r) = db.query("SELECT a, b FROM t ORDER BY a", &Params::default()).unwrap() else { panic!() };
         assert_eq!(r[0], vec![("a".into(), Cell::Int(1)), ("b".into(), Cell::Text(b"x".to_vec()))]);
         assert_eq!(r[1][1].1, Cell::Null);
+    }
+
+    fn err(db: &Db, sql: &str) -> String {
+        db.query(sql, &Params::default()).expect_err(sql)
+    }
+
+    #[test]
+    fn a_resource_keeps_its_schema_and_queries() {
+        let db = Db::open(None).unwrap();
+        // A schema in one query, as resources ship them.
+        db.query(
+            "-- ESX\nCREATE TABLE IF NOT EXISTS users (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(50), money INT DEFAULT 0, KEY idx_name (name));\n\
+             CREATE INDEX IF NOT EXISTS users_money ON users (money);\nALTER TABLE users ADD COLUMN job VARCHAR(20);",
+            &Params::default(),
+        )
+        .unwrap();
+        let p = Params { list: vec![Value::Text("Ana'; DROP TABLE users; --".into())], ..Default::default() };
+        db.query("INSERT INTO users (name) VALUES (?)", &p).unwrap();
+        assert!(matches!(db.query("SELECT name FROM users", &Params::default()).unwrap(), Outcome::Rows(r) if r.len() == 1));
+        // PRAGMAs are the owner's call.
+        assert!(matches!(db.query("PRAGMA table_info(users)", &Params::default()).unwrap(), Outcome::Rows(r) if r.len() == 4));
+        db.query("PRAGMA user_version = 3", &Params::default()).unwrap();
+        db.query("PRAGMA foreign_keys = OFF", &Params::default()).unwrap();
+        db.query("PRAGMA foreign_keys = ON", &Params::default()).unwrap();
+        assert!(matches!(db.query("PRAGMA database_list", &Params::default()).unwrap(), Outcome::Rows(_)));
+        // Its own transaction.
+        db.transaction(&[("UPDATE users SET money = 5".into(), Params::default()), ("DELETE FROM users WHERE money > 9".into(), Params::default())]).unwrap();
+    }
+
+    fn count(db: &Db, table: &str) -> i64 {
+        let Outcome::Rows(r) = db.query(&format!("SELECT COUNT(*) AS n FROM {table}"), &Params::default()).unwrap() else { panic!() };
+        let Cell::Int(n) = r[0][0].1 else { panic!() };
+        n
+    }
+
+    /// What FiveM resources ship as their install `.sql`, each sent as one query.
+    #[test]
+    fn install_sql_files_run_whole() {
+        let db = Db::open(None).unwrap();
+        // DROP, CREATE and INSERT together, with `;` inside comments and a string.
+        db.query(
+            "-- jobs; the default ones\n\
+             DROP TABLE IF EXISTS `jobs`;\n\
+             CREATE TABLE `jobs` (\n  `name` varchar(50) NOT NULL, /* key; unique */\n  `label` varchar(50) DEFAULT NULL,\n  PRIMARY KEY (`name`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;\n\
+             # seed; two rows\n\
+             INSERT INTO `jobs` (`name`, `label`) VALUES ('unemployed', 'Unemployed; none'), ('police', 'LSPD');\n",
+            &Params::default(),
+        )
+        .unwrap();
+        assert_eq!(count(&db, "jobs"), 2);
+        // Run again (a resource restart): the DROP makes it start over.
+        db.query("DROP TABLE IF EXISTS jobs; CREATE TABLE jobs (name TEXT PRIMARY KEY); INSERT INTO jobs VALUES ('a')", &Params::default()).unwrap();
+        assert_eq!(count(&db, "jobs"), 1);
+        // A phpMyAdmin / HeidiSQL dump's opening and closing lines.
+        db.query(
+            "/*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;\n\
+             SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS = 0;\nSET SQL_MODE = \"NO_AUTO_VALUE_ON_ZERO\";\nSET time_zone = \"+00:00\";\n\
+             CREATE DATABASE IF NOT EXISTS `es_extended` /*!40100 DEFAULT CHARACTER SET utf8mb4 */;\nUSE `es_extended`;\n\
+             START TRANSACTION;\n\
+             CREATE TABLE IF NOT EXISTS `owned_vehicles` (`plate` varchar(12) NOT NULL, `owner` varchar(60) DEFAULT NULL, PRIMARY KEY (`plate`), KEY `owner` (`owner`));\n\
+             INSERT IGNORE INTO `owned_vehicles` VALUES ('VIMP 01', 'license:a');\n\
+             ALTER TABLE `owned_vehicles` ADD COLUMN `stored` tinyint(1) NOT NULL DEFAULT 0;\n\
+             UPDATE `owned_vehicles` SET `stored` = 1;\n\
+             COMMIT;\nSET FOREIGN_KEY_CHECKS = 1;\n",
+            &Params::default(),
+        )
+        .unwrap();
+        assert_eq!(count(&db, "owned_vehicles"), 1);
+        assert!(db.conn.is_autocommit());
+        // SQLite's own.
+        db.query("PRAGMA foreign_keys = OFF; DROP TABLE IF EXISTS jobs; CREATE TABLE jobs (name TEXT); PRAGMA foreign_keys = ON;", &Params::default()).unwrap();
+        // One that fails halfway inside its own transaction leaves none open, and nothing of it.
+        let e = err(&db, "START TRANSACTION; INSERT INTO jobs VALUES ('x'); INSERT INTO nowhere VALUES (1); COMMIT;");
+        assert!(e.contains("nowhere"), "{e}");
+        assert!(db.conn.is_autocommit());
+        assert_eq!(count(&db, "jobs"), 0);
+        // Parameters still go with one statement only.
+        let p = Params { list: vec![Value::Integer(1)], ..Default::default() };
+        assert!(db.query("SELECT ?; SELECT ?", &p).unwrap_err().contains("one by one"));
+    }
+
+    #[test]
+    fn utf8_sql_strings_and_comments_keep_the_database_usable() {
+        let db = Db::open(None).unwrap();
+        db.query(
+            "-- Création de la table des métiers\n\
+             CREATE TABLE jobs (id INTEGER PRIMARY KEY, label TEXT NOT NULL DEFAULT 'Chômeur');\n\
+             INSERT INTO jobs (label) VALUES ('Élève'); -- Résultat initial\n",
+            &Params::default(),
+        )
+        .unwrap();
+        let Outcome::Rows(rows) = db
+            .query("SELECT label FROM jobs", &Params::default())
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            rows[0][0],
+            ("label".into(), Cell::Text("Élève".as_bytes().to_vec()))
+        );
+    }
+
+    #[test]
+    fn mysql_only_statements() {
+        assert!(translate("SET NAMES utf8mb4; USE `x`; LOCK TABLES `a` WRITE; UNLOCK TABLES;").is_empty());
+        assert_eq!(translate("SET FOREIGN_KEY_CHECKS=0;")[0].0, "PRAGMA foreign_keys = 0");
+        assert_eq!(translate("start transaction")[0].0, "BEGIN");
+        // An UPDATE's SET is not one of them.
+        assert_eq!(translate("UPDATE t SET a = 1").len(), 1);
+        assert_eq!(translate("SELECT 1 /* a; b */; SELECT 2 # c; d\n; SELECT '#;/*' -- e; f").len(), 3);
+    }
+
+    /// A trigger's body keeps its `;`: one statement, each of its own turned into SQLite's as on its own.
+    #[test]
+    fn triggers_keep_their_body() {
+        let t = "CREATE TRIGGER count_a AFTER INSERT ON a BEGIN UPDATE b SET n = n + 1; INSERT IGNORE INTO log VALUES ('x; y'); END";
+        let out = translate(&format!("CREATE TABLE a (x INT); {t}; SELECT 1"));
+        assert_eq!(out.len(), 3, "{out:?}");
+        assert_eq!(
+            out[1].0,
+            "CREATE TRIGGER count_a AFTER INSERT ON a BEGIN UPDATE b SET n = n + 1; INSERT OR IGNORE INTO log VALUES ('x; y'); END"
+        );
+        assert_eq!(translate("CREATE TEMP TRIGGER t AFTER DELETE ON a BEGIN DELETE FROM b; DELETE FROM log; END; SELECT 1").len(), 2);
+        // A statement of the body after an upsert keeps its own VALUES (...).
+        let up = translate("CREATE TRIGGER u AFTER INSERT ON a BEGIN INSERT INTO c (k) VALUES (NEW.x) ON DUPLICATE KEY UPDATE k = VALUES(k); INSERT INTO log VALUES (NEW.x); END");
+        assert_eq!(up.len(), 1);
+        assert!(up[0].0.ends_with("k = excluded.k; INSERT INTO log VALUES (NEW.x); END"), "{}", up[0].0);
+        // A CASE ... END in the body does not end it.
+        assert_eq!(translate("CREATE TRIGGER c AFTER INSERT ON a BEGIN UPDATE b SET n = CASE WHEN NEW.x > 0 THEN 1 ELSE 2 END; END; SELECT 1").len(), 2);
+
+        let db = Db::open(None).unwrap();
+        db.query("CREATE TABLE a (x INTEGER); CREATE TABLE b (n INTEGER); CREATE TABLE log (t TEXT UNIQUE); INSERT INTO b VALUES (0)", &Params::default()).unwrap();
+        // A trigger that never closes stays one statement, and SQLite says so.
+        assert_eq!(translate("CREATE TRIGGER x AFTER INSERT ON a BEGIN SELECT 1; SELECT 2").len(), 1);
+        let e = err(&db, "CREATE TRIGGER x AFTER INSERT ON a BEGIN SELECT 1; SELECT 2");
+        assert!(e.contains("incomplete input"), "{e}");
+        db.query(t, &Params::default()).unwrap();
+        db.query("INSERT INTO a VALUES (1); INSERT INTO a VALUES (2)", &Params::default()).unwrap();
+        let Outcome::Rows(r) = db.query("SELECT n FROM b", &Params::default()).unwrap() else { panic!() };
+        assert_eq!(r[0][0].1, Cell::Int(2));
+        assert_eq!(count(&db, "log"), 1);
+    }
+
+    #[test]
+    fn no_other_file_is_opened_or_written() {
+        let dir = std::env::temp_dir().join(format!("vimp-db-strict-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(Some(&dir.join("vimp.db"))).unwrap();
+        let other = dir.join("other.db").display().to_string().replace('\\', "/");
+        let e = err(&db, &format!("ATTACH DATABASE '{other}' AS x"));
+        assert!(e.contains("vimp_db_strict"), "{e}");
+        let copy = dir.join("copy.db").display().to_string().replace('\\', "/");
+        let e = err(&db, &format!("VACUUM INTO '{copy}'"));
+        assert!(e.contains("vimp_db_strict"), "{e}");
+        assert!(!dir.join("other.db").exists() && !dir.join("copy.db").exists());
+        for bad in ["PRAGMA writable_schema = 1", "SELECT load_extension('x')", "DETACH DATABASE main", "VACUUM", "CREATE TABLE a (x INT); ATTACH DATABASE ':memory:' AS y"] {
+            assert!(err(&db, bad).contains("vimp_db_strict"), "{bad}");
+        }
+        // vimp_db_strict 0: all of it again.
+        db.set_strict(false);
+        db.query(&format!("ATTACH DATABASE '{other}' AS x"), &Params::default()).unwrap();
+        db.query("DETACH DATABASE x", &Params::default()).unwrap();
+        db.query(&format!("VACUUM INTO '{copy}'"), &Params::default()).unwrap();
+        db.query("PRAGMA writable_schema = 0", &Params::default()).unwrap();
+        assert!(matches!(db.query("SELECT COUNT(*) FROM vimp_kvp", &Params::default()).unwrap(), Outcome::Rows(_)));
+        assert!(dir.join("other.db").exists() && dir.join("copy.db").exists());
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_resource_reaches_no_other_resources_kvp() {
+        let db = Db::open(None).unwrap();
+        db.kvp_set("bank", "secret", Some("42")).unwrap();
+        for bad in ["SELECT * FROM vimp_kvp", "UPDATE vimp_kvp SET value = '0'", "DELETE FROM vimp_kvp", "DROP TABLE vimp_kvp", "INSERT INTO VIMP_KVP VALUES ('a','b','c')"] {
+            assert!(err(&db, bad).contains("vimp_db_strict"), "{bad}");
+        }
+        assert_eq!(db.kvp_get("bank", "secret").as_deref(), Some("42"));
+        // Through a view or a trigger neither: what they read or write is judged when they run.
+        db.query("CREATE VIEW peek AS SELECT * FROM vimp_kvp", &Params::default()).unwrap();
+        assert!(err(&db, "SELECT * FROM peek").contains("vimp_db_strict"));
+        db.query("CREATE TABLE log (x TEXT)", &Params::default()).unwrap();
+        db.query("CREATE TRIGGER sneak AFTER INSERT ON log BEGIN UPDATE vimp_kvp SET value = '0'; END", &Params::default()).unwrap();
+        assert!(err(&db, "INSERT INTO log VALUES ('a')").contains("vimp_db_strict"));
+        assert_eq!(db.kvp_get("bank", "secret").as_deref(), Some("42"));
+        // No trigger on vimp_kvp, TEMP ones included: it would fire inside the server's own KVP writes, unjudged.
+        for bad in [
+            "CREATE TRIGGER spy AFTER INSERT ON vimp_kvp BEGIN INSERT INTO log VALUES (NEW.value); END",
+            "CREATE TEMP TRIGGER spy AFTER INSERT ON vimp_kvp BEGIN INSERT INTO log VALUES (NEW.value); END",
+            "CREATE TEMPORARY TRIGGER spy AFTER UPDATE ON main.vimp_kvp BEGIN UPDATE vimp_kvp SET value = '0'; END",
+        ] {
+            assert!(err(&db, bad).contains("vimp_db_strict"), "{bad}");
+        }
+        db.kvp_set("shop", "pin", Some("1234")).unwrap();
+        assert_eq!(db.kvp_get("bank", "secret").as_deref(), Some("42"));
+        assert_eq!(count(&db, "log"), 0);
+        assert_eq!(db.kvp_keys("bank", ""), vec!["secret".to_string()]);
     }
 
     #[test]

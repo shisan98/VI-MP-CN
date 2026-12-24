@@ -23,6 +23,7 @@ namespace Gdiplus { using std::max; using std::min; }
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cwchar>
 #include <deque>
 #include <map>
 #include <string>
@@ -168,18 +169,30 @@ inline bool init() {
     Gdiplus::GetImageEncoders(n, bytes, enc);
     for (UINT i = 0; i < n; ++i)
         if (wcscmp(enc[i].MimeType, L"image/png") == 0) g_png = enc[i].Clsid;
-    // A folder of our own for the textures; what an earlier game left there goes away.
+    // A folder of our own for the textures, one per load of the plugin: ViceHook keeps a texture id (and its
+    // decoded picture) per path for the whole game, so after its reload (`reload` in its console, or the move to the
+    // game's script thread a minute in) the same path would show what the earlier load drew there (12-16, beta.7:
+    // the badge's wordmark came out as an empty sand block). What an earlier game left goes away; another game still
+    // running (two instances) keeps its folders.
     wchar_t tmp[MAX_PATH] = {};
     GetTempPathW(MAX_PATH, tmp);
     g_tmp = std::wstring(tmp) + L"vimp-ui";
     CreateDirectoryW(g_tmp.c_str(), nullptr);
-    g_tmp += L"\\" + std::to_wstring(GetCurrentProcessId());
+    const DWORD pid = GetCurrentProcessId();
+    g_tmp += L"\\" + std::to_wstring(pid) + L"-" + std::to_wstring(GetTickCount64());
     WIN32_FIND_DATAW fd;
     std::wstring root = std::wstring(tmp) + L"vimp-ui\\";
     HANDLE h = FindFirstFileW((root + L"*").c_str(), &fd);
     if (h != INVALID_HANDLE_VALUE) {
         do {
             if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
+            const DWORD owner = static_cast<DWORD>(wcstoul(fd.cFileName, nullptr, 10));
+            if (owner && owner != pid) {
+                HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, owner);
+                const bool alive = p && WaitForSingleObject(p, 0) == WAIT_TIMEOUT;
+                if (p) CloseHandle(p);
+                if (alive) continue;
+            }
             std::wstring dir = root + fd.cFileName;
             WIN32_FIND_DATAW f2;
             HANDLE h2 = FindFirstFileW((dir + L"\\*.png").c_str(), &f2);
@@ -464,7 +477,21 @@ struct TagView {
     float sx = 0, sy = 0;
     float k = 1, fade = 1;       // size (near 1, far 0.75) and opacity
     bool talking = false;        // their voice is coming in: an aqua edge and moving bars
+    bool typing = false;         // they have the chat open to write: three dots over the plate's right end
 };
+
+// Three dots that rise in turn, in a small dark bubble whose bottom right corner is at (right, bottom); `h` tall.
+inline void typingDots(float right, float bottom, float h, float a) {
+    float d = std::max(2.0f, std::round(h * 0.22f)), gap = std::max(2.0f, std::round(d * 0.8f)), pad = std::round(h * 0.34f);
+    float w = 3 * d + 2 * gap + 2 * pad, x = std::round(right - w), y = std::round(bottom - h);
+    rect(x, y, w, h, kNight0, kPlateA * a);
+    rect(x, y + h - std::max(1.0f, std::round(h * 0.08f)), w, std::max(1.0f, std::round(h * 0.08f)), kSand, a);
+    for (int i = 0; i < 3; ++i) {
+        float ph = static_cast<float>((g_now + i * 180) % 900) / 900.0f;
+        float lift = ph < 0.35f ? std::round(std::sin(ph / 0.35f * 3.1415927f) * d * 0.7f) : 0;
+        rect(x + pad + i * (d + gap), std::round(y + (h - d) / 2 - lift), d, d, kSand, a * (lift > 0 ? 1.0f : 0.6f));
+    }
+}
 
 // Three bars that move while someone talks, `h` tall with their middle at cy, from x. Returns the width.
 inline float voiceBars(float x, float cy, float h, uint32_t rgb, float a, uint32_t seed) {
@@ -502,6 +529,7 @@ inline void tag(const TagView& v) {
         voiceBars(x - lean(ph) * 0.5f - u(8) * k - bw, y + ph / 2, bh, kAqua, a, static_cast<uint32_t>(v.name.size()));
     }
     text(v.name, x + edge + padX, y + (ph - nameSize * 1.2f) / 2, nameSize, BOLD, v.down ? kDanger : kSand, a, 0, true);
+    if (v.typing) typingDots(x + pw - lean(ph) * 0.5f, y - std::max(2.0f, std::round(3 * U * k)), std::round(ph * 0.62f), a);
     float yy = y + ph;
     if (barH > 0) {
         yy += gap;
@@ -657,11 +685,18 @@ inline void joinScreen(const JoinScreenView& v) {
     const float pad = u(22);
     const float band = u(5);
     const float headH = u(118);
-    const float statH = u(58);
-    const float barBlock = u(44);
-    const float logLines = 7;
-    const float logH = u(36) + logLines * u(24);
-    const float h = band + headH + statH + barBlock + logH + pad;
+    const bool refused = v.phase == 5;
+    const float inner = w - 2 * pad;
+    const float inset = u(16);
+    const float font = refused ? u(22) : u(19);
+    const float lineH = font + u(5);
+    const std::string detail = v.detail.empty() ? (refused ? "The server refused the connection." : "Waiting…") : v.detail;
+    const auto lines = wrap(detail, font, SEMI, inner - 2 * inset, 5);
+    const float statusH = u(46) + lineH * static_cast<float>(lines.size());
+    constexpr size_t logLines = 7;
+    const size_t rows = refused ? std::min(logLines, v.log.size()) : logLines;
+    const float logH = rows ? u(52) + static_cast<float>(rows) * u(24) : 0;
+    const float h = band + headH + (refused ? 0 : u(98)) + statusH + logH + pad;
     const float x = std::round((W - w) / 2);
     const float y = std::round((H - h) / 2);
     const uint32_t accent = v.phase == 5 ? kDanger : kFlamingo;
@@ -683,41 +718,41 @@ inline void joinScreen(const JoinScreenView& v) {
         text(v.player, x + pad + measure(v.server, u(18), SEMI, 20) + u(14), ty + u(78), u(16), SEMI, kMist2, 1, 0, false, 20);
 
     ty += headH;
-    rect(x + pad, ty, w - 2 * pad, 1, kNight2, 1);
-    const float colW = (w - 2 * pad) / 3;
-    char pct[16];
-    snprintf(pct, sizeof pct, "%d%%", static_cast<int>(std::round(std::clamp(v.progress, 0.f, 1.f) * 100)));
-    text("PROGRESS", x + pad, ty + u(14), u(12), BOLD, kMist2, 1, 0, false, 80);
-    text(pct, x + pad, ty + u(30), u(28), BOLD, kSand, 1, 0, false, 10);
-    text("RESOURCES", x + pad + colW, ty + u(14), u(12), BOLD, kMist2, 1, 0, false, 80);
-    text(std::to_string(v.resourceCount), x + pad + colW, ty + u(30), u(28), BOLD, kSand, 1, 0, false, 10);
-    text("STATUS", x + pad + 2 * colW, ty + u(14), u(12), BOLD, kMist2, 1, 0, false, 80);
-    if (!v.detail.empty()) {
-        auto lines = wrap(v.detail, u(16), SEMI, colW - u(6), 2);
-        float dy = ty + u(28);
-        for (const auto& l : lines) {
-            text(l, x + pad + 2 * colW, dy, u(16), SEMI, detailCol, 1, 0, false, 12);
-            dy += u(20);
-        }
-    } else
-        text("Waiting…", x + pad + 2 * colW, ty + u(30), u(16), SEMI, kMist, 1, 0, false, 12);
+    // A full progress bar on a refusal looks like a successful join.
+    if (!refused) {
+        rect(x + pad, ty, inner, 1, kNight2, 1);
+        const float progress = std::clamp(v.progress, 0.f, 1.f);
+        const std::string pct = std::to_string(static_cast<int>(std::round(progress * 100))) + "%";
+        const std::string count = std::to_string(v.resourceCount);
+        text("PROGRESS", x + pad, ty + u(14), u(12), BOLD, kMist2, 1, 0, false, 80);
+        text(pct, x + pad, ty + u(30), u(28), BOLD, kSand, 1, 0, false, 10);
+        const float right = x + w - pad;
+        text("RESOURCES", right - measure("RESOURCES", u(12), BOLD, 80), ty + u(14), u(12), BOLD, kMist2, 1, 0, false, 80);
+        text(count, right - measure(count, u(28), BOLD, 10), ty + u(30), u(28), BOLD, kSand, 1, 0, false, 10);
+        const float barY = ty + u(74);
+        rect(x + pad, barY, inner, u(5), kMist2, 0.45f);
+        rect(x + pad, barY, inner * std::max(progress, 0.02f), u(5), accent, 1);
+        float pulse = 0.55f + 0.45f * std::fabs(std::sin(static_cast<float>(g_now % 1400) / 1400.f * 3.14159f));
+        dot(x + pad - u(16), barY + u(2.5f), u(8), accent, pulse);
+        ty += u(98);
+    }
 
-    ty += statH;
-    const float barW = w - 2 * pad;
-    const float barY = ty + u(18);
-    rect(x + pad, barY, barW, u(5), kMist2, 0.45f);
-    const float fill = std::clamp(v.progress, 0.02f, 1.f);
-    rect(x + pad, barY, barW * fill, u(5), accent, 1);
-    float pulse = v.phase == 5 ? 1.f : 0.55f + 0.45f * std::fabs(std::sin(static_cast<float>(g_now % 1400) / 1400.f * 3.14159f));
-    dot(x + pad - u(16), barY + u(2.5f), u(8), accent, pulse);
-
-    ty += barBlock;
-    rect(x + pad, ty, w - 2 * pad, 1, kNight2, 1);
+    rect(x + pad, ty, inner, statusH, detailCol, 0.08f);
+    rect(x + pad, ty, u(4), statusH, detailCol, 1);
+    text(refused ? "REASON" : "STATUS", x + pad + inset, ty + u(12), u(13), BOLD, detailCol, 1, 0, false, 100);
+    float dy = ty + u(32);
+    for (const auto& line : lines) {
+        text(line, x + pad + inset, dy, font, SEMI, kSand, 1, 0, false, 12);
+        dy += lineH;
+    }
+    if (!rows) return;
+    ty += statusH + u(16);
+    rect(x + pad, ty, inner, 1, kNight2, 1);
     ty += u(12);
     text("SESSION LOG", x + pad, ty, u(12), BOLD, kMist2, 1, 0, false, 140);
     ty += u(22);
     const size_t n = v.log.size();
-    const size_t start = n > logLines ? n - static_cast<size_t>(logLines) : 0;
+    const size_t start = n > logLines ? n - logLines : 0;
     if (n == 0)
         text("Waiting for the server…", x + pad, ty, u(16), SEMI, kMist2, 1, 0, false, 12);
     for (size_t i = start; i < n; ++i) {
@@ -729,7 +764,8 @@ inline void joinScreen(const JoinScreenView& v) {
 
 // The connection badge, bottom left: the wordmark on a light block, then the server.
 struct BadgeView {
-    int link = 1;                // 0 joining, 1 connected, 2 no answer, 3 refused, 4 left (the server stopped answering)
+    int link = 1;                // 0 joining, 1 connected, 2 no answer, 3 refused, 4 left (the server stopped answering),
+                                 // 5 offline (lobby.h: no server picked; `reason` is the key that opens the list)
     std::string server, name, reason;
     int ping = 0;
     std::string ver;             // "v0.2.7": this client's, plus the server's when it differs
@@ -744,14 +780,15 @@ inline void badge(const BadgeView& v) {
     float h = u(40), x = u(24), y = H - u(24) - h - g_bottomLift, size = u(19);
     float lw = logoWidth(u(26));
     float logoBox = u(11) + lw + u(10) + lean(h);
-    uint32_t c = v.link == 1 ? kOk : (v.link == 0 ? kWarn : kDanger);
-    float pulse = v.link == 1 ? 1.0f : 0.5f + 0.5f * std::fabs(std::sin(static_cast<float>(g_now % 1600) / 1600.f * 3.14159f));
+    uint32_t c = v.link == 1 ? kOk : (v.link == 0 ? kWarn : (v.link == 5 ? kMist : kDanger));
+    float pulse = v.link == 1 || v.link == 5 ? 1.0f : 0.5f + 0.5f * std::fabs(std::sin(static_cast<float>(g_now % 1600) / 1600.f * 3.14159f));
     std::string main, extra, ping;
     switch (v.link) {
         case 0: main = "Connecting to " + v.server; break;
         case 2: main = "No answer from " + v.server; break;
         case 3: main = "Refused: " + v.reason; break;
         case 4: main = "Disconnected from " + v.server; break;
+        case 5: main = "Offline · " + v.reason + " servers"; extra = v.name; break;
         default: main = v.server; extra = v.name; ping = std::to_string(v.ping) + " ms";
     }
     // What the server says while it decides (link 0), and a refusal too long for the badge, go above it.
@@ -798,14 +835,13 @@ struct LostView {
     int left = 0;            // whole seconds to go
     float frac = 1.0f;       // the time left, 1 to 0 (the bar)
     bool dropped = false;    // the countdown ran out: disconnected
-    bool quitting = false;   // conn_lost_quit=1: the game closes at 0
 };
 
 inline void lostBox(const LostView& v) {
     const std::string title = v.dropped ? "DISCONNECTED" : "CONNECTION LOST";
     const std::string line = v.dropped
         ? v.server + " stopped answering. Join again from the launcher."
-        : "No answer from " + v.server + ". " + (v.quitting ? "The game closes" : "Disconnecting") + " in " +
+        : "No answer from " + v.server + ". " + std::string("Disconnecting") + " in " +
               std::to_string(v.left) + " s unless it comes back.";
     const float tSize = u(30), lSize = u(21), pad = u(26), edge = u(8);
     const float wide = std::max(measure(title, tSize, XBOLD, 40), measure(line, lSize, SEMI, 15)) + 2 * pad + edge;
@@ -853,8 +889,8 @@ inline void notices() {
     }
 }
 
-// The chat, bottom left above the badge: the last lines, each on a faint plate. With `typing`, the entry line.
-// kind: what drew it (chatBox, the new look, tells them apart; chat, the classic one, only by the name).
+// The chat's lines, kept to draw (chatBox, bottom left above the badge) and to scroll back through.
+// kind: what it is (chatBox draws each kind its own way).
 enum ChatKind { CHAT_PLAYER, CHAT_SYSTEM, CHAT_NOTE, CHAT_ME };
 struct ChatLine {
     std::string name, body;  // name "": a system line
@@ -935,7 +971,7 @@ inline float plainMeasure(const std::string& s, float size) {
     return a;
 }
 
-// chat_font_warm (ui.h, once we are in a server): the players' chat face loaded before anyone writes, not in the
+// plainWarm (ui.h, once we are in a server): the players' chat face loaded before anyone writes, not in the
 // frame that draws the first line (the beta.8 test: our pass took 549 ms the frame inuckles's "ç" came). Measures
 // and draws, all but invisible, a line with the accents a chat has, at the chat's size. Returns the ms it took here
 // (the drawing itself is ViceHook's, later in the frame).
@@ -957,40 +993,7 @@ inline float plain(const std::string& s, float x, float y, float size, uint32_t 
     return plainMeasure(s, px);
 }
 
-inline void chat(bool typing, const std::string& entry) {
-    float x = u(24), size = u(21), lineH = u(29), bottom = H - u(24) - u(40) - u(20) - g_bottomLift;
-    float w = u(560);
-    if (typing) {
-        float h = u(38), y = bottom - h;
-        rect(x, y, w, h, kNight0, 0.84f);
-        rect(x, y + h - u(3), w, u(3), kFlamingo, 1);
-        float tx = x + u(12), ty = y + (h - u(3) - size * 1.2f) / 2;
-        tx += text("说", tx, ty + u(3), u(16), XBOLD, kFlamingo, 1, 0, false, 100) + u(10);
-        tx += plain(entry, tx, ty + u(1), std::round(size * 0.86f), kSand, 1);
-        if ((g_now / 500) % 2 == 0) rect(tx + u(5), y + u(8), u(2), u(20), kSand, 1);
-        text("ENTER SEND · ESC CLOSE", x + w - u(12), ty + u(4), u(14), SEMI, kMist2, 1, 2, false, 100);
-        bottom = y - u(8);
-    }
-    int shown = 0;
-    float y = bottom - lineH;
-    for (auto it = g_chat.rbegin(); it != g_chat.rend() && shown < 7; ++it, ++shown) {
-        uint64_t age = g_now - it->born;
-        if (!typing && age > kChatMs) break;
-        float a = typing || age < kChatMs - 1000 ? 1.0f : (kChatMs - age) / 1000.0f;
-        bool sys = it->name.empty();
-        float wN = sys ? 0 : measure(it->name, size, XBOLD, 15) + measure(" ", size, SEMI);
-        float bodySize = std::round(size * 0.86f);
-        float wB = sys ? measure(it->body, size, BLACK_IT, 0) : plainMeasure(it->body, bodySize);
-        rect(x, y, u(10) + wN + wB + u(10), lineH - u(2), kNight0, 0.5f * a);
-        float tx = x + u(10), ty = y + (lineH - u(2) - size * 1.2f) / 2;
-        if (!sys) { text(it->name, tx, ty, size, XBOLD, it->colour, a, 0, true, 15); tx += wN; }
-        if (sys) text(it->body, tx, ty, size, BLACK_IT, kMist, a, 0, true, 0);
-        else plain(it->body, tx, ty + u(1), bodySize, kSand, a);
-        y -= lineH;
-    }
-}
-
-// ---- the chat, new look (chat_style=new; chat above is chat_style=classic) -------------------------------------
+// ---- the chat ---------------------------------------------------------------------------------------------------
 // The lines on dark plates with a slanted edge in the sender's colour, long ones in several rows; the entry bar with
 // a SAY / CMD chip, the brand's stripe under it, a cursor that moves, the selection, and the commands that fit what
 // is typed. While typing: more lines, their times, scrolling back (PgUp/PgDn) and one picked to copy (Ctrl+Up/Down).
@@ -1400,6 +1403,7 @@ struct MenuRow {
     float meter = -1;            // 0..1: a live meter instead of the value (the microphone)
     float mark = -1;             // 0..1: a tick on the meter (where the open microphone starts talking)
     bool button = false;         // the value is a button ("Play"): Enter presses it
+    bool plain = false;          // resource-provided strings must not create persistent text textures
 };
 struct MenuView {
     std::string title = "SETTINGS", keyName, status;
@@ -1453,7 +1457,10 @@ inline void menu(const MenuView& v) {
         const MenuRow& r = v.rows[i];
         if (i == first || r.group != last) {
             last = r.group;
-            text(upper(r.group), x + pad, ry + u(12), u(15), BOLD, kMist, 1, 0, false, 140);
+            if (r.plain) {
+                auto lines = plainWrap(r.group, u(15), u(460), u(460));
+                if (!lines.empty()) plain(lines.front(), x + pad, ry + u(12), u(15), kMist);
+            } else text(upper(r.group), x + pad, ry + u(12), u(15), BOLD, kMist, 1, 0, false, 140);
             rect(x + pad, ry + groupH - u(5), w - 2 * pad, u(1), kMist2, 0.5f);
             ry += groupH;
         }
@@ -1463,7 +1470,10 @@ inline void menu(const MenuView& v) {
             plate(x + u(8), ry + u(2), w - u(16), rowH - u(4), 0xFFFFFF, 0.08f);
             slant(x + u(8) - lean(rowH - u(4)) * 0.5f, ry + u(2), u(6) + lean(rowH - u(4)), rowH - u(4), kFlamingo, 1);
         }
-        text(r.label, x + pad + u(8), cy - u(21) * 0.62f, u(21), SEMI, on ? kSand : 0xD9D2E9, 1, 0, false);
+        if (r.plain) {
+            auto lines = plainWrap(r.label, u(21), u(360), u(360));
+            if (!lines.empty()) plain(lines.front(), x + pad + u(8), cy - u(21) * 0.62f, u(21), on ? kSand : 0xD9D2E9);
+        } else text(r.label, x + pad + u(8), cy - u(21) * 0.62f, u(21), SEMI, on ? kSand : 0xD9D2E9, 1, 0, false);
         float vx = x + w - pad - u(8);
         if (r.meter >= 0) {
             meterBar(vx - u(240), cy - u(7), u(240), u(14), r.meter, r.mark);

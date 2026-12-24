@@ -8,7 +8,7 @@
 // (https://github.com/Geckomacabre/vimp, commit c4a47fe), crates/vimp-asi/src/game.rs, GPL-3.0-or-later.
 // Changed: written in C++ as a state machine fed with what the game says; no stand-in pistol for a weapon this game
 // does not define (it is logged and left alone); the drawn weapon is read back once and drawn again at most twice.
-// The second way of giving (`backupDue`, `backupGiven`; weaponsync.h's giveInternal, weapon_give_internal) is VI:MP's.
+// The second way of giving (`backupDue`, `backupGiven`; weaponsync.h's giveInternal) is VI:MP's.
 #pragma once
 #include <cstdint>
 
@@ -29,7 +29,7 @@ constexpr uint64_t kRetryEvery = 10000, kSlowRetry = 60000;
 constexpr int kQuickRetries = 6;
 // An armed copy's hand is read this often (ms): the game may have put its weapon away or taken it.
 constexpr uint64_t kVerifyEvery = 5000;
-// A weapon given up on that the second way of giving (weapon_give_internal) took: looked for again this soon (ms).
+// A weapon given up on that the second way of giving (weaponsync.h's giveInternal) took: looked for again this soon (ms).
 constexpr uint64_t kBackupLook = 1000;
 // What a give asks for, in order, until the inventory takes one: the rounds, then no ammo (-1, as the title's scripts
 // give a flashlight or binoculars, which have none: gecko-vimp's give_ammo), then 0.

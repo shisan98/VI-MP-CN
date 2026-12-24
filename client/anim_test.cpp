@@ -1,6 +1,7 @@
 // anim_test: the pure decisions of anim.h (motion, the jump detector, boarding, seats, the new wire data), no game.
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <string>
 
@@ -41,6 +42,45 @@ static void motionTests() {
     w.gait = 9;
     CHECK(motionOf(w) == M_SPRINT);
     CHECK(std::string(motionName(M_CLIMB)) == "climb");
+    CHECK(std::string(motionName(M_PARACHUTE)) == "parachute");
+    MotionNode chute;
+    chute.motion = M_PARACHUTE;
+    chute.bits = MB_INJURED;
+    MotionNode chuteBack;
+    CHECK(readMotion(motionData(chute), chuteBack) && chuteBack == chute && (chuteBack.bits & MB_INJURED));
+    // The chute open: its own bit, kept apart from the others and from a free fall.
+    MotionNode open = chute;
+    open.bits = MB_INJURED | MB_CHUTE_OPEN;
+    MotionNode openBack;
+    CHECK(readMotion(motionData(open), openBack) && openBack == open && (openBack.bits & MB_CHUTE_OPEN) && (openBack.bits & MB_INJURED));
+    CHECK(open != chute && !(chuteBack.bits & MB_CHUTE_OPEN));
+    // Under water: its own bit with the swim, apart from the ladder's and the duck's, and a swim without it stays one.
+    MotionNode dive;
+    dive.motion = M_SWIM;
+    dive.bits = MB_UNDER;
+    MotionNode diveBack;
+    CHECK(readMotion(motionData(dive), diveBack) && diveBack == dive && (diveBack.bits & MB_UNDER));
+    CHECK(!(diveBack.bits & (MB_LADDER | MB_DUCK)) && MB_UNDER != MB_LADDER && MB_UNDER != MB_CHUTE_OPEN);
+    MotionNode surface;
+    surface.motion = M_SWIM;
+    MotionNode surfaceBack;
+    CHECK(readMotion(motionData(surface), surfaceBack) && !(surfaceBack.bits & MB_UNDER) && surfaceBack != dive);
+}
+
+static void persistentTaskTests() {
+    for (uint8_t phase : {1, 2}) {
+        uint8_t stance = 4, chute = phase;
+        uint32_t scenario = 0;
+        forgetPersistentTasks(stance, chute, scenario);
+        CHECK(stance == 0 && chute == 0); // same authoritative phase must start on the replacement
+    }
+    uint8_t stance = 5, chute = 0;
+    uint32_t scenario = 0x12345678;
+    forgetPersistentTasks(stance, chute, scenario);
+    CHECK(stance == 0 && scenario == 0); // do not enter the already-playing branch
+    stance = 6; // a ladder is not owned by the persistent-task reset
+    forgetPersistentTasks(stance, chute, scenario);
+    CHECK(stance == 6 && chute == 0 && scenario == 0);
 }
 
 static void jumpTests() {
@@ -68,6 +108,46 @@ static void jumpTests() {
     n.vz = 0;
     CHECK(!n.step(1000, false, 9.f, true, false));
     CHECK(n.step(1100, true, 0.f, true, false));
+    // jump_vz_air=1.2: a standing jump (IS_PED_JUMPING false, rising 1.8 m/s) counts only in the air; stairs do not.
+    JumpDetector a;
+    a.vzAir = 1.2f;
+    CHECK(a.needsAirCheck(1.8f) && !a.needsAirCheck(1.0f) && !a.needsAirCheck(3.0f));  // 3.0 is a jump by jump_vz anyway
+    CHECK(!a.step(1000, false, 1.8f, true, false, false, false));  // climbing stairs: grounded
+    CHECK(!a.step(1100, false, 1.8f, true, false, true, true));    // thrown up ragdolling
+    CHECK(!a.step(1200, false, 1.0f, true, false, true, false));   // in the air but slow
+    CHECK(a.step(1300, false, 1.8f, true, false, true, false) && a.bySpeed == 1);
+    // Swimming wins the MOTION node, but EVENT_JUMP and the pose flag are determined separately.
+    JumpDetector swimmer;
+    swimmer.vzAir = 1.2f;
+    CHECK(!swimmer.step(1000, false, 3.2f, true, false, false, false, true)); // fast ascent
+    CHECK(!swimmer.step(1050, false, 1.8f, true, false, true, false, true));  // surface, in-air flag
+    CHECK(!swimmer.held && swimmer.bySpeed == 0);
+    CHECK(swimmer.step(1100, false, 3.2f, true, false)); // genuine land rise immediately after swimming
+    JumpDetector waterEdge;
+    CHECK(waterEdge.step(1000, true, 3.2f, true, false, false, false, true)); // native takeoff at water's edge
+    CHECK(waterEdge.byNative == 1 && waterEdge.bySpeed == 0 && waterEdge.held);
+    CHECK(!waterEdge.step(1200, false, 3.2f, true, false, false, false, true) && waterEdge.held);
+    CHECK(!waterEdge.step(1300, false, 3.2f, true, false, false, false, true) && !waterEdge.held);
+    JumpDetector off;  // default: off, as before
+    CHECK(!off.step(1000, false, 1.8f, true, false, true, false));
+    // Out of a car: the first frames on foot rise fast (10.8 m/s in a game), which is no jump for settleMs.
+    JumpDetector car;
+    CHECK(!car.step(1000, false, 0.f, false, false));   // seated
+    CHECK(!car.step(1030, false, 10.8f, true, false));  // out: the ped moved up from the seat
+    CHECK(!car.held && car.settledOut == 1 && car.bySpeed == 0);
+    CHECK(car.step(1500, true, 0.f, true, false));      // IS_PED_JUMPING still counts at once
+    CHECK(!car.step(1900, false, 0.f, true, false) && !car.held);
+    CHECK(car.step(2300, false, 3.2f, true, false) && car.bySpeed == 1);  // 1300 ms after the seat: a jump again
+    // Getting up from a ragdoll (15.5 m/s in a game): the caller unsettles while IS_PED_RAGDOLL says so.
+    JumpDetector rag;
+    rag.unsettle(5000);
+    CHECK(!rag.step(5000, false, 0.f, true, false));
+    rag.unsettle(5400);
+    CHECK(!rag.step(5900, false, 15.5f, true, false) && rag.settledOut == 1);
+    CHECK(rag.step(6400, false, 3.2f, true, false));  // 1000 ms after the last ragdoll frame
+    // Never in a vehicle nor ragdolling: settled from the start, as before.
+    JumpDetector fresh;
+    CHECK(fresh.settled(0) && fresh.step(10, false, 3.2f, true, false));
 }
 
 static BoardIn entering(uint16_t net, int8_t seat, float dist) {
@@ -121,6 +201,21 @@ static void boardTests() {
         o = boardStep(k, t, e, 7001);
         CHECK(o.act == A_CANCEL && t.phase == P_NONE);
     }
+    {  // Its player sits and drives off: seated at once. Not for a car that moves before its player is in.
+        BoardState s;
+        BoardIn in = entering(7, 0, 4.f);
+        boardStep(k, s, in, 1000);
+        in.drivesOff = true;
+        CHECK(boardStep(k, s, in, 1500).act == A_NONE && s.phase == P_BOARDING);
+        in.entering = false;
+        in.seatedNet = 7;
+        in.seatedSeat = 0;
+        in.drivesOff = false;
+        CHECK(boardStep(k, s, in, 2000).act == A_NONE);
+        in.drivesOff = true;
+        BoardOut o = boardStep(k, s, in, 2500);
+        CHECK(o.act == A_SEAT && o.seat == 0 && s.phase == P_NONE);
+    }
     {  // Walks away from the car, or the car is gone.
         BoardState s;
         BoardIn in = entering(7, -1, 4.f);
@@ -170,6 +265,34 @@ static void boardTests() {
         stuck.inAny = false;
         boardStep(k, t, stuck, 6000);
         CHECK(!t.leaveGaveUp);
+    }
+    {  // MB_LEAVING: the copy starts getting out while its player still sits there, and is not seated back meanwhile.
+        BoardState s;
+        BoardIn in;
+        in.inAny = true;
+        in.seatedNet = 9;
+        CHECK(boardStep(k, s, in, 1000).act == A_NONE && s.phase == P_NONE);  // seated, no bit: nothing
+        in.leaving = true;
+        BoardOut o = boardStep(k, s, in, 1100);
+        CHECK(o.act == A_LEAVE && o.hold && s.phase == P_LEAVING && std::strcmp(o.why, "getting out") == 0);
+        in.inAny = false;                       // the copy is out before its player's VEHICLE node says so
+        CHECK(boardStep(k, s, in, 1800).hold);
+        CHECK(boardStep(k, s, in, 2600).hold && s.phase == P_LEAVING);  // past settleMs, still held: seatedNet is 9
+        in.seatedNet = 0;
+        in.leaving = false;
+        CHECK(boardStep(k, s, in, 2700).act == A_DONE);
+    }
+    {  // MB_LEAVING dropped while its player still sits (it did not get out): back in, the usual seating.
+        BoardState s;
+        BoardIn in;
+        in.inAny = true;
+        in.seatedNet = 9;
+        in.leaving = true;
+        CHECK(boardStep(k, s, in, 1000).act == A_LEAVE);
+        in.inAny = false;
+        in.leaving = false;
+        BoardOut o = boardStep(k, s, in, 1500);
+        CHECK(o.act == A_DONE && s.phase == P_NONE && std::strcmp(o.why, "got back in") == 0);
     }
     {  // enter_anim=0: nothing.
         BoardState s;
@@ -233,9 +356,16 @@ static void wireTests() {
     me.pos[0] = 1.5f;
     me.pos[2] = -2.f;
     d = meleeData(me);
-    CHECK(d.size() == 23);
+    CHECK(d.size() == 31);
     Melee rm;
     CHECK(readMelee(d, rm) && rm.phase == 1 && rm.target == 3 && rm.weapon == me.weapon && rm.pos[0] == 1.5f && rm.pos[2] == -2.f);
+    CHECK(rm.action == 0);
+    me.action = 0x6762E804u;
+    d = meleeData(me);
+    CHECK(d.size() == 31);
+    CHECK(readMelee(d, rm) && rm.action == 0x6762E804u && rm.weapon == me.weapon && rm.pos[2] == -2.f);
+    d.resize(23);  // what an older reader looks at
+    CHECK(readMelee(d, rm) && rm.action == 0 && rm.target == 3);
     CHECK(readMelee({0, 0, 0}, rm) && rm.phase == 0 && rm.target == 0);
     CHECK(!readMelee({1}, rm));
 }
@@ -269,9 +399,108 @@ static void timelineTests() {
     CHECK(motionTime(t, true, 777, 999) == 555);
 }
 
+// A copy whose player is out of a car that goes fast is taken out at once; slower, it gets out with the animation.
+void bailTests() {
+    CHECK(!carFast(0.0f) && !carFast(4.0f) && carFast(4.1f));
+    BoardParams k;
+    BoardState s;
+    BoardIn in;
+    in.inAny = in.fast = in.vehExists = true;
+    in.seatedNet = 7;
+    CHECK(boardStep(k, s, in, 1000).act == A_NONE);
+    in.leaving = true;  // the key: it rides on until its player is out
+    CHECK(boardStep(k, s, in, 1100).act == A_NONE && s.phase == P_NONE);
+    in.leaving = false;
+    in.seatedNet = 0;
+    in.drawnSeated = true;  // out by its VEHICLE node, drawn in the car still
+    CHECK(boardStep(k, s, in, 1300).act == A_NONE && boardStep(k, s, in, 1300).hold);
+    in.drawnSeated = false;
+    BoardOut o = boardStep(k, s, in, 1400);
+    CHECK(o.act == A_BAIL && !o.hold && s.phase == P_NONE);
+    CHECK(boardStep(k, s, in, 1420).act == A_NONE);  // once
+    CHECK(boardStep(k, s, in, 1600).act == A_LEAVE);  // it did not take: told to get out
+    in.inAny = in.fast = false;
+    BoardState t;
+    t.bailAt = 1400;
+    CHECK(boardStep(k, t, in, 1420).act == A_NONE && t.bailAt == 0);
+    // Told to get out while the car was slow, and the car went off before it was: taken out too.
+    BoardState u;
+    in.inAny = true;
+    CHECK(boardStep(k, u, in, 2000).act == A_LEAVE && u.phase == P_LEAVING);
+    in.fast = true;
+    CHECK(boardStep(k, u, in, 2300).act == A_BAIL && u.phase == P_NONE);
+}
+
+// MB_LEAVING goes on when the leave key goes down while we sit, for the game, and off once out or after holdMs.
+void leaveSignalTests() {
+    LeaveSignal l;
+    CHECK(!l.step(1000, true, false, true));
+    CHECK(l.step(1100, true, true, true));    // the key goes down while seated
+    CHECK(l.step(1500, true, false, true));   // let go: still getting out
+    CHECK(!l.step(2200, false, false, true));  // out: off
+    LeaveSignal held;  // the key held from getting in: no edge while seated, no leave
+    CHECK(!held.step(1000, false, true, true));
+    CHECK(!held.step(1100, true, true, true));
+    LeaveSignal chat;  // typed in the chat (the keyboard is not the game's): no leave
+    CHECK(!chat.step(1000, true, false, false));
+    CHECK(!chat.step(1100, true, true, false));
+    CHECK(!chat.step(1200, true, true, true));  // still down, no new edge
+    LeaveSignal stay;  // pressed, but it never got out: off after holdMs
+    CHECK(stay.step(1000, true, true, true));
+    CHECK(stay.step(5999, true, false, true));
+    CHECK(!stay.step(6000, true, false, true));
+    CHECK(stay.step(6100, true, true, true));  // pressed again: on again
+    LeaveSignal blocked;  // the door against a tree: out 3.5 s after the key (in the game, 2026-12-18), on all along
+    CHECK(blocked.step(1000, true, true, true));
+    CHECK(blocked.step(4499, true, false, true));
+    CHECK(!blocked.step(4500, false, false, true));
+}
+
+// A copy going down starts at its player's pose when it is off, and with its player's speed when that is fast.
+void downTests() {
+    DownStart d = downStart(0.3f, 0.5f);
+    CHECK(!d.place && !d.thrown);  // a stumble on the spot: as before
+    d = downStart(1.5f, 0.5f);
+    CHECK(d.place && !d.thrown);
+    d = downStart(0.2f, 9.0f);  // run over: thrown with its player's speed
+    CHECK(!d.place && d.thrown);
+    d = downStart(kDownPlaceM, kDownThrowMps);  // at the limits: neither
+    CHECK(!d.place && !d.thrown);
+}
+
+// A car shared as parked becomes driven traffic once someone drives it or it moves.
+void parkedCarTests() {
+    CHECK(!parkedCarDriven(false, 0.0f));
+    CHECK(!parkedCarDriven(false, 0.9f));  // rocked by a bump
+    CHECK(parkedCarDriven(false, 1.0f));
+    CHECK(parkedCarDriven(true, 0.0f));    // its driver just got in
+}
+// A fighting copy walks back to its pose past the leash, and fights again only once it is close.
+void meleeLeashTests() {
+    CHECK(!meleeLeashed(false, 1.0f));
+    CHECK(!meleeLeashed(false, kMeleeLeashM));
+    CHECK(meleeLeashed(false, 1.6f));
+    CHECK(meleeLeashed(true, 1.0f));   // walking back: not yet
+    CHECK(!meleeLeashed(true, 0.5f));  // back: fights again
+    // The fighting AI is only for a player whose moves never come (an older client), after a while.
+    CHECK(!meleeAiFights(true, 60000));
+    CHECK(!meleeAiFights(false, kMeleeAiAfterMs - 1));
+    CHECK(meleeAiFights(false, kMeleeAiAfterMs));
+    CHECK(meleeAtUsSafe(false, kMeleeSafeHealth + 1));
+    CHECK(!meleeAtUsSafe(false, kMeleeSafeHealth));
+    CHECK(!meleeAtUsSafe(false, 0));
+    CHECK(meleeAtUsSafe(true, 1));  // proof against blows: shown to the last point of health
+    CHECK(grabStops(false, 0) && !grabStops(true, 0) && !grabStops(true, 600) && grabStops(true, kGrabMaxMs));
+}
 int main() {
+    meleeLeashTests();
+    parkedCarTests();
+    downTests();
+    bailTests();
+    leaveSignalTests();
     timelineTests();
     motionTests();
+    persistentTaskTests();
     jumpTests();
     boardTests();
     seatTests();

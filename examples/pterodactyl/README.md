@@ -14,7 +14,7 @@ this repository's source on the node, following a branch or the stable or beta r
 ## Set up a node (once per Wings node, as root)
 
 ```
-git clone https://github.com/bcortezf/VI-MP.git
+git clone https://github.com/VI-MP/VI-MP.git
 docker build -t ghcr.io/bcortezf/vimp-pterodactyl:latest VI-MP/examples/pterodactyl
 bash VI-MP/examples/pterodactyl/install-autoupdate.sh
 ```
@@ -71,3 +71,12 @@ Reinstall the servers (they get the new `start.sh`), and run `install-autoupdate
 | `vimp-server` | the running build; `.vimp-built` names its commit |
 | `.target/`, `.cargo/` | cargo's build cache and downloaded crates |
 | `server.cfg` | optional: a FiveM-style config, used when present, with `resources/` beside it |
+
+## Local preflight before starting an allocation
+
+With the server process stopped, use a shell in the instance's container (or a one-shot container
+with the same installation, mounts and network) and run the installed `vimp-server check --json` using the
+same working directory, `--cfg`, `--resources` and `--bind` as the instance's normal command.
+Check from the container, not the Wings host: their sockets and paths can differ. This is an
+optional operator/CI command, not a replacement for the egg's startup command or an instruction
+to stop a live server. See [the report and exit codes](../../docs/HOSTING.md#check-a-deployment-without-starting-it).

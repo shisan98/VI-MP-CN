@@ -1,38 +1,79 @@
 # Voice chat
 
-`vimp.asi` has its own voice chat. It sends the microphone in 20 ms Opus frames over the game's UDP connection, and the
-server passes each frame on to the right players. It works on its own as proximity chat. FiveM voice resources such
-as pma-voice can also drive it through the Mumble natives, without changes.
+VI:MP itself has no voice chat. It only **carries** voice, as FiveM does: `vimp.asi` captures the microphone, sends it
+in 20 ms Opus frames over the game's UDP connection, the server passes each frame on to the right players, and the
+client plays it. What players get (proximity voice, radio, phone calls, the HUD) is up to a **resource**, through the
+FiveM Mumble natives ([CLIENT-API.md](CLIENT-API.md#voice-chat-mumble-compatible-opus)).
 
-## In the game
+- The default one is **`voice`** in [VI-MP/server-data](https://github.com/VI-MP/server-data) (`ensure voice`):
+  proximity voice for every player, and a small HUD (push-to-talk key, TALKING, who hears you, who talks).
+- pma-voice and other FiveM voice resources work the same way, instead of it or beside it.
+
+## No voice resource, no microphone
+
+The microphone opens only while a client script of the server drives voice (calls a Mumble native such as
+`MumbleSetTalkerProximity` or `MumbleSetVoiceTarget`). A server with no voice resource gets no voice from anybody; the F2
+menu's *Voice chat* row says that no resource on this server uses voice chat (the player's settings stay for the next).
+`stop voice` in the server console closes every microphone within a second; `ensure voice` opens them again unless the player chose listen-only (output only) or turned voice off.
+
+## The `voice` resource
+
+`resources/voice/client.lua`, Lua like any other resource: copy it, change it, or replace it.
+
+| Convar | Default | What it does |
+|---|---|---|
+| `voice_range` | `15` | Metres a player is heard at (1 to 100). `setr voice_range 25` in `server.cfg` |
+
+The HUD sits bottom right. While you are quiet it shows your push-to-talk key; while you talk, **TALKING** and what the
+server says became of your voice (`VOICE_ACK`, four times a second): HEARD BY 2 PLAYERS, NOBODY IN RANGE HEARS YOU,
+THE SERVER MUTED YOU, NO REPLY FROM THE SERVER, or THE MICROPHONE HEARS NOTHING. Above it, the players talking now.
+It draws with VI:MP's resource drawing natives (`DrawVimpText`, `DrawVimpRect`).
+
+A resource reads that state with `GetVimpVoiceState()` (client): `nil` while the microphone is off, else a table with
+`talking`, `mode` (`ptt`, `open`, or `listen`), `key`, `micLevel` (0..1), `monitor`, `muted`, `ackAgo` (seconds since the server's
+last reply, `-1` never), `heardBy` and `serverMuted`.
+
+### Updating a server from before
+
+Voice was built in until VI:MP 0.3.3-beta.10. A `server.cfg` from then has no `ensure voice`, so after updating its
+players would have no voice: add `ensure voice`, and copy `resources/voice` from server-data (or the release zip's
+`server\resources`) if your resources folder lacks it. VI:MP's window does it once by itself for the `server\server.cfg`
+it hosts (the Host server screen, the installer's example server): it adds the line unless the file already names
+`voice` (even as `#ensure voice`, which is how you keep it off) or a supported alternative such as `pma-voice`.
+It checks nested `exec` configs too, and leaves everything unchanged if an include cannot be read or is outside
+the hosted config directory. In that case, add the resource yourself only if your server still needs it.
+
+## The player's settings
+
+These are the player's own, in the F2 menu and the launcher's Settings. `voice=0` keeps this player's microphone and
+speakers off on every server; it cannot turn voice on where no resource uses it.
 
 | `vimp.ini` key | Default | What it does |
 |---|---|---|
 | `voice` | `1` | `0` turns voice off: no microphone, no speakers |
 | `voice_key` | `N` | Push-to-talk key: a letter, `F1`..`F12`, `CAPSLOCK`, `LALT`, or a virtual-key number |
-| `voice_mode` | `ptt` | `open` keeps the microphone open whenever it is louder than `voice_vad` |
+| `voice_mode` | `ptt` | `ptt`: push to talk; `open`: transmit on voice activity; `listen`: open speakers only, never the microphone |
 | `voice_vad` | `0.02` | Loudness that opens the microphone in `open` mode (RMS, 0..1) |
-| `voice_range` | `15` | Metres you are heard at, until a resource sets its own distance |
 | `voice_volume`, `mic_gain` | `1` | Volume of others' voices, and of your own microphone |
 | `voice_input_device` | empty | The microphone: a Windows endpoint id. Empty follows Windows' default |
 | `voice_output_device` | empty | The speakers or headphones, the same way |
-| `voice_hud` | `1` | `0` hides the voice chip and the talking players, on the right above the game's prompts |
 
-### Seeing that you are heard
+### Personal mute
 
-Bottom right, a chip shows your push-to-talk key while you are quiet. While you talk it says **TALKING**, with your
-microphone's level, and under it what the server says became of your voice (`VOICE_ACK`, four times a second):
+In F8, use `players` to find a server player ID, then `voicemute 7` or `voiceunmute 7`.
+This discards that speaker's buffered and incoming voice on **your client only**. It applies to proximity,
+radio and named targets. Other listeners, server routing, moderation and the sender's delivery counts do not
+change. The mute survives a distance cull and a voice-resource restart. It clears when the roster reports
+the player leaving or being replaced, or when you reconnect; it is not an account block list. Servers without
+the full roster cannot bind a new mute safely.
 
-| Line | Meaning |
-|---|---|
-| HEARD BY 2 PLAYERS | Your voice reaches the server, and it passes it on to that many players |
-| NOBODY IN RANGE HEARS YOU | It reaches the server, but nobody is in range (or in your channel) |
-| THE SERVER MUTED YOU | A server script muted you (`MumbleSetPlayerMuted`) |
-| NO REPLY FROM THE SERVER | This server answered before, and now does not: your voice may not arrive |
-| SENDING TO THE SERVER | A server too old to answer |
-
-THE MICROPHONE HEARS NOTHING shows when you talk and the microphone gives silence. Above the chip are the players
-talking now; their name tags get moving bars and an aqua edge, and so does their row in the player list (F3).
+**Three-client check (Windows):** With A/B/C in proximity, B mutes A: C should still hear A, and B should
+still hear C. Repeat on a shared radio channel out of proximity. Unmute on B and verify A is audible.
+Reconnect B; repeat with B muted locally by C and reuse B's ID after leaving. In F2 choose *Listen only*
+on B, hold PTT and try open-mic or resource PTT while B stays in listen-only mode: no outgoing frames,
+no input device opened (check log and Windows mic indicator with other capture apps closed), but A and C
+remain audible. Restart the voice resource and switch output devices; neither should open the microphone.
+Switch back to PTT and speak. Compare `voice=0`: neither capture nor playback.
 
 ### Settings (F2, and the launcher)
 
@@ -42,6 +83,7 @@ The F2 menu's *Microphone and speakers* rows:
 - *Hear yourself*: your microphone in your headphones, only for you, off when the menu closes;
 - *Test the speakers*: two short notes where the voices play.
 
+Listen-only also prevents the launcher's microphone test while the mode is selected.
 The launcher's Settings has the same: both lists, a level meter with *Hear yourself*, and a test sound. It writes
 the same keys to `larp\mods\vimp.ini`, and a running game switches devices within a second.
 
@@ -61,8 +103,10 @@ The debug panel (F11) has a `voice:` line:
   - every member of the frame's channels, and everyone listening to those channels, the way Mumble handles a voice
     target;
   - the players the frame names;
-  - with the proximity flag, every player within `range` metres. The server caps the range at 100 m and checks it
-    against its own positions.
+  - with the proximity flag, every player within `range` metres in the speaker's routing bucket
+    (`SetPlayerRoutingBucket`): a player in another bucket does not see the speaker, so does not hear them either. The
+    server caps the range at 100 m and checks it against its own positions. Channels and named players reach across
+    buckets (a call, a radio).
 
   The server also caps each player at 75 frames a second. A player a server script has muted reaches no one.
 - **Playback:** each speaker gets a short buffer against network jitter. Playback starts after 60 ms of voice. A lost
@@ -72,6 +116,11 @@ The debug panel (F11) has a `voice:` line:
   - by distance and by side, relative to the camera;
   - a resource's volume override plays a speaker flat at that volume;
   - an audio submix plays as a band-limited radio voice.
+- **Mouth:** while a player's voice arrives, their copy's mouth moves: the client gives the copy the game's facial mood
+  `moodtalking` (`_SET_PLAYER_FACIAL_MOOD`), and `moodnormal` when they stop, then lets the mood go
+  (`_CLEAR_PLAYER_FACIAL_MOOD`) so the game's own faces come back. It changes only when a player starts or stops
+  talking. A model without that mood keeps a still mouth; a fault turns it off and logs it. Nothing on the wire: it
+  follows the voice frames that arrive.
 
 ## Resources (pma-voice)
 

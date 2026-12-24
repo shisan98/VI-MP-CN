@@ -21,7 +21,7 @@ BEGIN
       VALUE "OriginalFilename", "vimp.asi"
       VALUE "ProductName", "VI:MP"
       VALUE "ProductVersion", "@VIMP_VERSION@"
-      VALUE "Comments", "Open source: https://github.com/bcortezf/VI-MP"
+      VALUE "Comments", "Open source: https://github.com/VI-MP/VI-MP"
     END
   END
   BLOCK "VarFileInfo"

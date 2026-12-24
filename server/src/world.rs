@@ -57,8 +57,9 @@ struct Weather {
 #[derive(Debug, Clone)]
 pub struct Clock {
     pub mode: TimeMode,
-    /// Fixed: minutes of the day at the server's clock 0, and the real ms a game minute lasts (0: stands still).
+    /// Fixed: minutes of the day at the last time/rate change, when that happened, and the real ms a game minute lasts (0: stands still).
     start_minutes: f64,
+    start_ms: u64,
     ms_per_minute: u16,
     /// Real: minutes added to UTC, and the unix time (ms) at the server's clock 0.
     utc_offset_min: i32,
@@ -82,6 +83,7 @@ impl Default for Clock {
         let mut c = Clock {
             mode: TimeMode::Fixed,
             start_minutes: 12.0 * 60.0,
+            start_ms: 0,
             ms_per_minute: DEFAULT_MS_PER_MINUTE,
             utc_offset_min: 0,
             unix_ms_at_zero: 0,
@@ -120,18 +122,28 @@ impl Clock {
     /// Sets the time of day it is at `now` (the server's clock, ms); a real or no clock becomes a running one.
     pub fn set_time(&mut self, now: u64, hour: u8, minute: u8) {
         self.mode = TimeMode::Fixed;
-        let elapsed = self.elapsed_minutes(now);
-        self.start_minutes = (f64::from(hour) * 60.0 + f64::from(minute) - elapsed).rem_euclid(24.0 * 60.0);
+        self.start_ms = now;
+        self.start_minutes = f64::from(hour) * 60.0 + f64::from(minute);
     }
 
     /// The pace from `now` on, keeping the time of day it is.
     pub fn set_scale(&mut self, now: u64, ms_per_minute: u16) {
-        let (h, m, _) = self.time(now).unwrap_or((12, 0, 0));
-        let mode = self.mode;
+        if self.ms_per_minute == ms_per_minute {
+            return;
+        }
+        if self.mode == TimeMode::Fixed {
+            self.start_minutes = self.fixed_minutes(now);
+            self.start_ms = now;
+        }
         self.ms_per_minute = ms_per_minute;
-        self.set_time(now, h, m);
-        if mode == TimeMode::Real {
-            self.mode = TimeMode::Real;
+    }
+
+    pub fn describe_scale(&self, ms_per_minute: u16) -> String {
+        match self.mode {
+            TimeMode::Off => format!("scale {ms_per_minute} ms saved for a fixed clock; the clock is off"),
+            TimeMode::Real => format!("scale {ms_per_minute} ms saved for a fixed clock; the clock uses real time"),
+            TimeMode::Fixed if ms_per_minute == 0 => "the clock stands still".into(),
+            TimeMode::Fixed => format!("a game minute lasts {ms_per_minute} ms"),
         }
     }
 
@@ -262,7 +274,7 @@ impl Clock {
             "vimp_time_scale" => {
                 let ms = v.parse::<u16>().map_err(|_| format!("vimp_time_scale {v} is not the real ms a game minute lasts (2000; 0 stands still)"))?;
                 self.set_scale(now, ms);
-                Ok(if ms == 0 { "the clock stands still".into() } else { format!("a game minute lasts {ms} ms") })
+                Ok(self.describe_scale(ms))
             }
             "vimp_time_utc_offset" => {
                 let h = v.parse::<f64>().ok().filter(|h| (-14.0..=14.0).contains(h)).ok_or_else(|| format!("vimp_time_utc_offset {v} is not hours from -14 to 14"))?;
@@ -309,8 +321,9 @@ impl Clock {
         }
     }
 
-    fn elapsed_minutes(&self, now: u64) -> f64 {
-        if self.ms_per_minute == 0 { 0.0 } else { now as f64 / f64::from(self.ms_per_minute) }
+    fn fixed_minutes(&self, now: u64) -> f64 {
+        let elapsed = if self.ms_per_minute == 0 { 0.0 } else { now.saturating_sub(self.start_ms) as f64 / f64::from(self.ms_per_minute) };
+        (self.start_minutes + elapsed).rem_euclid(24.0 * 60.0)
     }
 
     /// Hour, minute and second of the day at `now`; None with no clock.
@@ -321,7 +334,7 @@ impl Clock {
                 let ms = self.unix_ms_at_zero as i64 + now as i64 + i64::from(self.utc_offset_min) * 60_000;
                 ms.rem_euclid(86_400_000) as f64 / 60_000.0
             }
-            TimeMode::Fixed => (self.start_minutes + self.elapsed_minutes(now)).rem_euclid(24.0 * 60.0),
+            TimeMode::Fixed => self.fixed_minutes(now),
         };
         let whole = m.floor();
         Some(((whole / 60.0) as u8 % 24, (whole % 60.0) as u8, ((m - whole) * 60.0) as u8 % 60))
@@ -346,10 +359,17 @@ impl Clock {
     }
 }
 
+/// A hit of the player whose explosion a script cancelled is that explosion's when it comes this soon after it and this
+/// near it (client/blast.h pairs them the same way; the harm is told 140 to 220 ms after the blast, later when lost).
+pub const CANCELED_MS: u64 = 1_500;
+pub const CANCELED_M: f32 = 12.0;
+
 /// The explosions told lately, to tell each only once.
 #[derive(Debug, Default)]
 pub struct Explosions {
     recent: Vec<(u64, [f32; 3])>,
+    /// Cancelled by a script: when, whose, where.
+    canceled: Vec<(u64, u16, [f32; 3])>,
     pub told: u64,
     pub same: u64,
     pub refused: u64,
@@ -371,6 +391,19 @@ impl Explosions {
         self.recent.push((now, at));
         self.told += 1;
         true
+    }
+
+    /// A script cancelled the explosion of player `by` at `at`, taken a moment ago.
+    pub fn cancel(&mut self, now: u64, by: u16, at: [f32; 3]) {
+        self.told = self.told.saturating_sub(1);
+        self.refused += 1;
+        self.canceled.retain(|c| now.saturating_sub(c.0) < CANCELED_MS);
+        self.canceled.push((now, by, at));
+    }
+
+    /// Whether a hit of player `by` on something at `at` is a cancelled explosion's.
+    pub fn was_canceled(&self, now: u64, by: u16, at: [f32; 3]) -> bool {
+        self.canceled.iter().any(|c| c.1 == by && now.saturating_sub(c.0) < CANCELED_MS && dist2(c.2, at) < CANCELED_M * CANCELED_M)
     }
 }
 
@@ -405,6 +438,49 @@ mod tests {
         let mut short = blob::world(&m);
         short.truncate(10);
         assert_eq!(blob::read_world(&short).map(|w| w.blend_s), Some(0), "a 10-byte WORLD has no blend");
+    }
+
+    #[test]
+    fn configured_day_lengths_and_runtime_scale_changes() {
+        for (scale, day_minutes) in [(2000_u16, 48_u64), (4000, 96), (6000, 144)] {
+            let mut c = Clock::default();
+            c.convar(0, "vimp_time_scale", &scale.to_string()).unwrap();
+            c.set_time(0, 23, 59);
+            assert_eq!(c.time(u64::from(scale)), Some((0, 0, 0)));
+            assert_eq!(c.time(day_minutes * 60_000 / 2), Some((11, 59, 0)));
+            assert_eq!(c.time(day_minutes * 60_000), Some((23, 59, 0)));
+            assert_eq!(c.message(0).ms_per_minute, scale);
+        }
+
+        let mut c = Clock::default();
+        c.set_time(0, 23, 59);
+        c.convar(1_000, "vimp_time_scale", "0").unwrap();
+        assert_eq!(c.time(10_000), Some((23, 59, 30)));
+        assert!(c.message(10_000).frozen);
+        c.convar(10_000, "vimp_time_scale", "4000").unwrap();
+        assert_eq!(c.time(14_000), Some((0, 0, 30)));
+        assert!(!c.message(14_000).frozen);
+        assert!(c.convar(14_000, "vimp_time_scale", "65536").is_err());
+        assert!(c.convar(14_000, "vimp_time_scale", "-1").is_err());
+        assert_eq!(c.message(14_000).ms_per_minute, 4000);
+        c.convar(14_000, "vimp_time", "off").unwrap();
+        let said = c.convar(14_000, "vimp_time_scale", "6000").unwrap();
+        assert!(said.contains("clock is off"));
+        assert_eq!(c.time(14_000), None);
+        assert!(c.message(14_000).no_clock);
+        c.convar(14_000, "vimp_time", "23:59").unwrap();
+        assert_eq!(c.time(20_000), Some((0, 0, 0)));
+
+        c.set_unix(0);
+        c.convar(20_000, "vimp_time", "real").unwrap();
+        let before = c.time(20_000);
+        let said = c.convar(20_000, "vimp_time_scale", "0").unwrap();
+        assert!(said.contains("clock uses real time"));
+        assert_eq!(c.mode, TimeMode::Real);
+        assert_eq!(c.time(20_000), before);
+        assert_eq!(c.time(120_000), Some((0, 2, 0)));
+        assert_eq!(c.message(120_000).ms_per_minute, 60_000);
+        assert!(!c.message(120_000).frozen);
     }
 
     #[test]
@@ -466,6 +542,19 @@ mod tests {
         assert!(c.convar(0, "vimp_weather", "am sunny").is_err());
         assert!(c.convar(0, "vimp_weather", "am_sunny:x").is_err());
         assert_eq!(c.convar(0, "vimp_weather_blend", "5"), Ok("a change of weather takes 5 s".into()));
+    }
+
+    #[test]
+    fn the_hits_of_a_cancelled_explosion_go_with_it() {
+        let mut e = Explosions::default();
+        assert!(e.take(1_000, [0.0; 3], None));
+        e.cancel(1_000, 7, [0.0; 3]);
+        assert_eq!((e.told, e.refused), (0, 1));
+        assert!(!e.take(1_100, [1.0, 0.0, 0.0], None), "nor is it told by another game that had it");
+        assert!(e.was_canceled(1_300, 7, [5.0, 0.0, 0.0]));
+        assert!(!e.was_canceled(1_300, 8, [5.0, 0.0, 0.0]), "another player's hit");
+        assert!(!e.was_canceled(1_300, 7, [20.0, 0.0, 0.0]), "too far from it");
+        assert!(!e.was_canceled(1_000 + CANCELED_MS, 7, [5.0, 0.0, 0.0]), "too late for it");
     }
 
     #[test]

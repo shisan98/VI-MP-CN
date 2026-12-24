@@ -61,16 +61,74 @@ static void excerptTests() {
     check(crashlog::previousExcerpt("averyveryverylongline", 5).empty(), "one line longer than the limit: nothing");
     check(crashlog::previousExcerpt(log, 0).empty(), "a limit of 0: nothing");
 
-    check(crashlog::lastLine("a\nb\nlast one\n") == "last one", "the last line");
-    check(crashlog::lastLine("a\r\nlast\r\n\n") == "last", "the last line without its line ends");
-    check(crashlog::lastLine("only") == "only", "a log of one line");
-    check(crashlog::lastLine("").empty() && crashlog::lastLine("\n\n").empty(), "no line: empty");
+    check(crashlog::previousExcerpt(log.substr(log.size() - 12), 11) == "line three\n", "one lookback byte preserves a whole boundary line");
+}
+
+static void originTests() {
+    const crashlog::LogIdentity file{11, {22}, 33};
+    const auto marker = crashlog::originLine("server-a", file);
+    check(crashlog::originHasScope(marker, "server-a"), "a known endpoint is eligible for a metadata check");
+    check(!crashlog::originHasScope(marker, "server"), "partial endpoint labels do not match");
+    check(crashlog::originMatches(marker, "server-a", file), "the same endpoint and same file are eligible");
+    check(!crashlog::originMatches(marker, "server-b", file), "another endpoint must not read the previous log");
+    check(!crashlog::originMatches(marker, "server-a", {11, {44}, 33}), "a replaced file must not be read");
+    check(!crashlog::originMatches(marker, "server-a", {11, {22}, 44}), "reused file identity with different creation time is refused");
+    check(!crashlog::originMatches(marker, "server-a", {99, {22}, 33}), "the same file number on another volume is not enough");
+    check(!crashlog::originMatches(marker, "server-a", {}), "missing OS metadata is not enough");
+    check(!crashlog::originHasScope("VI:MP is running since yesterday.\n", "server-a"), "legacy markers cannot attribute any file");
+    check(!crashlog::originMatches(marker.substr(0, marker.size() - 1), "server-a", file), "a truncated marker is not enough");
+    check(!crashlog::originMatches(marker, "", file), "an unknown current server is not enough");
+    check(crashlog::mayOpenPrevious(true, true, true, true, marker, "server-a"), "same server with both uploads enabled may open an archive");
+    check(!crashlog::mayOpenPrevious(true, true, false, true, marker, "server-a"), "general log upload opt-out wins");
+    check(!crashlog::mayOpenPrevious(true, true, true, false, marker, "server-a"), "previous-log opt-out wins");
+    check(!crashlog::mayOpenPrevious(true, false, true, true, marker, "server-a"), "clean sessions are not read");
+    check(!crashlog::mayOpenPrevious(true, true, true, true, marker, "server-b"), "other servers do not open the archive");
+    check(!crashlog::mayOpenPrevious(false, true, true, true, marker, "server-a"), "before joining, no archive is opened");
+    int reads = 0;
+    auto simulatedRead = [&](size_t) {
+        ++reads;
+        return std::string("earlier diagnostics\nrecord for this test\n");
+    };
+    check(crashlog::readAttributedTail(marker, "server-a", {11, {44}, 33}, 23, simulatedRead).empty() && reads == 0,
+          "an unattributed file's payload is never read");
+    check(crashlog::readAttributedTail(marker, "server-b", file, 23, simulatedRead).empty() && reads == 0,
+          "another server's payload is never read");
+    check(crashlog::readAttributedTail(marker, "server-a", file, 23, simulatedRead) == "record for this test\n" && reads == 1,
+          "a same-server crash still provides its bounded tail");
+}
+
+static void switchIntentTests() {
+    const crashlog::LogIdentity file{11, {22}, 33};
+    const std::string marker = crashlog::switchIntentLine(file);
+    const std::string closing = std::string("[22:11:10.003] ") + crashlog::switchCloseMessage;
+    std::string tail = "[22:11:09.001] launcher started\r\n" + closing + "\r\n";
+    int reads = 0;
+    auto read = [&](size_t limit) {
+        check(limit == 1024, "switch diagnostics read a bounded tail");
+        ++reads;
+        return tail;
+    };
+    check(!crashlog::switchWasLast("", file, read) && reads == 0, "no marker, no archive read");
+    check(!crashlog::switchWasLast(marker, {11, {44}, 33}, read) && reads == 0, "do not read a replaced log");
+    check(!crashlog::switchWasLast(marker, {11, {22}, 44}, read) && reads == 0, "do not read a reused file identity");
+    check(!crashlog::switchWasLast(marker, {}, read) && reads == 0, "refuse missing file identity");
+    check(crashlog::switchWasLast(marker, file, read), "matching log with the full close line as its last line");
+    tail += "[22:11:10.170] crash: test\r\n";
+    check(!crashlog::switchWasLast(marker, file, read), "later crash is not relabeled as a switch");
+    tail = closing;
+    check(!crashlog::switchWasLast(marker, file, read), "missing newline is a partial write");
+    tail = "[22:11:10.003] launcher started\n";
+    check(!crashlog::switchWasLast(marker, file, read), "a child starting is not an exit request");
+    tail = closing + " (later error)\n";
+    check(!crashlog::switchWasLast(marker, file, read), "the terminal message must be exact");
 }
 
 int main() {
     watchTests();
     nameTests();
     excerptTests();
+    originTests();
+    switchIntentTests();
     std::printf("crashlog_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

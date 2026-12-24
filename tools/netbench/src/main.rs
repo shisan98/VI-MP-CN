@@ -8,17 +8,21 @@
 //! the same seeded runs.
 //!
 //!   vimp-netbench [--profile lan|good|normal|bad|awful|all] [--players N] [--secs S] [--seed K]
-//!                 [--delay adaptive|<ms>] [--tick HZ] [--relay instant|tick] [--csv]
+//!                 [--delay adaptive|<ms>] [--tick HZ] [--pose-hz HZ] [--fps LO-HI] [--relay instant|tick] [--csv]
+//!                 [--phase0] [--npcs N] [--traffic N] [--parked N] [--npc-hz HZ] [--churn]
 
 mod net;
 mod play;
+mod suite;
+use vimp_bot::{suite::Suite, synctest::Lane};
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::Instant;
 
 use net::{Link, Profile, PROFILES};
-use play::{Playback, Stats};
+use play::{PlayCfg, Playback, Stats};
+use vimp_proto::blob;
 use vimp_proto::client::Client;
 use vimp_proto::sim::Rng;
 use vimp_proto::{appearance, rec, Pose, EVENT_JUMP, NODE_APPEARANCE, NODE_HEALTH, NODE_IDENTITY, NODE_OUTFIT, NODE_WEAPON};
@@ -28,19 +32,89 @@ const REC: &str = include_str!("../../../testdata/rec-larp1.csv");
 
 #[derive(Debug, Clone)]
 struct Opts {
+    suite: Option<Suite>,
     profiles: Vec<Profile>,
     players: usize,
     secs: u64,
     seed: u64,
     /// None: adaptive (client/jitter.h); Some(ms): fixed.
     delay: Option<u32>,
+    delay_min: f32,
+    delay_max: f32,
+    delay_pct: f64,
+    delay_margin: f32,
     tick: u16,
+    /// setr vimp_pose_hz: poses a second each client sends (never more than one a frame).
+    pose_hz: u16,
+    /// The games' frame rates, lowest and highest (each client gets one in between).
+    fps: (f64, f64),
     instant: bool,
     csv: bool,
+    // Phase 0 options (N1..N12). The server has batching, quantized poses, the priority scheduler, the retransmit
+    // timer and the session token always on; these say what the simulated clients ask for (a client that asks for
+    // nothing is an old one, served as before) and which retransmit timer they run.
+    net_batch: bool,
+    rto: bool,
+    fast_retransmit: bool,
+    quant: bool,
+    budget_kbps: u32,
+    hermite: bool,
+    extrap_ms: u32,
+    blend_back_ms: f32,
+    max_dgram: usize,
+    session_token: bool,
+    /// Shared people (ENTITY_PED), driven traffic and parked cars in all, spread over the players (--npcs, --traffic,
+    /// --parked): each owner sends their poses at `npc_hz` (parked ones once a second).
+    npcs: usize,
+    traffic: usize,
+    parked: usize,
+    npc_hz: u16,
+    /// --churn: CONTROLS (10 Hz) and MOTION nodes that change as they do in play, for players and the shared.
+    churn: bool,
+    /// --no-grid: the server scans every entity for every player (the spatial grid off).
+    no_grid: bool,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Opts {
+            profiles: PROFILES.to_vec(),
+            suite: None,
+            players: 8,
+            secs: 60,
+            seed: 1,
+            delay: None,
+            delay_min: 120.0,
+            delay_max: 400.0,
+            delay_pct: 0.9,
+            delay_margin: 10.0,
+            tick: 20,
+            pose_hz: 30,
+            fps: (45.0, 90.0),
+            instant: true,
+            csv: false,
+            net_batch: false,
+            rto: false,
+            fast_retransmit: false,
+            quant: false,
+            budget_kbps: 0,
+            hermite: false,
+            extrap_ms: 250,
+            blend_back_ms: 0.0,
+            max_dgram: vimp_proto::SNAPSHOT_MAX_BYTES,
+            session_token: false,
+            npcs: 0,
+            traffic: 0,
+            parked: 0,
+            npc_hz: 10,
+            churn: false,
+            no_grid: false,
+        }
+    }
 }
 
 fn parse_args() -> Result<Opts, String> {
-    let mut o = Opts { profiles: PROFILES.to_vec(), players: 8, secs: 60, seed: 1, delay: None, tick: 20, instant: true, csv: false };
+    let mut o = Opts::default();
     let mut a = std::env::args().skip(1);
     while let Some(k) = a.next() {
         let mut v = || a.next().ok_or(format!("{k} needs a value"));
@@ -49,6 +123,7 @@ fn parse_args() -> Result<Opts, String> {
                 let p = v()?;
                 o.profiles = if p == "all" { PROFILES.to_vec() } else { vec![net::profile(&p).ok_or(format!("no profile {p}"))?] };
             }
+            "--synctest" => o.suite = Some(v()?.parse()?),
             "--players" => o.players = v()?.parse().map_err(|_| "--players N")?,
             "--secs" => o.secs = v()?.parse().map_err(|_| "--secs S")?,
             "--seed" => o.seed = v()?.parse().map_err(|_| "--seed K")?,
@@ -56,15 +131,63 @@ fn parse_args() -> Result<Opts, String> {
                 let d = v()?;
                 o.delay = if d == "adaptive" { None } else { Some(d.parse().map_err(|_| "--delay adaptive|<ms>")?) };
             }
+            "--delay-min" => o.delay_min = v()?.parse().map_err(|_| "--delay-min MS")?,
+            "--delay-max" => o.delay_max = v()?.parse().map_err(|_| "--delay-max MS")?,
+            "--delay-pct" => o.delay_pct = v()?.parse().map_err(|_| "--delay-pct 0..1")?,
+            "--delay-margin" => o.delay_margin = v()?.parse().map_err(|_| "--delay-margin MS")?,
             "--tick" => o.tick = v()?.parse().map_err(|_| "--tick HZ")?,
+            "--pose-hz" => o.pose_hz = v()?.parse().map_err(|_| "--pose-hz HZ")?,
+            "--fps" => {
+                let f = v()?;
+                let (lo, hi) = f.split_once('-').unwrap_or((&f, &f));
+                o.fps = (lo.parse().map_err(|_| "--fps LO-HI")?, hi.parse().map_err(|_| "--fps LO-HI")?);
+            }
             "--relay" => o.instant = v()? == "instant",
             "--csv" => o.csv = true,
+            // What the server and a current game now run: N1 + N2 + N3 + N5 (512 kbps) + N7 + N9 + N12.
+            "--phase0" => {
+                o.net_batch = true;
+                o.rto = true;
+                o.fast_retransmit = true;
+                o.quant = true;
+                o.budget_kbps = 512;
+                o.session_token = true;
+                o.hermite = true;
+                o.delay_max = 700.0;
+            }
+            "--net-batch" => o.net_batch = true,
+            "--rto" => o.rto = true,
+            "--fast-retransmit" => o.fast_retransmit = true,
+            "--pose" => match v()?.as_str() {
+                "full" => {
+                    o.quant = false;
+                }
+                "quant" => {
+                    o.quant = true;
+                }
+                _ => return Err("--pose full|quant".into()),
+            },
+            "--budget-kbps" => o.budget_kbps = v()?.parse().map_err(|_| "--budget-kbps N")?,
+            "--hermite" => o.hermite = true,
+            "--extrap-ms" => o.extrap_ms = v()?.parse().map_err(|_| "--extrap-ms MS")?,
+            "--blend-back-ms" => o.blend_back_ms = v()?.parse().map_err(|_| "--blend-back-ms MS")?,
+            "--max-dgram" => o.max_dgram = v()?.parse().map_err(|_| "--max-dgram BYTES")?,
+            "--session-token" => o.session_token = true,
+            "--npcs" => o.npcs = v()?.parse().map_err(|_| "--npcs N")?,
+            "--traffic" => o.traffic = v()?.parse().map_err(|_| "--traffic N")?,
+            "--parked" => o.parked = v()?.parse().map_err(|_| "--parked N")?,
+            "--npc-hz" => o.npc_hz = v()?.parse().map_err(|_| "--npc-hz HZ")?,
+            "--churn" => o.churn = true,
+            "--no-grid" => o.no_grid = true,
             "-h" | "--help" => return Err(String::new()),
             _ => return Err(format!("unknown {k}")),
         }
     }
     if o.players < 2 || o.players > 250 {
         return Err("--players 2..250".into());
+    }
+    if o.suite.is_some() && (o.players > 200 || o.secs == 0 || o.churn || o.npcs != 0 || o.traffic != 0 || o.parked != 0) {
+        return Err("SyncTest needs 2..200 players, positive duration and no extra NPC, traffic or churn flags".into());
     }
     Ok(o)
 }
@@ -119,15 +242,56 @@ struct Player {
     /// Its game's frames: the next one, and when it last sent a pose.
     next_frame: u64,
     frame_ms: f64,
-    last_send: u64,
+    /// When its next pose goes (ms), as client/vimp.cpp's g_nextPose: every 1000 / pose_hz on average.
+    next_pose: f64,
     skew: u64,
     shooter: bool,
     joined_at: Option<u64>,
     /// Drawn: one playback per remote it sees.
     views: BTreeMap<u16, Playback>,
+    /// The people and cars it shares, and when its next CONTROLS goes (ms).
+    owned: Vec<Owned>,
+    next_churn: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Shared {
+    Ped,
+    Traffic,
+    Parked,
+}
+
+/// An entity a player shares with the others: where it goes about, and its own clock for poses.
+struct Owned {
+    local: u16,
+    what: Shared,
+    centre: [f64; 2],
+    r: f64,
+    phase: f64,
+    /// Metres a second along its circle.
+    speed: f64,
+    next_pose: f64,
+}
+
+impl Owned {
+    fn kind(&self) -> u8 {
+        if self.what == Shared::Ped { vimp_proto::ENTITY_PED } else { vimp_proto::ENTITY_VEHICLE }
+    }
+
+    /// Where it is at `t` ms: a ped walks a small circle, a car a big one, a parked car stands.
+    fn at(&self, t: u64) -> Pose {
+        if self.what == Shared::Parked {
+            return Pose { pos: [self.centre[0] as f32, self.centre[1] as f32, 0.0], heading: self.phase.to_degrees() as f32 % 360.0, ..Pose::default() };
+        }
+        let w = self.speed / self.r;
+        let a = self.phase + w * t as f64 / 1000.0;
+        let (x, y) = (self.centre[0] + self.r * a.cos(), self.centre[1] + self.r * a.sin());
+        pose(x, y, -self.speed * a.sin(), self.speed * a.cos(), 0)
+    }
 }
 
 struct Run {
+    lanes: Vec<Lane>,
     core: Core,
     pl: Vec<Player>,
     flight: Vec<(u64, u64, usize, bool, Vec<u8>)>, // (arrives, order, client, to_server, bytes)
@@ -155,30 +319,74 @@ impl Run {
             }
         }
         let rec_len = rows.last().map(|r| r.0).unwrap_or(1).max(1);
-        let cfg = Config { tick_hz: opts.tick, relay_instant: opts.instant, max: opts.players.max(2) + 1, ..Config::default() };
+        let cfg = Config {
+            tick_hz: opts.tick,
+            relay_instant: opts.instant,
+            max: opts.players.max(2) + 1,
+            net_budget_kbps: opts.budget_kbps,
+            max_dgram_bytes: opts.max_dgram,
+            ..Config::default()
+        };
         let mut rng = Rng::new(opts.seed * 7919 + 1);
         let mut pl = Vec::new();
         for i in 0..opts.players + 1 {
             let ang = rng.f() * std::f64::consts::TAU;
             let r = 5.0 + rng.f() * 60.0;
+            let mut cl = Client::new(&format!("P{i}"));
+            cl.set_rto(opts.rto, opts.fast_retransmit);
+            cl.max_dgram = opts.max_dgram;
             pl.push(Player {
-                cl: Client::new(&format!("P{i}")),
+                cl,
                 up: Link::new(prof, true, opts.seed * 1000 + i as u64 * 2 + 1),
                 down: Link::new(prof, false, opts.seed * 1000 + i as u64 * 2 + 2),
                 t_off: (rng.next_u64() % rec_len),
                 shift: [(ang.cos() * r) as f32, (ang.sin() * r) as f32, 0.0],
                 next_frame: rng.next_u64() % 17,
-                // 45 to 90 fps, as games run.
-                frame_ms: 1000.0 / (45.0 + rng.f() * 45.0),
-                last_send: 0,
+                // 45 to 90 fps by default, as games run.
+                frame_ms: 1000.0 / (opts.fps.0 + rng.f() * (opts.fps.1 - opts.fps.0)),
+                next_pose: 0.0,
                 skew: 1_000_000 * (i as u64 + 1) + 37,
                 shooter: i % 4 == 0,
                 joined_at: None,
                 views: BTreeMap::new(),
+                owned: Vec::new(),
+                next_churn: 0.0,
             });
         }
+        // The shared: dealt out to the players in turn (never to the late joiner), all around the middle.
+        let mut local = 1000u16;
+        for (what, count) in [(Shared::Ped, opts.npcs), (Shared::Traffic, opts.traffic), (Shared::Parked, opts.parked)] {
+            for k in 0..count {
+                let owner = k % opts.players;
+                if pl[owner].owned.len() >= vimp_server::MAX_NPC_CLAIMS {
+                    continue;
+                }
+                let (r, speed) = match what {
+                    Shared::Ped => (3.0 + rng.f() * 12.0, 1.4),
+                    Shared::Traffic => (60.0 + rng.f() * 90.0, 8.0 + rng.f() * 10.0),
+                    Shared::Parked => (0.0, 0.0),
+                };
+                let ang = rng.f() * std::f64::consts::TAU;
+                let d = 10.0 + rng.f() * 140.0;
+                local += 1;
+                pl[owner].owned.push(Owned {
+                    local,
+                    what,
+                    centre: [ang.cos() * d, ang.sin() * d],
+                    r,
+                    phase: rng.f() * std::f64::consts::TAU,
+                    speed,
+                    next_pose: rng.f() * 100.0,
+                });
+            }
+        }
+        let mut core = Core::new(cfg);
+        if opts.no_grid {
+            core.grid_min = usize::MAX;
+        }
         Run {
-            core: Core::new(cfg),
+            lanes: Vec::new(),
+            core,
             pl,
             flight: Vec::new(),
             order: 0,
@@ -275,8 +483,9 @@ impl Run {
             }
         }
         self.core.poll(now);
-        let tick_ms = (1000 / self.opts.tick.max(1) as u64).max(1);
-        if now.is_multiple_of(tick_ms) {
+        // The tick on the exact rate (128 Hz: 7 or 8 ms), as the server's loop does it in microseconds.
+        let hz = self.opts.tick.max(1) as u64;
+        if now == 0 || now * hz / 1000 != (now - 1) * hz / 1000 {
             self.core.step(now);
         }
         let out = self.core.take_out();
@@ -298,7 +507,7 @@ impl Run {
         self.now += 1;
     }
 
-    /// One game frame of player `i`: send its pose when 50 ms have passed, shots, node changes; draw the others.
+    /// One game frame of player `i`: send its pose when due (pose_hz), shots, node changes; draw the others.
     fn frame(&mut self, i: usize) {
         let now = self.now;
         let l = now + self.pl[i].skew;
@@ -306,33 +515,117 @@ impl Run {
             if self.pl[i].joined_at.is_none() {
                 self.pl[i].joined_at = Some(now);
                 self.by_id.insert(id, i);
+                let owned: Vec<(u16, u8)> = self.pl[i].owned.iter().map(|o| (o.local, o.kind())).collect();
                 let c = &mut self.pl[i].cl;
+                let mut net_flags = 0u8;
+                if self.opts.net_batch {
+                    net_flags |= blob::NET_BATCH;
+                }
+                if self.opts.quant {
+                    net_flags |= blob::NET_QUANT | blob::NET_PACKED;
+                }
+                if self.opts.session_token {
+                    net_flags |= blob::NET_TOKEN;
+                }
+                if net_flags != 0 {
+                    c.hello_net(net_flags);
+                }
                 c.set_node(id, NODE_APPEARANCE, appearance(0xFBF1_DAE4_1545_B75D, i as u64));
                 for part in 0..3u8 {
                     c.set_node(id, NODE_OUTFIT + part, outfit_part(part, i as u32 * 31 + part as u32));
                 }
                 c.set_node(id, NODE_WEAPON, vec![0; 9]);
                 c.set_node(id, NODE_HEALTH, vec![200, 0, 0]);
+                for o in &owned {
+                    c.claim(o.0, o.1);
+                }
             }
-            if now.saturating_sub(self.pl[i].last_send) >= 50 {
-                self.pl[i].last_send = now;
-                let p = self.truth(i, now);
-                self.pl[i].cl.send_move(id, p, l);
-                if self.pl[i].shooter && self.rng.chance(0.15) {
-                    self.pl[i].cl.event(id, EVENT_JUMP, stamp(now), l);
-                }
-                if self.rng.chance(0.01) {
-                    let w = (self.rng.next_u64() % 8).to_le_bytes();
-                    let mut d = w.to_vec();
-                    d.push(0);
-                    self.pl[i].cl.set_node(id, NODE_WEAPON, d);
-                }
+            if let Some(suite) = self.opts.suite {
+                self.lane_frame(i, id, l, suite);
+            } else {
+                self.stock_frame(i, id, now, l);
             }
         }
         for b in self.pl[i].cl.tick(l) {
             self.send(i, true, b);
         }
         self.draw(i);
+    }
+
+    fn stock_frame(&mut self, i: usize, id: u16, now: u64, l: u64) {
+        self.shared_frame(i, l);
+        if now as f64 >= self.pl[i].next_pose {
+            // As vimp.asi: on average every `every` ms whatever the frame rate, at most one a frame.
+            let every = 1000.0 / self.opts.pose_hz.clamp(10, vimp_proto::MAX_POSE_HZ) as f64;
+            self.pl[i].next_pose = (self.pl[i].next_pose + every).max(now as f64 + every / 2.0);
+            let p = self.truth(i, now);
+            self.pl[i].cl.send_move(id, p, l);
+            if self.pl[i].shooter && self.rng.chance(0.15) {
+                self.pl[i].cl.event(id, EVENT_JUMP, stamp(now), l);
+            }
+            if self.rng.chance(0.01) {
+                let w = (self.rng.next_u64() % 8).to_le_bytes();
+                let mut d = w.to_vec();
+                d.push(0);
+                self.pl[i].cl.set_node(id, NODE_WEAPON, d);
+            }
+        }
+    }
+
+    /// What player `i` sends for what it shares, and (with --churn) its own CONTROLS and MOTION changing as in play.
+    fn shared_frame(&mut self, i: usize, l: u64) {
+        let now = self.now;
+        let Some(id) = self.pl[i].cl.id else { return };
+        let every = 1000.0 / self.opts.npc_hz.clamp(1, vimp_proto::MAX_POSE_HZ) as f64;
+        let churn = self.opts.churn;
+        let mut churn_tick = false;
+        if churn && now as f64 >= self.pl[i].next_churn {
+            self.pl[i].next_churn = (self.pl[i].next_churn + 100.0).max(now as f64 + 50.0);
+            churn_tick = true;
+        }
+        let t = now as f64 / 1000.0;
+        if churn_tick {
+            // A player: the stick wobbles at 10 Hz, its state changes now and then (walk, run, sprint, stand).
+            let c = &mut self.pl[i].cl;
+            let ph = t + i as f64;
+            c.set_node(id, vimp_proto::NODE_CONTROLS, vimp_proto::controls((ph * 1.7).sin() as f32, (0.6 + 0.4 * (ph * 0.9).sin()) as f32, 0.0, 0.0));
+            let state = match motion(i) {
+                Motion::Car | Motion::Fast => vimp_proto::MOTION_VEHICLE,
+                _ => [vimp_proto::MOTION_WALK, vimp_proto::MOTION_RUN, vimp_proto::MOTION_SPRINT, vimp_proto::MOTION_IDLE][((t / 2.5) as usize + i) % 4],
+            };
+            c.set_node(id, vimp_proto::NODE_MOTION, vimp_proto::motion(state, 0, 0, -1));
+        }
+        for k in 0..self.pl[i].owned.len() {
+            let (local, what, at, due) = {
+                let o = &self.pl[i].owned[k];
+                (o.local, o.what, o.at(now), now as f64 >= o.next_pose)
+            };
+            let Some(&net) = self.pl[i].cl.mine.get(&local) else { continue };
+            let o_every = if what == Shared::Parked { 1000.0 } else { every };
+            if due {
+                self.pl[i].owned[k].next_pose = (self.pl[i].owned[k].next_pose + o_every).max(now as f64 + o_every / 2.0);
+                self.pl[i].cl.send_move(net, at, l);
+                if what == Shared::Parked {
+                    // (a node that has not changed is not sent again)
+                    self.pl[i].cl.set_node(net, vimp_proto::NODE_TRAFFIC, vimp_proto::traffic_meta(2, 0));
+                }
+            }
+            if churn_tick && what != Shared::Parked {
+                let ph = t + local as f64;
+                let c = &mut self.pl[i].cl;
+                match what {
+                    Shared::Traffic => {
+                        c.set_node(net, vimp_proto::NODE_CONTROLS, vimp_proto::controls((ph * 1.3).sin() as f32 * 0.3, 0.5 + 0.5 * (ph * 0.4).sin() as f32, 0.0, 0.0));
+                        c.set_node(net, vimp_proto::NODE_MOTION, vimp_proto::motion(vimp_proto::MOTION_VEHICLE, 0, 0, -1));
+                    }
+                    _ => {
+                        c.set_node(net, vimp_proto::NODE_CONTROLS, vimp_proto::controls((ph * 0.8).sin() as f32 * 0.5, 0.3, 0.0, 0.0));
+                        let state = if (t / 4.0 + local as f64 * 0.37).fract() < 0.3 { vimp_proto::MOTION_IDLE } else { vimp_proto::MOTION_WALK };
+                        c.set_node(net, vimp_proto::NODE_MOTION, vimp_proto::motion(state, 0, 0, -1));
+                    }
+                }
+            }
+        }
     }
 
     fn draw(&mut self, i: usize) {
@@ -347,7 +640,17 @@ impl Run {
                 self.stats.event_ms.push((now - sent) as f32);
             }
         }
-        let delay = self.opts.delay;
+        let play_cfg = PlayCfg {
+            fixed: self.opts.delay,
+            min_ms: self.opts.delay_min,
+            max_ms: self.opts.delay_max,
+            margin_ms: self.opts.delay_margin,
+            pct: self.opts.delay_pct,
+            blend_back_ms: self.opts.blend_back_ms,
+            ..PlayCfg::default()
+        };
+        let hermite = self.opts.hermite;
+        let extrap_ms = self.opts.extrap_ms;
         let measuring = self.measuring;
         let mut views = std::mem::take(&mut self.pl[i].views);
         // A remote that left (out of range) starts over when it comes back, as its copy does in the game.
@@ -358,10 +661,20 @@ impl Run {
             if who == i {
                 continue;
             }
-            let view = views.entry(net).or_insert_with(|| Playback::new(delay, now));
-            let Some((pose, delay_ms, past_newest)) = view.frame(&self.pl[i].cl.remotes[&net].timeline, st, now) else { continue };
+            let view = views.entry(net).or_insert_with(|| Playback::new(play_cfg, now));
+            let rm = self.pl[i].cl.remotes.get_mut(&net).unwrap();
+            rm.timeline.hermite = hermite;
+            rm.timeline.max_extrapolate_ms = extrap_ms;
+            let Some((pose, delay_ms, past_newest)) = view.frame(&rm.timeline, st, now) else { continue };
             // Its first 500 ms are the copy being made (counted apart: `appear`), not the network's steady state.
             if !measuring || now < view.born + 500 {
+                continue;
+            }
+            if self.opts.suite.is_some() {
+                // No recording for these state machines. Only measure player playback.
+                self.stats.delay.push(delay_ms);
+                self.stats.frames += 1;
+                self.stats.past_newest += u64::from(past_newest);
                 continue;
             }
             let t_show = (st as i64 - delay_ms.round() as i64).max(0) as u64;
@@ -482,6 +795,9 @@ fn run(opts: &Opts, prof: Profile) -> Outcome {
             break;
         }
     }
+    if r.core.flood.moves_dropped + r.core.flood.nodes_dropped > 0 {
+        eprintln!("netbench: the anti-flood limits dropped {} MOVE and {} NODE", r.core.flood.moves_dropped, r.core.flood.nodes_dropped);
+    }
     let s = &mut r.stats;
     let per = |v: &[u64]| v[..n].iter().map(|b| *b as f32 * 8.0 / 1000.0 / secs).collect::<Vec<f32>>();
     let up = per(&s.up_bytes);
@@ -521,12 +837,17 @@ fn main() {
                 eprintln!("{e}");
             }
             eprintln!(
-                "vimp-netbench [--profile lan|good|normal|bad|awful|all] [--players N] [--secs S] [--seed K] \
-                 [--delay adaptive|<ms>] [--tick HZ] [--relay instant|tick] [--csv]"
+                "vimp-netbench [--synctest SUITE] [--profile lan|good|normal|bad|awful|all] [--players N] [--secs S] [--seed K] \
+                 [--delay adaptive|<ms>] [--tick HZ] [--pose-hz HZ] [--fps LO-HI] [--relay instant|tick] [--csv] [--phase0] \
+                 [--npcs N] [--traffic N] [--parked N] [--npc-hz HZ] [--churn]"
             );
             std::process::exit(2);
         }
     };
+    if let Some(suite) = opts.suite {
+        suite::report(&opts, suite);
+        return;
+    }
     let delay = opts.delay.map(|d| format!("{d} ms")).unwrap_or("adaptive".into());
     let relay = if opts.instant { "instant" } else { "tick" };
     let head = [
@@ -538,8 +859,8 @@ fn main() {
         println!("{}", head.join(","));
     } else {
         println!(
-            "vimp-netbench: {} players, {} s measured, seed {}, delay {delay}, tick {} Hz, relay {relay}\n",
-            opts.players, opts.secs, opts.seed, opts.tick
+            "vimp-netbench: {} players, {} s measured, seed {}, delay {delay}, tick {} Hz, relay {relay}, {} people, {} cars, {} parked{}\n",
+            opts.players, opts.secs, opts.seed, opts.tick, opts.npcs, opts.traffic, opts.parked, if opts.churn { ", node churn" } else { "" }
         );
         println!("| {} |", head.join(" | "));
         println!("|{}", " --- |".repeat(head.len()));
@@ -581,7 +902,44 @@ mod tests {
     use super::*;
 
     fn opts(players: usize, secs: u64) -> Opts {
-        Opts { profiles: Vec::new(), players, secs, seed: 1, delay: None, tick: 20, instant: true, csv: false }
+        Opts { profiles: Vec::new(), players, secs, ..Opts::default() }
+    }
+
+    #[test]
+    fn phase0_combined_options_improve_bad_network() {
+        let mut base = opts(6, 8);
+        base.seed = 2;
+        let r_base = run(&base, net::profile("bad").unwrap());
+
+        let mut opt = opts(6, 8);
+        opt.seed = 2;
+        opt.net_batch = true;
+        opt.rto = true;
+        opt.fast_retransmit = true;
+        opt.quant = true;
+        opt.hermite = true;
+        opt.blend_back_ms = 120.0;
+        opt.delay_max = 650.0;
+        opt.session_token = true;
+        let r_opt = run(&opt, net::profile("bad").unwrap());
+
+        assert!(r_opt.down_kbps < r_base.down_kbps, "quant+batch should cut down_kbps: {} vs {}", r_opt.down_kbps, r_base.down_kbps);
+        assert!(r_opt.join_ms <= r_base.join_ms + 300.0, "join {} vs {}", r_opt.join_ms, r_base.join_ms);
+    }
+
+    #[test]
+    fn people_cars_and_node_churn_cost_bandwidth_and_the_players_are_still_drawn_right() {
+        let r0 = run(&opts(4, 5), net::profile("lan").unwrap());
+        let mut o = opts(4, 5);
+        o.npcs = 6;
+        o.traffic = 3;
+        o.parked = 6;
+        o.churn = true;
+        let r = run(&o, net::profile("lan").unwrap());
+        assert!(r.down_kbps > r0.down_kbps * 1.5, "shared entities and node churn reach the others: {} vs {}", r.down_kbps, r0.down_kbps);
+        assert!(r.up_kbps > r0.up_kbps, "{} vs {}", r.up_kbps, r0.up_kbps);
+        assert!(r.err_p95 < 0.05 && r.jumps_per_min == 0.0, "err p95 {} jumps {}", r.err_p95, r.jumps_per_min);
+        assert!(r.join_ms.is_finite());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-// Where a remote is drawn between two of its poses (interp=hermite, the default): a cubic Hermite curve through
+// Where a remote is drawn between two of its poses (always, since the interp=linear choice went): a cubic Hermite curve through
 // both positions with the sender's own velocities as its tangents, timed by the sender's clock (the shared-clock
 // time each pose was taken at, as poseAt already uses). A walk or a drive that turns between two poses follows the
 // turn instead of cutting the corner on a straight line, and the speed changes smoothly at each pose instead of
@@ -7,12 +7,15 @@
 // A velocity that does not fit the way the poses went (a sender's spike, a pose from before a teleport) would bend
 // the curve away from both poses, so each tangent is checked against the straight way between them first and the
 // straight way is used where it is off (`tangent`); a span too long to trust (lost poses, a pause) or a jump too far
-// (a teleport) is drawn straight (`hermiteOk`). interp=linear draws every span straight, as before 0.2.7.
+// (a teleport) is drawn straight (`hermiteOk`).
 //
 // No code taken from another project: the Hermite basis is the textbook one. (elaaabozak's VI-MP, plugin/vimp_sync.cpp,
-// `Sample`, draws the same kind of buffer on a straight line, as interp=linear does.)
+// `Sample`, draws the same kind of buffer on a straight line, as VI:MP did before 0.2.7.)
 #pragma once
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <optional>
 
 namespace interp {
 
@@ -67,9 +70,34 @@ inline bool hermite(const float p0[3], const float v0[3], const float p1[3], con
     return true;
 }
 
+// Keep the original run-on during the first half, then brake to zero by
+// the existing horizon. Position integrates the same velocity used by the task
+// controller, so a stale pose cannot keep asking a ped to run at a frozen point.
+inline void pedCarry(const float from[3], const float v[3], float dt, float horizon, float pos[3], float vel[3]) {
+    float d = 0, speed = 0;
+    if (horizon > 0.0f && dt >= 0.0f) {
+        const float half = horizon * 0.5f;
+        const float ease = dt < half ? 0.0f : (dt >= horizon ? 1.0f : (dt - half) / half);
+        d = (dt < half ? dt : half) + half * ease * (1.0f - 0.5f * ease);
+        speed = 1.0f - ease;
+    }
+    for (int k = 0; k < 3; ++k) {
+        const float axis = std::isfinite(v[k]) ? v[k] : 0.0f;
+        pos[k] = from[k] + d * axis;
+        vel[k] = speed * axis;
+    }
+}
+
+// Wrap-safe: t is at or after b within the short pose history window.
+inline uint8_t playerFlags(uint8_t a, uint8_t b, float fraction, uint32_t t, uint32_t bAt) {
+    constexpr uint8_t gait = 3;
+    const uint8_t discrete = (t - bAt < 0x80000000u) ? b : a;
+    return static_cast<uint8_t>((discrete & ~gait) | ((fraction < 0.5f ? a : b) & gait));
+}
+
 // ---- angles (a vehicle's pitch, roll and heading, radians) with its spin (their rates, rad/s, Pose::spin) ----
 // Between two poses an angle was drawn on a straight line: a car through a bend turned at a steady rate from one pose
-// to the next and changed rate with a jerk at each, and past its newest pose (car_lead_ms) it held its heading while
+// to the next and changed rate with a jerk at each, and past its newest pose (carryOn) it held its heading while
 // its velocity carried it on: it slid out of the bend, then snapped round when the next pose came. With the sender's
 // spin the angle follows the same Hermite curve as the position, and runs on at its rate past the newest pose.
 
@@ -105,6 +133,111 @@ inline float hermiteAngle(float a0, float r0, float a1, float r1, float spanS, f
 inline float runOn(float heading, float rate, float dtS) {
     if (!std::isfinite(rate) || !(dtS > 0.0f)) return heading;
     return heading + std::remainder(rate * dtS, kTwoPi);
+}
+
+// ---- a car past its newest pose (drawn in the present: vimp.cpp carTime) ----
+// A remote car is drawn where its driver is now, not where it was: past its newest pose by up to car_predict_ms (the
+// pose's age), carried on by its velocity. Carried straight, a car in a bend leaves it outward (at 30 m/s and 0.5 rad/s,
+// 0.3 m in 200 ms, 1.1 m in 400): its velocity is turned at its heading rate as it goes (a steady turn, an arc). Past
+// that horizon its driver has gone quiet (poses lost, a pause): it brakes to a stop in kCarBrakeS instead of running on
+// at speed. No code taken from another project: the steady-turn arc is the textbook one.
+constexpr float kMinTurnRate = 0.05f; // rad/s: ignore small fluctuations on a straight when correcting a copy
+constexpr float kMaxTurnRate = 3.0f;  // rad/s: a sent heading rate past this is not trusted (a spin-out, a reset)
+constexpr float kMaxTurn = 1.5f;      // rad: the most a car is turned past its newest pose
+constexpr float kCarBrakeS = 0.5f;    // s: past the horizon, from its speed to a stop
+
+inline bool inBend(float rate) {
+    return std::fabs(rate) >= kMinTurnRate && std::fabs(rate) <= kMaxTurnRate;
+}
+
+// On bends and under braking close small horizontal gaps in 1/8 s. The 1.6 m/s
+// cap meets the normal pull at 80 cm. Fade the extra pull as the pose ages.
+inline float bendPull(float base, float gap, float rate, uint64_t frameMs, int ageMs, bool braking = false) {
+    if (!frameMs || frameMs > 50 || ageMs < 0 || ageMs >= 150) return base;
+    if (!(gap >= 0.0f && gap < 0.8f && std::fabs(rate) <= kMaxTurnRate)) return base;
+    if (!braking && std::fabs(rate) < kMinTurnRate) return base;
+    const float gain = 1.6f / std::max(gap, 0.2f);
+    const float weight = std::min(1.0f, (150 - ageMs) / 50.0f);
+    return base + weight * std::max(0.0f, gain - base);
+}
+
+// A distant copy can also travel its last placement step when physics wakes up.
+// Add at most a centimetre to this frame's travel. Keep full recovery for large gaps.
+inline float wakeFraction(float gap, float speed, uint64_t frameMs) {
+    if (!(gap > 0.0f) || !frameMs || frameMs > 100) return 1.0f;
+    const float dt = static_cast<float>(frameMs) * 0.001f;
+    const float travel = speed * dt;
+    if (gap >= travel + 1.0f) return 1.0f;
+    return std::min(1.0f, (travel + std::min(0.35f * dt, 0.01f)) / gap);
+}
+
+// Estimate the copy's yaw rate from successive readbacks, excluding rotation writes.
+// Zero means it already follows the bend. No value leaves the usual correction in charge.
+inline std::optional<float> turnImpulse(float yaw, float previous, float heading, float rate,
+                                        uint64_t frameMs, float& filtered) {
+    if (!frameMs || frameMs > 80) {
+        filtered = 0.0f;
+        return std::nullopt;
+    }
+    const float dt = static_cast<float>(frameMs) * 0.001f;
+    const float actual = std::remainder(yaw - previous, kTwoPi) / dt;
+    if (!(std::fabs(actual) < 4.0f)) {
+        filtered = 0.0f;
+        return std::nullopt;
+    }
+    filtered += (actual - filtered) * (dt / (dt + 0.022f));
+    if (frameMs > 55 || !inBend(rate)) return std::nullopt;
+
+    // Follow the driver's rate and ease out a small heading error in radians.
+    const float error = std::remainder(heading - yaw, kTwoPi);
+    if (!(std::fabs(error) < 4.0f / 57.29578f)) return std::nullopt;
+    const float change = 0.55f * (rate - filtered) + 5.6f * error;
+    const float impulse = std::clamp(std::min(45.0f * dt, 1.3f) * change, -0.17f, 0.17f);
+    return std::fabs(impulse) < 0.0025f ? 0.0f : impulse;
+}
+
+// The point and velocity `dtS` seconds on from (pos, vel), its velocity turning at `rate` rad/s about up
+// (counter-clockwise, as heading). A rate that is not a number or past kMaxTurnRate: straight.
+inline void turnOn(const float pos[3], const float vel[3], float rate, float dtS, float outPos[3], float outVel[3]) {
+    float t = dtS > 0.0f ? dtS : 0.0f;
+    if (!std::isfinite(rate) || std::fabs(rate) > kMaxTurnRate) rate = 0.0f;
+    if (std::fabs(rate * t) > kMaxTurn) rate = (rate > 0.0f ? kMaxTurn : -kMaxTurn) / t;
+    float a = rate * t;
+    float s, c1;  // the integrals of cos and sin of the turn over t: sin(a)/rate and (1 - cos(a))/rate
+    if (std::fabs(a) < 1e-4f) {
+        s = t;
+        c1 = 0.5f * rate * t * t;
+    } else {
+        s = std::sin(a) / rate;
+        c1 = (1.0f - std::cos(a)) / rate;
+    }
+    float vx = vel[0], vy = vel[1];
+    outPos[0] = pos[0] + vx * s - vy * c1;
+    outPos[1] = pos[1] + vx * c1 + vy * s;
+    outPos[2] = pos[2] + vel[2] * t;
+    float ca = std::cos(a), sa = std::sin(a);
+    outVel[0] = vx * ca - vy * sa;
+    outVel[1] = vx * sa + vy * ca;
+    outVel[2] = vel[2];
+}
+
+// A car `dtS` seconds past its newest pose: turning on (turnOn) up to `horizonS`, then braking to a stop in kCarBrakeS
+// on the way it was going. Returns how far into its braking it is (0: not braking, 1: stopped).
+inline float carryOn(const float pos[3], const float vel[3], float rate, float dtS, float horizonS, float outPos[3],
+                     float outVel[3]) {
+    float h = horizonS > 0.0f ? horizonS : 0.0f;
+    float t = dtS > 0.0f ? dtS : 0.0f;
+    turnOn(pos, vel, rate, t < h ? t : h, outPos, outVel);
+    if (t <= h) return 0.0f;
+    float b = t - h;
+    if (b > kCarBrakeS) b = kCarBrakeS;
+    float along = b - b * b / (2.0f * kCarBrakeS);  // the distance a steady stop covers in b, per m/s
+    float k = 1.0f - b / kCarBrakeS;
+    for (int i = 0; i < 3; ++i) {
+        outPos[i] += outVel[i] * along;
+        outVel[i] *= k;
+    }
+    return b / kCarBrakeS;
 }
 
 // The angular velocity (rad/s) to give a copy so it turns at pitch, roll and heading rates `rates`, plus `pull` times

@@ -1,9 +1,9 @@
 """Writes docs/FIVEM-NATIVES.md: which of FiveM's functions VI:MP has today, counted from the sources.
 
-It reads names only (API facts), never code:
+It reads names and their registration guards from the sources:
   - FiveM's own natives: ext/native-decls/*.md of a citizenfx/fivem checkout (name, side, game).
   - GTA V's natives as FiveM names them: ext/natives/natives_stash/gta_universal.lua.
-  - VI:MP: server/src/prelude.lua (+ prelude_compat.lua) and client/natives_fivem.inc.
+  - VI:MP: the Lua preludes, their host tables in script.rs and scripts.cpp, and client/natives_fivem.inc.
   - GTA VI's natives: ViceHook's data/natives-*.json.
 
     python tools/compat_report.py [fivem checkout] [ViceHook folder]
@@ -84,7 +84,8 @@ def cfx_natives():
     for f in sorted((FIVEM / "ext" / "native-decls").glob("*.md")):
         text = f.read_text(encoding="utf-8", errors="replace")
         m = re.match(r"---\n(.*?)\n---", text, re.S)
-        fm = dict(re.findall(r"(\w+):\s*(\S+)", m.group(1))) if m else {}
+        # Some declarations comment out "#game: gta5" for compatibility.
+        fm = dict(re.findall(r"^[ \t]*(\w+):[ \t]*(\S+)", m.group(1), re.M)) if m else {}
         out[f.stem] = (fm.get("apiset", "client"), fm.get("game", "any"))
     return out
 
@@ -102,25 +103,66 @@ def gta5_natives():
     return out
 
 
-def vimp_lua(path):
-    """The globals a prelude defines, by side: 'shared', 'server' or 'client'."""
-    side, out = "shared", {}
-    if not path.is_file():
-        return out
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.startswith("if IS_SERVER then"):
-            side = "server"
-        elif line.startswith("if not IS_SERVER then"):
-            side = "client"
-        elif line.startswith("else") and side in ("server", "client"):
-            side = "client" if side == "server" else "server"
-        elif line.startswith("end"):
-            side = "shared"
-        for pat in (r"^\s*function ([A-Z]\w*)\(", r"^\s*([A-Z]\w*) = "):
-            m = re.match(pat, line)
-            if m and not line.lstrip().startswith("local"):
-                out.setdefault(m.group(1), side)
+def host_names():
+    """Functions available to the preludes through the server and client host tables."""
+    rust = (ROOT / "server" / "src" / "script.rs").read_text(encoding="utf-8")
+    cpp = (ROOT / "client" / "scripts.cpp").read_text(encoding="utf-8")
+    server = re.search(r"fn host_table\(.*?Ok\(t\)", rust, re.S)
+    client = re.search(r"lua_CFunction\s*>\s*fns\[\]\s*=\s*\{.*?\};", cpp, re.S)
+    if not server or not client:
+        raise ValueError("Cannot find the Lua host tables in script.rs and scripts.cpp")
+    return {
+        "server": set(re.findall(r'\bt\.set\(\s*"(\w+)"', server[0])),
+        "client": set(re.findall(r'\{\s*"(\w+)"\s*,\s*h_\w+\s*\}', client[0])),
+    }
+
+
+def guard_sides(condition, hosts):
+    """Top-level prelude guards can require a side, a host function or both."""
+    sides = set(hosts)
+    for term in condition.split(" and "):
+        if term == "IS_SERVER":
+            sides &= {"server"}
+        elif term == "not IS_SERVER":
+            sides &= {"client"}
+        elif m := re.fullmatch(r"host\.(\w+)", term):
+            sides = {s for s in sides if m[1] in hosts[s]}
+    return sides
+
+
+def vimp_lua():
+    """Collect all sides of each global, including names defined in both preludes."""
+    hosts = host_names()
+    out = collections.defaultdict(set)
+    for filename in ("prelude.lua", "prelude_compat.lua"):
+        sides = set(hosts)
+        path = ROOT / "server" / "src" / filename
+        for line in path.read_text(encoding="utf-8").splitlines():
+            # Only the column-zero guards select sides. Nested if/else/end belong to functions.
+            line = line.partition("--")[0].rstrip()
+            if guard := re.fullmatch(r"if (.+) then", line):
+                sides = guard_sides(guard[1], hosts)
+            elif line == "else":
+                sides = set(hosts) - sides
+            elif line == "end":
+                sides = set(hosts)
+            if not sides:
+                continue
+            if m := re.match(r"^\s*function\s+([A-Z]\w*)\(", line):
+                out[m[1]].update(sides)
+            elif m := re.match(r"^\s*([A-Z]\w*(?:,\s*[A-Z]\w*)*)\s*=(?!=)", line):
+                for alias in m[1].split(","):
+                    out[alias.strip()].update(sides)
     return out
+
+
+def missing_side(name, side, has):
+    """Where a FiveM name is missing. A shared name may already exist on one side."""
+    required = ("client", "server") if side == "shared" else (side,)
+    absent = [s for s in required if not has(name, s)]
+    if len(absent) == 2:
+        return "shared"
+    return absent[0] if absent else None
 
 
 def vi_natives():
@@ -138,17 +180,12 @@ def vi_natives():
 def main():
     cfx = cfx_natives()
     v5 = gta5_natives()
-    lua = vimp_lua(ROOT / "server" / "src" / "prelude.lua")
-    for k, v in vimp_lua(ROOT / "server" / "src" / "prelude_compat.lua").items():
-        lua.setdefault(k, v)
+    lua = vimp_lua()
     inc = set(re.findall(r'^\{"(\w+)"', (ROOT / "client" / "natives_fivem.inc").read_text(encoding="utf-8"), re.M))
     vi_plain, vi_guide, vi_total = vi_natives()
 
     def has(name, side):
-        s = lua.get(name)
-        if s == "shared" or s == side:
-            return True
-        return side == "client" and name in inc
+        return side in lua.get(name, ()) or (side == "client" and name in inc)
 
     o = ["# FiveM compatibility: functions, counted from the code",
          "",
@@ -160,6 +197,9 @@ def main():
          "FiveM documents its own functions in `ext/native-decls`. Those for `rdr3` and `ny` are not counted.",
          "Those marked `gta5` depend on GTA V things (timecycles, handling, doors...).",
          "",
+         "A name counts when it is exposed on the required side, even if the function is a stub.",
+         "A shared name needs both sides to count. The lists below show where each name is still missing.",
+         "",
          "| Side | Game | In FiveM | In VI:MP | Missing |",
          "|---|---|---|---|---|"]
     groups = collections.defaultdict(list)
@@ -167,17 +207,23 @@ def main():
         if game in ("rdr3", "ny"):
             continue
         groups[(side, game)].append(name)
-    missing = {}
+    missing = collections.defaultdict(list)
+    gta5_missing = 0
     for (side, game), names in sorted(groups.items()):
-        sides = ["server", "client"] if side == "shared" else [side]
-        ok = [n for n in names if all(has(n, s) for s in sides)]
-        miss = sorted(set(names) - set(ok))
-        missing[(side, game)] = miss
+        count = 0
+        for name in names:
+            where = missing_side(name, side, has)
+            if where is not None:
+                count += 1
+                if game == "any":
+                    missing[where].append(name)
+                elif game == "gta5":
+                    gta5_missing += 1
         label = {"server": "server", "client": "client", "shared": "both"}[side]
-        o.append(f"| {label} | {'any' if game == 'any' else game} | {len(names)} | {len(ok)} | {len(miss)} |")
-    for key, title in ((("shared", "any"), "on both sides"), (("server", "any"), "on the server"), (("client", "any"), "on the client")):
-        o += ["", f"### Missing {title}", "", ", ".join(f"`{n}`" for n in missing[key]) or "None."]
-    o += ["", "The missing `gta5` ones are not listed: there are " + str(len(missing[("client", "gta5")]) + len(missing[("server", "gta5")]) + len(missing.get(("shared", "gta5"), [])))
+        o.append(f"| {label} | {game} | {len(names)} | {len(names) - count} | {count} |")
+    for side, title in (("shared", "on both sides"), ("server", "on the server"), ("client", "on the client")):
+        o += ["", f"### Missing {title}", "", ", ".join(f"`{n}`" for n in sorted(missing[side])) or "None."]
+    o += ["", f"The missing `gta5` ones are not listed: there are {gta5_missing}"
           + " and nearly all need research into the game (see the natives section of the specification)."]
 
     o += ["", "## Game natives: GTA V (what resources expect) against GTA VI",
@@ -199,25 +245,26 @@ def main():
 
     o += ["", "## The game natives resources use most",
           "",
-          f"A list of {len(COMMON)} natives picked by hand from ESX, QBCore, ox and pma-voice.",
+          f"Client-side availability of {len(COMMON)} natives picked by hand from ESX, QBCore, ox and pma-voice.",
           "",
           "| Status | Count |", "|---|---|"]
     st = {}
     for n in COMMON:
-        if n in lua:
+        if "client" in lua.get(n, ()):
             st[n] = "provided by VI:MP (Lua)"
         elif n in inc:
             st[n] = "VI native, same name"
         elif n in vi_guide:
             st[n] = "VI native with a guide name (not exposed today)"
         else:
-            st[n] = "does not exist under that name"
+            st[n] = "not exposed on the client under that name"
     for k, c in collections.Counter(st.values()).most_common():
         o.append(f"| {k} | {c} |")
-    for k in ("does not exist under that name", "VI native with a guide name (not exposed today)"):
+    for k in ("not exposed on the client under that name", "VI native with a guide name (not exposed today)"):
         o += ["", f"### {k[0].upper() + k[1:]}", "", ", ".join(f"`{n}`" for n in COMMON if st[n] == k) or "None."]
-    (ROOT / "docs" / "FIVEM-NATIVES.md").write_text("\n".join(o) + "\n", encoding="utf-8")
+    (ROOT / "docs" / "FIVEM-NATIVES.md").write_bytes(("\n".join(o) + "\n").encode("utf-8"))
     print("docs/FIVEM-NATIVES.md written")
 
 
-main()
+if __name__ == "__main__":
+    main()

@@ -15,13 +15,13 @@ function Citizen.SetTimeout(ms, fn)
 	nextTimer = nextTimer + 1
 	local id = nextTimer
 	timers[id] = true
-	CreateThread(function()
+	__vimp_spawn_for(fn, function()
 		Wait(ms)
 		if timers[id] then
 			timers[id] = nil
 			fn()
 		end
-	end)
+	end, nil)
 	return id
 end
 function Citizen.ClearTimeout(id) timers[id] = nil end
@@ -77,8 +77,10 @@ emt.__index = function(t, res)
 		__index = function(_, name)
 			if type(name) ~= 'string' then error('Invalid export name: ' .. tostring(name), 2) end
 			return function(first, ...)
+				-- The first argument is the `self` of `exports.res:fn()`. FiveM drops whatever is there, so a nil
+				-- in its place (oxmysql's `exports.oxmysql[method](nil, query)`) is not an argument either.
 				local args = table.pack(first, ...)
-				if first == proxy then args = table.pack(...) end
+				if first == proxy or first == nil then args = table.pack(...) end
 				local r = table.pack(pcall(inner[name], table.unpack(args, 1, args.n)))
 				if r[1] then return table.unpack(r, 2, r.n) end
 				local err = tostring(r[2])
@@ -195,6 +197,24 @@ function __vimp_convar(name)
 	end
 end
 
+-- ---- the server's console ---------------------------------------------------------------------------
+-- RegisterConsoleListener(fn(channel, message)): every line the console prints, from the next server tick on.
+-- Values of secret convars (passwords, keys, tokens) are replaced by ***. A listener's own prints are not given back.
+if IS_SERVER then
+	local consoleListeners = {}
+	function RegisterConsoleListener(fn)
+		consoleListeners[#consoleListeners + 1] = fn
+		host.console_listening()
+	end
+	function GetConsoleBuffer() return host.console_buffer() end
+	function __vimp_console(channel, message)
+		for _, fn in ipairs(consoleListeners) do
+			local ok, e = pcall(fn, channel, message)
+			if not ok then print('console listener: ' .. tostring(e)) end
+		end
+	end
+end
+
 -- ---- commands and access control (ACE) --------------------------------------------------------------
 if host.commands then
 	function GetRegisteredCommands()
@@ -221,6 +241,80 @@ if host.ace_check then
 	end
 end
 
+-- ---- network ids and entity lists (client) -----------------------------------------------------------
+if not IS_SERVER and host.net_of then
+	local POOLS = { CVehicle = 2, CPed = 3, CObject = 4 }
+	local REMOTE_PLAYER = 1000
+	local OPEN_FINDS = 32
+	local finds, lastFind = {}, 0
+
+	local function int(v)
+		v = tonumber(v)
+		return v and math.tointeger(v) or 0
+	end
+
+	function NetworkGetNetworkIdFromEntity(entity) return host.net_of(int(entity)) end
+	function NetworkGetEntityFromNetworkId(net) return host.net_entity(int(net)) end
+	function NetworkDoesNetworkIdExist(net) return host.net_entity(int(net)) ~= 0 end
+	function NetworkGetEntityIsNetworked(entity) return host.net_of(int(entity)) ~= 0 end
+	NetworkDoesEntityExistWithNetworkId = NetworkDoesNetworkIdExist
+	VehToNet, PedToNet, ObjToNet = NetworkGetNetworkIdFromEntity, NetworkGetNetworkIdFromEntity, NetworkGetNetworkIdFromEntity
+	NetToVeh, NetToPed = NetworkGetEntityFromNetworkId, NetworkGetEntityFromNetworkId
+	NetToObj, NetToEnt = NetworkGetEntityFromNetworkId, NetworkGetEntityFromNetworkId
+
+	function NetworkGetEntityOwner(entity)
+		entity = int(entity)
+		local owner = host.net_owner(entity)
+		if owner == 0 or not owner and not (entity > 0 and DoesEntityExist(entity)) then return -1 end
+		if not owner or owner == host.my_server_id() then return PlayerId() end
+		return REMOTE_PLAYER + owner
+	end
+	function NetworkHasControlOfEntity(entity)
+		entity = int(entity)
+		local owner = host.net_owner(entity)
+		if owner then return owner == host.my_server_id() end
+		return entity > 0 and DoesEntityExist(entity) and true or false
+	end
+	function NetworkRequestControlOfEntity(entity)
+		if NetworkHasControlOfEntity(entity) then return true end
+		host.net_ask(int(entity))
+		return false
+	end
+	function NetworkHasControlOfNetworkId(net) return NetworkHasControlOfEntity(host.net_entity(int(net))) end
+	function NetworkRequestControlOfNetworkId(net) return NetworkRequestControlOfEntity(host.net_entity(int(net))) end
+
+	function GetGamePool(name)
+		local pool = POOLS[name]
+		return pool and host.entity_pool(pool) or {}
+	end
+
+	local function find_first(pool)
+		return function()
+			lastFind = lastFind + 1
+			local list = GetGamePool(pool)
+			finds[lastFind % OPEN_FINDS] = { id = lastFind, list = list, at = 1 }
+			return lastFind, list[1] or 0
+		end
+	end
+	local function find_next(id)
+		id = int(id)
+		local find = finds[id % OPEN_FINDS]
+		if not find or find.id ~= id then return false, 0 end
+		find.at = find.at + 1
+		local entity = find.list[find.at]
+		return entity ~= nil, entity or 0
+	end
+	local function find_end(id)
+		id = int(id)
+		local find = finds[id % OPEN_FINDS]
+		if find and find.id == id then finds[id % OPEN_FINDS] = nil end
+	end
+	FindFirstPed, FindNextPed, EndFindPed = find_first('CPed'), find_next, find_end
+	FindFirstVehicle, FindNextVehicle, EndFindVehicle = find_first('CVehicle'), find_next, find_end
+	FindFirstObject, FindNextObject, EndFindObject = find_first('CObject'), find_next, find_end
+	FindFirstPickup, FindNextPickup, EndFindPickup = find_first('CPickup'), find_next, find_end
+end
+
 -- ---- players (server) --------------------------------------------------------------------------------
 if IS_SERVER then
 	function DoesPlayerExist(id) return GetPlayerName(id) ~= nil end
@@ -235,9 +329,15 @@ if IS_SERVER then
 				table.insert(ids, 1, 'license2:' .. lic)
 				table.insert(ids, 1, 'license:' .. lic)
 			end
+			-- The Discord account a pass from resources.vimp.app proved (docs/DISCORD.md).
+			local discord = host.player_discord and host.player_discord(tonumber(id) or 0)
+			if discord then table.insert(ids, 'discord:' .. discord) end
 			-- "1.2.3.4:5000" or "[::1]:5000": the address, as FiveM's ip: identifier.
 			local ip = (GetPlayerEndpoint(id) or ''):match('^%[?(.-)%]?:%d+$')
 			if ip then table.insert(ids, 'ip:' .. ip) end
+			-- The number the player keeps on this server (player-ids.txt), last so the others keep their places.
+			local uid = host.player_uid and host.player_uid(tonumber(id) or 0)
+			if uid then table.insert(ids, 'uid:' .. uid) end
 			return ids
 		end
 		function GetPlayerIdentifier(id, i) return GetPlayerIdentifiers(id)[(tonumber(i) or 0) + 1] end
@@ -255,7 +355,7 @@ if IS_SERVER then
 	function GetPlayerToken() return nil end
 	function GetPlayerTokens() return {} end
 	function GetPlayerGuid() return nil end
-	function GetPlayerLastMsg() return 0 end
+	function GetPlayerLastMsg(id) return host.player_last_msg(tonumber(id) or 0) end
 	function GetHostId() return nil end
 	GetPlayerEP = GetPlayerEndpoint
 	RconPrint = Citizen.Trace
@@ -274,6 +374,12 @@ if IS_SERVER then
 	function FlagServerAsPrivate() end
 	function EnableEnhancedHostSupport() end
 	function ScheduleResourceTick() end
+	function SetPlayerCullingRadius(player, radius)
+		host.set_player_culling_radius(tonumber(player), tonumber(radius))
+	end
+	function SetEntityDistanceCullingRadius(net, radius)
+		host.set_entity_distance_culling_radius(tonumber(net), tonumber(radius))
+	end
 	function SetPlayerRoutingBucket(player, bucket)
 		host.set_player_bucket(tonumber(player) or 0, tonumber(bucket) or 0)
 	end
@@ -291,17 +397,152 @@ if IS_SERVER then
 	end
 	function NetworkGetEntityFromNetworkId(net) return tonumber(net) or 0 end
 	function NetworkGetNetworkIdFromEntity(ent) return tonumber(ent) or 0 end
-	function GetAllVehicles()
-		local r = {}
-		for _, net in ipairs(host.entity_nets()) do
-			if host.entity_kind(net) == 2 then r[#r + 1] = net end
-		end
-		return r
+	function GetGamePool(poolName) return host.game_pool(poolName) end
+	function GetAllVehicles() return GetGamePool('CVehicle') end
+	function GetAllPeds() return GetGamePool('CPed') end
+	local ENTITY_TYPES = { 1, 2, 1 }
+	local UNARMED = GetHashKey('WEAPON_UNARMED')
+	function GetEntityType(ent) return ENTITY_TYPES[host.entity_kind(tonumber(ent) or 0)] or 0 end
+	function IsPedAPlayer(ped) return host.entity_kind(tonumber(ped) or 0) == 1 end
+	function GetEntityHeading(ent) return host.entity_heading(tonumber(ent) or 0) or 0.0 end
+	function GetEntityModel(ent) return host.entity_model(tonumber(ent) or 0) or 0 end
+	function GetEntityHealth(ent) return host.entity_health(tonumber(ent) or 0) or 0 end
+	function GetSelectedPedWeapon(ped)
+		local weapon = host.entity_weapon(tonumber(ped) or 0)
+		return weapon == 0 and UNARMED or weapon or 0
 	end
-	function GetAllPeds()
-		local r = {}
-		for _, id in ipairs(host.players()) do r[#r + 1] = id end
-		return r
+	function NetworkGetEntityOwner(ent)
+		local owner = host.entity_owner(tonumber(ent) or 0)
+		return owner == 0 and -1 or owner or 0
+	end
+	function GetVehiclePedIsIn(ped, last)
+		return host.entity_vehicle(tonumber(ped) or 0, last == true or last == 1) or 0
+	end
+	function GetPedInVehicleSeat(vehicle, seat)
+		seat = math.tointeger(tonumber(seat) or -1)
+		if not seat or seat < -1 or seat > 126 then return 0 end
+		return host.ped_in_seat(tonumber(vehicle) or 0, seat) or 0
+	end
+	function IsPedInAnyVehicle(ped) return host.entity_vehicle(tonumber(ped) or 0, false) ~= nil end
+	function IsPedRagdoll(ped) return host.ped_ragdoll(tonumber(ped) or 0) end
+	function GetPedSourceOfDeath(ped) return (host.ped_death(tonumber(ped) or 0)) end
+	function GetPedCauseOfDeath(ped) return (select(2, host.ped_death(tonumber(ped) or 0))) end
+	function GetEntityRotation(ent) return vector3(host.entity_rotation(tonumber(ent) or 0)) end
+	function GetEntityVelocity(ent) return vector3(host.entity_velocity(tonumber(ent) or 0)) end
+	function GetEntitySpeed(ent) return host.entity_speed(tonumber(ent) or 0) end
+	local function part(bits, index)
+		index = math.tointeger(tonumber(index) or -1)
+		return index ~= nil and index >= 0 and index < 6 and bits >> index & 1 == 1
+	end
+	function GetVehicleNumberPlateText(vehicle) return host.vehicle_plate(tonumber(vehicle) or 0) end
+	function SetVehicleNumberPlateText(vehicle, text) return host.set_vehicle_plate(tonumber(vehicle) or 0, text) end
+	-- Every part fitted on a vehicle, by item hash, as its owner's game reported it (nil: no report yet).
+	-- SetVehicleTuningParts asks that game to fit `items` and to empty the slots in `emptied`; the rest stays. A hash
+	-- comes as GetHashKey gives it or unsigned; a name is turned into one.
+	local function hashes(list)
+		if list == nil then return {} end
+		if type(list) ~= 'table' then return nil end
+		local out = {}
+		for i, x in ipairs(list) do
+			if type(x) == 'string' then x = host.joaat(x) end
+			x = math.tointeger(x)
+			if not x then return nil end
+			out[i] = x
+		end
+		return out
+	end
+	function GetVehicleTuningParts(vehicle) return host.vehicle_parts(tonumber(vehicle) or 0) end
+	function SetVehicleTuningParts(vehicle, items, emptied)
+		items, emptied = hashes(items), hashes(emptied)
+		return items ~= nil and emptied ~= nil and host.set_vehicle_parts(tonumber(vehicle) or 0, items, emptied)
+	end
+	-- A vehicle away for everyone, its owner's game too. A player's ped is not deleted: false.
+	function DeleteEntity(ent) return host.delete_entity(tonumber(ent) or 0) end
+	function DeleteVehicle(vehicle) return GetEntityType(vehicle) == 2 and DeleteEntity(vehicle) end
+	function GetVehicleEngineHealth(vehicle) return (host.vehicle_damage(tonumber(vehicle) or 0)) end
+	function GetVehicleBodyHealth(vehicle) return (select(2, host.vehicle_damage(tonumber(vehicle) or 0))) end
+	function GetVehicleDoorStatus(vehicle, door)
+		local _, _, doors = host.vehicle_damage(tonumber(vehicle) or 0)
+		return part(doors, door) and 7 or 0
+	end
+	function IsVehicleTyreBurst(vehicle, wheel)
+		local _, _, _, tyres = host.vehicle_damage(tonumber(vehicle) or 0)
+		return part(tyres, wheel)
+	end
+	function IsVehicleSirenOn(vehicle) return (host.vehicle_switches(tonumber(vehicle) or 0)) end
+	function GetVehicleDoorLockStatus(vehicle)
+		local _, locked = host.vehicle_switches(tonumber(vehicle) or 0)
+		return locked == nil and 0 or locked and 2 or 1
+	end
+	function GetVehicleLightsState(vehicle)
+		local _, _, on, high = host.vehicle_switches(tonumber(vehicle) or 0)
+		return on ~= nil, on and 1 or 0, high and 1 or 0
+	end
+end
+
+-- ---- zones (colshapes) -------------------------------------------------------------------------------
+if host.colshape_create then
+	local NAN = 0.0 / 0.0
+	local function int(v) return math.tointeger(tonumber(v) or 0) or 0 end
+	local function ref(v)
+		local id = int(v)
+		return id > 0 and id <= 0x7fffffff and id or 0
+	end
+	local function flat(count, ...)
+		local args, out = table.pack(...), {}
+		for i = 1, args.n do
+			local parts = { __vimp_vecparts(args[i]) }
+			if parts[1] == 0 then parts = { 1, tonumber(args[i]) or NAN } end
+			for j = 2, #parts do out[#out + 1] = parts[j] + 0.0 end
+		end
+		return table.move(out, 1, count, 1, {})
+	end
+	local KINDS = { Circle = { 1, 3 }, Cuboid = { 2, 6 }, Cylinder = { 3, 5 }, Polygon = { 4, 2 }, Rectangle = { 5, 6 }, Sphere = { 6, 4 } }
+	for name, about in pairs(KINDS) do
+		local kind, count = about[1], about[2]
+		_G['CreateColshape' .. name] = function(...) return host.colshape_create(kind, flat(count, ...)) end
+		_G['IsColshape' .. name] = function(id) return host.colshape_kind(ref(id)) == kind end
+		_G['GetColshape' .. name .. 'Data'] = function(id)
+			local data = host.colshape_data(ref(id), kind)
+			if not data then return false end
+			return true, table.unpack(data, 1, count)
+		end
+	end
+	function CreateColshapePolygon(minZ, maxZ, points)
+		local data = flat(2, minZ, maxZ)
+		if type(points) == 'table' then
+			for i = 1, #points do data[i + 2] = (tonumber(points[i]) or NAN) + 0.0 end
+		end
+		return host.colshape_create(KINDS.Polygon[1], data)
+	end
+	function DeleteColshape(id) host.colshape_delete(ref(id)) end
+	function DoesColshapeExist(id) return host.colshape_kind(ref(id)) ~= 0 end
+	function IsPointInsideColshape(id, x, y, z)
+		if type(x) == 'vector3' then x, y, z = x.x, x.y, x.z end
+		return host.colshape_contains(ref(id), tonumber(x) or NAN, tonumber(y) or NAN, tonumber(z) or 0.0)
+	end
+	function SetColshapeEntityType(id, entityType, on)
+		entityType = math.tointeger(tonumber(entityType) or -1)
+		if not entityType or entityType < 0 or entityType > 13 then return end
+		host.colshape_detect(ref(id), entityType, on ~= nil and on ~= false and on ~= 0)
+	end
+	function IsColshapeEntityTypeSet(id, entityType)
+		entityType = math.tointeger(tonumber(entityType) or -1)
+		if not entityType or entityType < 0 or entityType > 13 then return false end
+		return host.colshape_detects(ref(id), entityType)
+	end
+	function GetEntitiesInRadius(x, y, z, radius, entityType, _, models)
+		entityType = int(entityType)
+		if entityType ~= 1 and entityType ~= 2 then return {} end
+		local found = host.entities_near(tonumber(x) or NAN, tonumber(y) or NAN, tonumber(z) or NAN, tonumber(radius) or NAN, entityType == 2)
+		if type(models) ~= 'table' or next(models) == nil then return found end
+		local wanted, out = {}, {}
+		for _, model in pairs(models) do wanted[model] = true end
+		for _, entity in ipairs(found) do
+			local name = GetEntityModelNameHash and GetEntityModelNameHash(entity)
+			if wanted[GetEntityModel(entity)] or name and wanted[name] then out[#out + 1] = entity end
+		end
+		return out
 	end
 end
 
@@ -310,10 +551,27 @@ function FormatStackTrace() return debug.traceback('', 2) end
 function DuplicateFunctionReference(ref) return ref end
 function DeleteFunctionReference() end
 function GetInstanceId() return 1 end
-function GetGameBuildNumber() return 0 end
-function ProfilerIsRecording() return false end
-function ProfilerEnterScope() end
-function ProfilerExitScope() end
+function GetGameBuildNumber() return host.game_build and host.game_build() or 0 end
+if not IS_SERVER then
+	function GetCurrentServerEndpoint() return host.server_endpoint and host.server_endpoint() end
+	function SetDiscordAppId(id) host.discord_presence(0, id) end
+	function SetRichPresence(text, state) host.discord_presence(1, text, state) end
+	function SetDiscordRichPresenceAsset(key) host.discord_presence(2, key) end
+	function SetDiscordRichPresenceAssetText(text) host.discord_presence(3, text) end
+	function SetDiscordRichPresenceAssetSmall(key) host.discord_presence(4, key) end
+	function SetDiscordRichPresenceAssetSmallText(text) host.discord_presence(5, text) end
+	function SetDiscordRichPresenceAction(index, label, url)
+		if index == 0 or index == 1 then host.discord_presence(6 + 2 * index, label, url) end
+	end
+end
+-- The profiler (docs/CONSOLE.md): a scope of the script's own in the recording. One left open ends with its thread's turn.
+function ProfilerIsRecording() return host.prof_on ~= nil and host.prof_on() end
+function ProfilerEnterScope(name)
+	if host.prof_on and host.prof_on() then host.prof_enter(tostring(name), true) end
+end
+function ProfilerExitScope()
+	if host.prof_exit then host.prof_exit() end
+end
 
 -- GetGameName() says 'fivem' so that scripts that check it run as they are; this tells VI:MP apart.
 function IsVimp() return true end

@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 
 use vimp_proto::Msg;
 
-use crate::{Core, Kicked, ScriptIn, KICKED_MEMORY_MS, TIMEOUT_MS};
+use crate::{Core, Kicked, LastSeen, ScriptIn, KICKED_MEMORY_MS, TIMEOUT_MS};
 
 /// Ids from here on are those of players still connecting (FiveM's temporary source): no player or
 /// entity ever has one.
@@ -111,7 +111,7 @@ pub(crate) struct Pending {
     /// The session numbers this address had before (see Player::replaced).
     pub(crate) replaced: Vec<u64>,
     started: u64,
-    seen: u64,
+    seen: LastSeen,
     /// What its screen shows.
     message: String,
 }
@@ -137,7 +137,7 @@ impl Core {
     pub(crate) fn hello_while_connecting(&mut self, id: u16, session: Option<u64>, replaced: &mut Vec<u64>, now: u64) -> bool {
         let Some(p) = self.pending.get_mut(&id) else { return false };
         if session == p.session {
-            p.seen = now;
+            p.seen.touch(now);
             self.show_connecting(id);
             return true;
         }
@@ -166,8 +166,12 @@ impl Core {
         let id = self.next_temp;
         self.next_temp = self.next_temp.wrapping_add(1).max(TEMP_IDS);
         self.log.push(format!("connecting: {name} ({id}) from {from}"));
-        self.script_in.push(ScriptIn::Connecting { id, name: name.clone(), endpoint: from.to_string(), license: license.clone() });
-        self.pending.insert(id, Pending { addr: from, name, license, session, replaced, started: now, seen: now, message: String::new() });
+        let discord_pass = self.hello_pass.take();
+        let seen = LastSeen::new(now);
+        self.script_in.push(ScriptIn::Connecting {
+            id, name: name.clone(), endpoint: from.to_string(), license: license.clone(), discord_pass, last_seen: seen.clone(),
+        });
+        self.pending.insert(id, Pending { addr: from, name, license, session, replaced, started: now, seen, message: String::new() });
     }
 
     fn show_connecting(&mut self, id: u16) {
@@ -224,7 +228,7 @@ impl Core {
     }
 
     pub(crate) fn connecting_step(&mut self, now: u64) {
-        let gone: Vec<u16> = self.pending.iter().filter(|(_, p)| now.saturating_sub(p.seen) > TIMEOUT_MS).map(|(&id, _)| id).collect();
+        let gone: Vec<u16> = self.pending.iter().filter(|(_, p)| p.seen.elapsed(now) > TIMEOUT_MS).map(|(&id, _)| id).collect();
         for id in gone {
             self.cancel_connecting(id, "timed out");
         }

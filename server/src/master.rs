@@ -140,25 +140,55 @@ pub fn valid_url(url: &str) -> bool {
     (u.starts_with("https://") || u.starts_with("http://")) && !u.contains(char::is_whitespace) && u.len() > 8
 }
 
-fn curl() -> Command {
+pub(crate) fn curl() -> Command {
     // System32's own, not one that happens to be first in PATH.
     let path = std::env::var_os("SystemRoot")
         .map(|r| std::path::PathBuf::from(r).join("System32").join("curl.exe"))
         .filter(|p| p.is_file())
         .unwrap_or_else(|| "curl".into());
-    let mut c = Command::new(path);
+    let c = Command::new(path);
+    // Only Windows has a console to keep closed (and only there does `c` need to be mutable).
     #[cfg(windows)]
-    {
+    let c = {
         use std::os::windows::process::CommandExt;
+        let mut c = c;
         c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
+        c
+    };
     c
 }
 
 /// Posts one heartbeat and waits for the answer (15 s at most). Blocking: run it off the tick.
+///
+/// Sent over IPv4 first: the masterlist lists the address the heartbeat comes from and checks it back on
+/// TCP, and a server listening on `0.0.0.0` only answers on IPv4. On a host with IPv6 the plain request
+/// would leave from the IPv6 address and the server would never be verified. A host with no IPv4 route
+/// (curl fails before any answer) gets the same heartbeat again without the restriction.
 pub fn post(url: &str, hb: &Heartbeat) -> Result<Reply, String> {
+    match send(url, hb, true) {
+        Err(Transport(_)) => send(url, hb, false).map_err(String::from)?,
+        r => r.map_err(String::from)?,
+    }
+}
+
+/// Why a heartbeat got no answer at all (curl could not run or reach the masterlist), as opposed to an
+/// answer that refused it.
+struct Transport(String);
+
+impl From<Transport> for String {
+    fn from(t: Transport) -> String {
+        t.0
+    }
+}
+
+/// One curl run: `Err` when nothing came back, `Ok(Err)` when the masterlist answered with an error.
+fn send(url: &str, hb: &Heartbeat, ipv4: bool) -> Result<Result<Reply, String>, Transport> {
     use std::io::Write;
-    let mut child = curl()
+    let mut cmd = curl();
+    if ipv4 {
+        cmd.arg("-4");
+    }
+    let mut child = cmd
         .args(["-sS", "--proto", "=https,http", "--max-time", "15", "-X", "POST"])
         .args(["-H", "Content-Type: application/json", "--data-binary", "@-", "-w", "\n%{http_code}", "-A"])
         .arg(format!("VI-MP-server/{}", hb.version.trim()))
@@ -167,21 +197,21 @@ pub fn post(url: &str, hb: &Heartbeat) -> Result<Reply, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("cannot run curl.exe ({e})"))?;
+        .map_err(|e| Transport(format!("cannot run curl ({e})")))?;
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(hb.json().as_bytes());
     }
-    let out = child.wait_with_output().map_err(|e| format!("curl.exe: {e}"))?;
+    let out = child.wait_with_output().map_err(|e| Transport(format!("curl: {e}")))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        return Err(short(err.trim().trim_start_matches("curl: ")));
+        return Err(Transport(short(err.trim().trim_start_matches("curl: "))));
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let (body, code) = split_status(&text);
     if !(200..300).contains(&code) {
-        return Err(format!("HTTP {code} {}", short(body)).trim_end().to_string());
+        return Ok(Err(format!("HTTP {code} {}", short(body)).trim_end().to_string()));
     }
-    parse_reply(body)
+    Ok(parse_reply(body))
 }
 
 /// The heartbeat's clock, polled from the server's loop: sends one at start and then every `INTERVAL`

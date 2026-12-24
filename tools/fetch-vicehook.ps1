@@ -27,23 +27,18 @@ if (-not $cmake) {
 }
 if (-not $cmake) { throw 'no CMake: install it, or Visual Studio Build Tools with "C++ CMake tools"' }
 
-if (Test-Path (Join-Path $Dest 'sdk\inc\main.h')) {
-  $have = (git -C $Dest rev-parse HEAD 2>$null)
-  if ($have -ne $commit) { throw "$Dest holds ViceHook $have, not ${commit}: move it aside or pass -Dest" }
-  Write-Host "ViceHook $commit is already in $Dest"
-} else {
+if (-not (Test-Path (Join-Path $Dest 'sdk\inc\main.h'))) {
   if ((Test-Path $Dest) -and (Get-ChildItem $Dest -Force | Select-Object -First 1)) { throw "$Dest is not empty" }
   git -c init.defaultBranch=main init -q $Dest
   git -C $Dest config core.autocrlf false
   git -C $Dest fetch -q --depth 1 $repo $commit
   if ($LASTEXITCODE) { throw "fetching ${repo} ${commit} failed" }
   git -C $Dest checkout -q FETCH_HEAD
-  Get-ChildItem (Join-Path $root 'third_party\vicehook-patches\*.patch') | Sort-Object Name | ForEach-Object {
-    git -C $Dest apply --whitespace=nowarn $_.FullName
-    if ($LASTEXITCODE) { throw "patch $($_.Name) does not apply" }
-  }
-  Write-Host "ViceHook $commit in $Dest (patches applied)"
+  if ($LASTEXITCODE) { throw "checking out $commit failed" }
 }
+
+# A checkout with the right HEAD is not necessarily patched: verify reused worktrees as well.
+& (Join-Path $PSScriptRoot 'apply-vicehook-patches.ps1') -Worktree $Dest -ExpectedCommit $commit
 
 & $cmake -S $Dest -B (Join-Path $Dest 'build') -A x64
 if ($LASTEXITCODE) { throw 'ViceHook configure failed' }

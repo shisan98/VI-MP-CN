@@ -97,7 +97,7 @@ BEGIN
       VALUE "OriginalFilename", "{file}"
       VALUE "ProductName", "VI:MP"
       VALUE "ProductVersion", "{v}"
-      VALUE "Comments", "Open source: https://github.com/bcortezf/VI-MP"
+      VALUE "Comments", "Open source: https://github.com/VI-MP/VI-MP"
     END
   END
   BLOCK "VarFileInfo"

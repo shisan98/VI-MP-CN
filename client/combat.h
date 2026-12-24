@@ -77,6 +77,11 @@ inline bool isMelee(uint32_t weapon) {
     return false;
 }
 
+// What a blow is told with: the melee weapon in hand, else fists (0 is a car's, which its player does not feel as a blow).
+inline uint64_t blowWeapon(uint64_t inHand) {
+    return inHand && isMelee(static_cast<uint32_t>(inHand)) ? inHand : 0xA2719263u;
+}
+
 inline float dist2(const float a[3], const float b[3]) {
     float d[3] = {a[0] - b[0], a[1] - b[1], a[2] - b[2]};
     return d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
@@ -133,6 +138,7 @@ struct Me {
     float carPos[3] = {};
     float carSpeed = 0;
     bool melee = false;       // in a melee fight this frame (IS_PED_IN_MELEE_COMBAT)
+    bool blow = false;        // throwing a blow this frame, whatever is in hand (a gun's butt, a kick)
 };
 
 // What the local player did lately that can hurt a copy.
@@ -142,7 +148,7 @@ struct Blame {
     bool ped = false, inVehicle = false;
     float pos[3] = {};
     uint32_t weapon = 0;
-    uint64_t meleeAt = 0;     // when we were last in a melee fight on foot, fists or a melee weapon in hand (0: never)
+    uint64_t meleeAt = 0;     // when we last fought on foot with fists or a melee weapon, or threw any blow (0: never)
     std::deque<Shot> shots;
     std::deque<Trail> trail;
 
@@ -151,7 +157,7 @@ struct Blame {
         inVehicle = me.inVehicle;
         std::copy(me.pos, me.pos + 3, pos);
         weapon = me.weapon;
-        if (me.melee && me.ped && !me.inVehicle && isMelee(me.weapon)) meleeAt = now ? now : 1;
+        if (me.ped && !me.inVehicle && (me.blow || (me.melee && isMelee(me.weapon)))) meleeAt = now ? now : 1;
         if (me.shot) {
             Shot s{now, {}, {}};
             std::copy(me.from, me.from + 3, s.from);
@@ -177,11 +183,14 @@ struct Blame {
     }
     // Our ped, on foot, fists or a melee weapon in hand, is within reach of `at`.
     bool withinReach(const float at[3]) const {
-        return ped && !inVehicle && isMelee(weapon) && dist2(pos, at) <= kMeleeReachM * kMeleeReachM;
+        return isMelee(weapon) && inReach(at);
     }
-    // We were in a melee fight within the last kMeleeBlameMs and `at` is within reach: a drop there is our blow.
+    bool inReach(const float at[3]) const { return ped && !inVehicle && dist2(pos, at) <= kMeleeReachM * kMeleeReachM; }
+    // We were in a melee fight, or threw a blow, within the last kMeleeBlameMs and `at` is within reach: a drop there is
+    // our blow. With a gun in hand only a blow counts: every one of them (70 health each) was given back to the copy
+    // and never told to its player.
     bool meleeHit(const float at[3], uint64_t now) const {
-        return meleeAt && now >= meleeAt && now - meleeAt <= kMeleeBlameMs && withinReach(at);
+        return meleeAt && now >= meleeAt && now - meleeAt <= kMeleeBlameMs && inReach(at);
     }
     // A car we drive passed within kRamRangeM of `at`, moving, in the last kRamBlameMs.
     bool rammed(const float at[3], uint64_t now) const {
@@ -197,6 +206,7 @@ struct CopyView {
     virtual bool dead() = 0;
     virtual bool damagedByMe() = 0;           // the game's damage record names our ped
     virtual bool damagedByMyCar() = 0;        // ... or the car we sit in
+    virtual bool damagedByOther() = 0;        // ... or another player's copy (two of them fight each other here)
     virtual void clearDamage() = 0;
     virtual void setHealth(int h) = 0;        // may be refused (no health part): read it back
     virtual bool pos(float out[3]) = 0;
@@ -251,6 +261,7 @@ struct HealthTrack {
     bool dying = false;     // dead here while its player lives, since deadSince
     uint64_t deadSince = 0;
     bool ownerWasDead = false;  // its player was seen dead: the next life is a respawn
+    uint64_t oursAt = 0;    // the last drop here that was ours (the game played its own reaction to it here)
 
     // One frame: damage we did (see Blame) noted and put back; its player's health (`ownerHealth`, 0 unknown) and
     // death (`ownerDead`) followed.
@@ -265,8 +276,9 @@ struct HealthTrack {
             bool haveAt = g.pos(at);
             bool shot = haveAt && me.shotAt(at, now);
             bool close = haveAt && me.withinReach(at);
-            bool blow = cfg.meleeBlame && haveAt && me.meleeHit(at, now);
-            bool weapon = shot || byPed || close;
+            // Next to us in a brawl, a blow the record puts on another player's copy is that player's to report, not ours.
+            bool blow = cfg.meleeBlame && haveAt && me.meleeHit(at, now) && (byPed || !g.damagedByOther());
+            bool weapon = shot || byPed || close || blow;
             bool rammed = !weapon && (byCar || (haveAt && me.rammed(at, now)));
             if (cfg.byMe > 0 && (weapon || rammed)) {
                 // Only what the game says we did (and, in mode 1, our shots), never a point or so.
@@ -284,11 +296,12 @@ struct HealthTrack {
                 }
             }
             if ((weapon || rammed) && cfg.report) {
+                oursAt = now;
                 uint32_t d = static_cast<uint32_t>(std::max(1, expected - here));
                 owed += d;
                 if (rammed) owedByCar += d;
                 owedRecorded = owedRecorded || byPed || byCar;
-                owedMelee = owedMelee || (weapon && (blow || (close && !shot)));
+                owedMelee = owedMelee || (weapon && ((blow && (!shot || isMelee(me.weapon))) || (close && !shot)));
                 if (!owing) owedSince = now;
                 owing = true;
             }
@@ -356,6 +369,48 @@ struct HealthTrack {
         return out;
     }
 };
+
+// C5: a copy feels its player's hits. Its player's health (NODE_HEALTH) dropping by kReactMinDrop or more
+// is played on the copy as a cry and a small push (combatsync.h), as melee_react plays a blow on our own ped. Not a
+// drop we did here (the game already reacted to our bullet or blow on the copy), not twice within kReactGapMs (fire,
+// drowning, a burst), and not its death (death_sync plays that).
+constexpr int kReactMinDrop = 5;
+constexpr uint64_t kReactGapMs = 1200;
+constexpr uint64_t kReactOursMs = 2000;  // a drop of ours here comes back in its player's health within this
+struct HitReact {
+    int last = 0;      // its player's health last seen alive (0: not known)
+    uint64_t at = 0;   // the last reaction
+    // ownerHealth: 0 not known; oursAt: HealthTrack::oursAt. Returns the drop to react to, or 0.
+    int update(int ownerHealth, bool ownerDead, uint64_t oursAt, uint64_t now) {
+        int prev = last;
+        last = ownerHealth > 0 && !ownerDead ? ownerHealth : 0;
+        if (!prev || !last) return 0;
+        int drop = prev - last;
+        if (drop < kReactMinDrop) return 0;
+        if (oursAt && now - oursAt < kReactOursMs) return 0;
+        if (at && now - at < kReactGapMs) return 0;
+        at = now;
+        return drop;
+    }
+};
+
+// Armour (C16). In this game armour is per body part (0 head, 1 torso, 2 and 3 the arms, 4 and 5 the legs; a part
+// with no armour piece on it reads -1), worn as an outfit item. A HURT comes from the shooter's game, where our copy
+// wears no armour, so it is the whole damage: our armour takes it first, the torso then the others, and only what is
+// left reaches our health. `parts` is lowered by what each part took; the result is the damage left.
+constexpr int kArmourParts = 6;
+inline int absorb(float (&parts)[kArmourParts], int dmg) {
+    static constexpr int kOrder[kArmourParts] = {1, 0, 2, 3, 4, 5};
+    float left = static_cast<float>(std::max(0, dmg));
+    for (int i : kOrder) {
+        if (left <= 0.f) break;
+        if (!(parts[i] > 0.f)) continue;  // no piece (-1) or a spent one (0)
+        float take = std::min(parts[i], left);
+        parts[i] -= take;
+        left -= take;
+    }
+    return static_cast<int>(std::ceil(left - 0.001f));
+}
 
 // A HURT taken on our own ped: the damage given with the game's function, and checked a while later; if our health
 // did not go down by at least half of it, it is set (ReVIved's way).

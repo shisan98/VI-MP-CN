@@ -44,7 +44,15 @@ inline bool ownStall(uint64_t passGapMs, const Params& k) {
 }
 
 struct Lateness {
+private:
     std::deque<int32_t> late;  // ms, newest last
+    // Only the order statistic is shared across an owner's replicas: each replica still has its own interval and delay.
+    // Owned by the game thread. Size scratch on receive; percentile reads never allocate, even after a window change.
+    mutable std::vector<int32_t> scratch;
+    mutable size_t cachedRank = static_cast<size_t>(-1);
+    mutable int32_t cachedValue = 0;
+
+public:
     uint64_t lastAt = 0;       // when the newest came (our clock)
 
     void add(int32_t ms, uint64_t now, size_t window) {
@@ -52,25 +60,29 @@ struct Lateness {
         // hold the delay at its maximum for the next 3 s.
         late.push_back(std::max<int32_t>(-1000, std::min<int32_t>(ms, 1000)));
         while (late.size() > window) late.pop_front();
+        if (scratch.size() < late.size()) scratch.resize(late.size());
+        cachedRank = static_cast<size_t>(-1);  // two packets can have the same local timestamp
         lastAt = now;
     }
 
     // A percentile (0..1) of the last latenesses, for the log; INT32_MIN with fewer than 5.
     int32_t pct(float q) const {
         if (late.size() < 5) return INT32_MIN;
-        std::vector<int32_t> v(late.begin(), late.end());
-        size_t i = static_cast<size_t>(q * static_cast<float>(v.size() - 1) + 0.5f);
-        std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(i), v.end());
-        return v[i];
+        const size_t i = static_cast<size_t>(q * static_cast<float>(late.size() - 1) + 0.5f);
+        if (i != cachedRank) {
+            auto end = std::copy(late.begin(), late.end(), scratch.begin());
+            std::nth_element(scratch.begin(), scratch.begin() + static_cast<std::ptrdiff_t>(i), end);
+            cachedValue = scratch[i];
+            cachedRank = i;
+        }
+        return cachedValue;
     }
 
     // The delay this sender needs (ms). No poses yet: delay_ms.
     int target(const Params& k) const {
-        if (late.size() < 5) return k.minMs;
-        std::vector<int32_t> v(late.begin(), late.end());
-        size_t i = static_cast<size_t>(k.pct * static_cast<float>(v.size() - 1) + 0.5f);
-        std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(i), v.end());
-        int want = v[i] + k.intervalMs + k.marginMs;
+        const int32_t lateness = pct(k.pct);
+        if (lateness == INT32_MIN) return k.minMs;
+        int want = lateness + k.intervalMs + k.marginMs;
         return std::max(k.minMs, std::min(want, k.maxMs));
     }
 };
@@ -153,7 +165,8 @@ struct ClockSlew {
 };
 
 // How often a sender really sends (ms), from the times on its last poses (its clock, oldest first): the median gap
-// of the last ~20, gaps of 500 ms or more (a pause) left out, 20..100. Too few poses: 50 (20 Hz, the default rate).
+// of the last ~20, gaps of 500 ms or more (a pause) left out, 5..100 (vimp_pose_hz goes up to 128, 7.8 ms; 20 was the
+// floor up to 60 Hz and drew a 128 Hz sender 12 ms further back than it is). Too few poses: 50 (20 Hz, the default).
 // On a server with vimp_pose_hz 30 a player on an older client still sends every 50 ms; using our own 33 ms for it
 // drew it 17 ms too close to its newest pose.
 inline int senderInterval(const uint32_t* times, size_t n) {
@@ -166,7 +179,7 @@ inline int senderInterval(const uint32_t* times, size_t n) {
     }
     if (m < 4) return 50;
     std::nth_element(gaps, gaps + m / 2, gaps + m);
-    return std::max(20, std::min(gaps[m / 2], 100));
+    return std::max(5, std::min(gaps[m / 2], 100));
 }
 
 }  // namespace jitter

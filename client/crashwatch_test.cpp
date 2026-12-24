@@ -68,8 +68,26 @@ static int child(const char* path) {
     return 0;
 }
 
+// Two copies of vimp.asi, each keeping the other's filter as the one before it, are a loop: here onCrash is the
+// filter before itself. It must come back, not recurse until the stack runs out.
+static void filterLoop() {
+    EXCEPTION_RECORD r = {};
+    r.ExceptionCode = 0xC0000005u;
+    CONTEXT ctx = {};
+    EXCEPTION_POINTERS e = {&r, &ctx};
+    LPTOP_LEVEL_EXCEPTION_FILTER was = crashwatch::g_prev;
+    LONG crashed = crashwatch::g_crashed;
+    crashwatch::g_prev = crashwatch::onCrash;
+    crashwatch::g_crashed = 1;  // writes nothing: only the chain is tested
+    check(crashwatch::onCrash(&e) == EXCEPTION_CONTINUE_SEARCH, "a filter chain that loops back to ours ends");
+    check(crashwatch::onCrash(&e) == EXCEPTION_CONTINUE_SEARCH, "and the filter still runs after that");
+    crashwatch::g_prev = was;
+    crashwatch::g_crashed = crashed;
+}
+
 int main(int argc, char** argv) {
     if (argc >= 3 && std::strcmp(argv[1], "child") == 0) return child(argv[2]);
+    filterLoop();
 
     char self[MAX_PATH], tmp[MAX_PATH], path[MAX_PATH];
     GetModuleFileNameA(nullptr, self, MAX_PATH);

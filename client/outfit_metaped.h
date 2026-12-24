@@ -9,19 +9,20 @@ constexpr uint64_t kNewInvRva = 0x01AD8D40, kAttachRva = 0x01AD8A60, kFillRva = 
                    kBuiltRva = 0x0384FD20, kCopy20Rva = 0x02FA9450, kFailedRva = 0x02799220, kCopy4Rva = 0x013B41F0,
                    kNopRva = 0x00004380, kPedPoolRva = 0x0ABB6918;
 
-const GameFn kResolveFn = {0x0526E340, {0x56, 0x48, 0x83, 0xEC, 0x20, 0xE8}, "metaped resolve"};
-const GameFn kNewInvFn = {0x01AD8D40, {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE}, "metaped new inv"};
-const GameFn kAttachFn = {0x01AD8A60, {0x41, 0xB0, 0x02, 0xE9, 0xA8, 0x03, 0x00, 0x00}, "metaped attach"};
+// headMatches() compares all 16 bytes, so every head below lists all 16 (a short list is zero-padded and never matches).
+const GameFn kResolveFn = {0x0526E340, {0x56, 0x48, 0x83, 0xEC, 0x20, 0xE8, 0x86, 0x8F, 0x1C, 0xFB, 0x48, 0x85, 0xC0, 0x74, 0x1E, 0x48}, "metaped resolve"};
+const GameFn kNewInvFn = {0x01AD8D40, {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE, 0x48, 0x8D, 0x0D, 0x67, 0xCD, 0xDB}, "metaped new inv"};
+const GameFn kAttachFn = {0x01AD8A60, {0x41, 0xB0, 0x02, 0xE9, 0xA8, 0x03, 0x00, 0x00, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC}, "metaped attach"};
 const GameFn kFillFn = {0x02772770, {0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0xA8},
                           "metaped fill"};
-const GameFn kBuildFn = {0x027993D0, {0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0x98, 0x00, 0x00, 0x00, 0x89, 0xCE},
+const GameFn kBuildFn = {0x027993D0, {0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0x98, 0x00, 0x00, 0x00, 0x89, 0xCE, 0x48, 0x8D},
                          "metaped build"};
 const GameFn kBuiltFn = {0x0384FD20,
                          {0x56, 0x57, 0x48, 0x83, 0xEC, 0x78, 0x44, 0x8B, 0x01, 0x49, 0x81, 0xF8, 0xFF, 0xFF, 0x01, 0x00},
                          "metaped built"};
-const GameFn kCopy20Fn = {0x02FA9450, {0x48, 0x85, 0xC9, 0x74, 0x0E, 0x8B, 0x02, 0x89, 0x01}, "metaped copy20"};
-const GameFn kFailedFn = {0x02799220, {0x8B, 0x09, 0xE9, 0x99, 0x92, 0xFD, 0xFF}, "metaped failed"};
-const GameFn kCopy4Fn = {0x013B41F0, {0x48, 0x85, 0xC9, 0x74, 0x04, 0x8B, 0x02, 0x89, 0x01, 0xC3}, "metaped copy4"};
+const GameFn kCopy20Fn = {0x02FA9450, {0x48, 0x85, 0xC9, 0x74, 0x0E, 0x8B, 0x02, 0x89, 0x01, 0xC5, 0xF8, 0x10, 0x42, 0x04, 0xC5, 0xF8}, "metaped copy20"};
+const GameFn kFailedFn = {0x02799220, {0x8B, 0x09, 0xE9, 0x99, 0x92, 0xFD, 0xFF, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC}, "metaped failed"};
+const GameFn kCopy4Fn = {0x013B41F0, {0x48, 0x85, 0xC9, 0x74, 0x04, 0x8B, 0x02, 0x89, 0x01, 0xC3, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC}, "metaped copy4"};
 
 constexpr uint32_t kEcsOff = 0x9C;
 
@@ -65,10 +66,114 @@ bool ready() {
     return true;
 }
 
+// One piece onto a ped (Kerosene 0.10.0 metaped.cpp, MIT, ACDevkit/Kerosene; checked against the 1.0.2.1 executable): the game's
+// item key, the resident test, the loader request; then the script command _0x33E80177B03DA5B6 (ped, key, TRUE) puts it on and
+// _0xD91AA37E72B91618 (ped, item) takes an item off. Neither rebuilds the whole look from a list.
+constexpr uint64_t kKeyRva = 0x01A67930, kResidentRva = 0x019E4DD0, kRequestRva = 0x007A0E80;
+constexpr uint32_t kModelInfoOff = 0x20, kGenderOff = 0x264, kGenderOther = 0xF6A70676u;
+constexpr uint64_t kWearNative = 0x33E80177B03DA5B6ull, kTakeOffNative = 0xD91AA37E72B91618ull;
+const GameFn kKeyFn = {0x01A67930, {0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x44, 0x89, 0xC0, 0x44, 0x89, 0xC5, 0x89, 0x11}, "piece key"};
+const GameFn kResidentFn = {0x019E4DD0, {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xCE, 0x48, 0x8D, 0x7C, 0x24, 0x20, 0x48, 0x89}, "piece resident"};
+const GameFn kRequestFn = {0x007A0E80, {0x56, 0x57, 0x48, 0x83, 0xEC, 0x78, 0x4C, 0x89, 0xC8, 0x4C, 0x8B, 0x8C, 0x24, 0xB8, 0x00, 0x00}, "piece request"};
+using KeyFn = uint8_t* (__fastcall*)(uint8_t*, uint32_t, uint32_t, uint32_t);
+using ResidentFn = uint8_t(__fastcall*)(const uint8_t*);
+using RequestFn = void* (__fastcall*)(uint8_t*, const uint8_t*, uint32_t, const float*, const Delegate*, const Delegate*);
+
+uint64_t resolvePed(Ped p);
+
+// The routines of the one-piece path match the dump (once).
+bool pieceReady() {
+    static int on = -1;
+    if (on >= 0) return on == 1;
+    on = 0;
+    if (!ready()) return false;
+    for (const GameFn* f : {&kKeyFn, &kResidentFn, &kRequestFn})
+        if (!headMatches(g_base, *f)) {
+            logf("outfit piece: off: the %s at +0x%X is not what the dump has", f->what, f->rva);
+            return false;
+        }
+    on = 1;
+    logf("outfit piece: on (item key, resident test and loader match the dump)");
+    return true;
+}
+// Which of the two bodies a ped's model has, as the key builder takes it.
+bool pieceGender(Ped p, uint32_t& gender) {
+    const uint64_t ped = resolvePed(p);
+    if (!ped) return false;
+    __try {
+        const uint64_t mi = *reinterpret_cast<const uint64_t*>(ped + kModelInfoOff);
+        if (!mi) return false;
+        const uint32_t h = *reinterpret_cast<const uint32_t*>(mi + kGenderOff);
+        gender = h != 0 && h != kGenderOther ? 1u : 0u;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// The 12-byte key of `item` in `pack` (0: its default) for this ped's body; false if the game has no such piece.
+bool pieceKey(Ped p, uint32_t item, uint32_t pack, uint8_t key[16]) {
+    uint32_t gender = 0;
+    if (!pieceReady() || !pieceGender(p, gender)) return false;
+    __try {
+        memset(key, 0, 16);
+        reinterpret_cast<KeyFn>(g_base + kKeyRva)(key, item, gender, pack);
+        key[10] = 0x0F;  // every LOD
+        uint32_t got = 0;
+        memcpy(&got, key, 4);
+        return got == item;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// The same, and for an item that has a slot but is not in the catalog the key builder knows (the head, the eyes or the
+// beard of a person's model), the key made by hand.
+bool anyPieceKey(Ped p, uint32_t item, uint32_t pack, bool hasSlot, uint8_t key[16]) {
+    if (pieceKey(p, item, pack, key)) return true;
+    uint32_t gender = 0;
+    if (!hasSlot || !pieceReady() || !pieceGender(p, gender)) return false;
+    outfit::plainPieceKey(key, item, pack, gender);
+    return true;
+}
+bool pieceResident(const uint8_t* key) {
+    __try {
+        return reinterpret_cast<ResidentFn>(g_base + kResidentRva)(key) != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// True when the game took the load request.
+bool pieceRequest(const uint8_t* key) {
+    alignas(16) uint8_t out[16] = {};
+    alignas(16) float pos[4] = {};
+    alignas(16) Delegate none[2] = {};
+    __try {
+        reinterpret_cast<RequestFn>(g_base + kRequestRva)(out, key, 0, pos, &none[0], &none[1]);
+        return memcmp(out, key, 12) == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 uint64_t resolvePed(Ped p) {
     alignas(16) uint64_t ref[2] = {p.a, p.b};
     __try {
         return reinterpret_cast<ResolveFn>(g_base + kResolveRva)(ref);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+// Local read only. Guard the MetaPed lookup separately from the dress functions.
+uintptr_t componentOwner(Ped me) {
+    if (getGameVersion() != 1794606036u || !ready()) return 0;
+    const auto ped = resolvePed(me);
+    uint32_t ecs = 0;
+    if (!ped || !readU32(ped + kEcsOff, ecs)) return 0;
+    __try {
+        const auto fn = g_base + kMetaRva;
+        if (std::memcmp(reinterpret_cast<const void*>(fn), "\x89\xc8\x25\x00\x00\x3e\x00\x3d\x00\x00\x06\x00", 12))
+            return 0;
+        return reinterpret_cast<MetaFn>(fn)(ecs);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return 0;
     }
@@ -109,8 +214,8 @@ int dressAt(uint64_t ped, const uint32_t* refs, uint32_t count, int* step) {
     }
 }
 
-// Dress `p` from item hashes (style 0 each), the same path Kerosene uses for NPC / wardrobe looks.
-bool dressPed(Ped p, const outfit::List& items, const char** why) {
+// Keep the existing style-zero behaviour unless the caller supplies captured variants.
+bool dressPed(Ped p, const outfit::List& items, const char** why, bool variants = false) {
     static const char* kStep[] = {"no ped slot", "no look inventory", "inventory not tied to ped", "fill", "build not started", "started"};
     if (!ready()) {
         if (why) *why = "metaped path off";
@@ -128,7 +233,7 @@ bool dressPed(Ped p, const outfit::List& items, const char** why) {
     std::vector<uint32_t> refs;
     for (const outfit::Item& it : items) {
         refs.push_back(it.hash);
-        refs.push_back(0u);
+        refs.push_back(variants ? it.variant : 0u);
     }
     int step = 0;
     const int r = dressAt(ped, refs.empty() ? nullptr : refs.data(), uint32_t(items.size()), &step);

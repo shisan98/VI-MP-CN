@@ -12,12 +12,14 @@ use crate::{tdiff, Pose};
 pub struct Timeline {
     samples: VecDeque<(u32, Pose)>,
     pub max_extrapolate_ms: u32,
+    /// N7: cubic Hermite position interpolation using velocity tangents (mirrors client/interp.h).
+    pub hermite: bool,
     cap: usize,
 }
 
 impl Default for Timeline {
     fn default() -> Self {
-        Timeline { samples: VecDeque::new(), max_extrapolate_ms: 250, cap: 64 }
+        Timeline { samples: VecDeque::new(), max_extrapolate_ms: 250, hermite: false, cap: 64 }
     }
 }
 
@@ -36,6 +38,11 @@ impl Timeline {
         while self.samples.len() > self.cap {
             self.samples.pop_front();
         }
+    }
+
+    /// Keeps up to `n` poses from now on (64 unless asked): a long look back at a fast sender needs more.
+    pub fn keep(&mut self, n: usize) {
+        self.cap = n.max(2);
     }
 
     pub fn len(&self) -> usize {
@@ -73,11 +80,51 @@ impl Timeline {
         let i = self.samples.partition_point(|(s, _)| tdiff(*s, t) <= 0);
         let (ta, a) = self.samples[i - 1];
         let (tb, b) = self.samples[i];
-        let f = tdiff(t, ta) as f32 / tdiff(tb, ta).max(1) as f32;
+        let span_ms = tdiff(tb, ta).max(1) as f32;
+        let span_s = span_ms / 1000.0;
+        let f = (tdiff(t, ta) as f32 / span_ms).clamp(0.0, 1.0);
         let mut out = b;
-        for k in 0..3 {
-            out.pos[k] = a.pos[k] + (b.pos[k] - a.pos[k]) * f;
-            out.vel[k] = a.vel[k] + (b.vel[k] - a.vel[k]) * f;
+        let mut curved = false;
+        if self.hermite && span_s > 0.0 && span_s <= 0.4 {
+            let mut d2 = 0.0f32;
+            for k in 0..3 {
+                let d = b.pos[k] - a.pos[k];
+                d2 += d * d;
+            }
+            if d2 <= 64.0 {
+                let mut sec = [0.0f32; 3];
+                let mut s2 = 0.0f32;
+                for k in 0..3 {
+                    sec[k] = (b.pos[k] - a.pos[k]) / span_s;
+                    s2 += sec[k] * sec[k];
+                }
+                let slack = 3.0 + s2.sqrt();
+                let fit = |v: [f32; 3]| -> [f32; 3] {
+                    let mut dd = 0.0f32;
+                    for k in 0..3 {
+                        let d = v[k] - sec[k];
+                        dd += d * d;
+                    }
+                    if dd.is_finite() && dd <= slack * slack { v } else { sec }
+                };
+                let m0 = fit(a.vel);
+                let m1 = fit(b.vel);
+                let f2 = f * f;
+                let f3 = f2 * f;
+                let (h00, h10, h01, h11) = (2.0 * f3 - 3.0 * f2 + 1.0, f3 - 2.0 * f2 + f, -2.0 * f3 + 3.0 * f2, f3 - f2);
+                let (d00, d10, d01, d11) = (6.0 * f2 - 6.0 * f, 3.0 * f2 - 4.0 * f + 1.0, -6.0 * f2 + 6.0 * f, 3.0 * f2 - 2.0 * f);
+                for k in 0..3 {
+                    out.pos[k] = h00 * a.pos[k] + h10 * span_s * m0[k] + h01 * b.pos[k] + h11 * span_s * m1[k];
+                    out.vel[k] = (d00 * a.pos[k] + d10 * span_s * m0[k] + d01 * b.pos[k] + d11 * span_s * m1[k]) / span_s;
+                }
+                curved = true;
+            }
+        }
+        if !curved {
+            for k in 0..3 {
+                out.pos[k] = a.pos[k] + (b.pos[k] - a.pos[k]) * f;
+                out.vel[k] = a.vel[k] + (b.vel[k] - a.vel[k]) * f;
+            }
         }
         let d = (b.heading - a.heading + 540.0).rem_euclid(360.0) - 180.0;
         out.heading = (a.heading + d * f).rem_euclid(360.0);
@@ -132,5 +179,16 @@ mod tests {
         tl.push(u32::MAX - 49, at_x(0.0, 0.0));
         tl.push(50, at_x(1.0, 0.0));
         assert!((tl.at(0).unwrap().pos[0] - 0.5).abs() < 0.02);
+    }
+
+    #[test]
+    fn hermite_curves_through_turns() {
+        let mut tl = Timeline { hermite: true, ..Timeline::default() };
+        // Quarter-circle turn: starts at (1, 0) moving +y, ends at (0, 1) moving -x.
+        tl.push(0, Pose { pos: [1.0, 0.0, 0.0], vel: [0.0, 15.7, 0.0], ..Pose::default() });
+        tl.push(100, Pose { pos: [0.0, 1.0, 0.0], vel: [-15.7, 0.0, 0.0], ..Pose::default() });
+        let mid = tl.at(50).unwrap();
+        // Straight line midpoint is (0.5, 0.5); Hermite bulges outward toward (0.707, 0.707).
+        assert!(mid.pos[0] > 0.6 && mid.pos[1] > 0.6, "pos={:?}", mid.pos);
     }
 }

@@ -1,6 +1,6 @@
 // The game's vehicle and weapon spec names, with names to show (for an admin menu or a trainer). The game knows a
 // vehicle variant or a weapon by joaat of its spec name; for a weapon that is the item hash VI:MP's WEAPON node carries
-// and weapon_give gives (`speclists::itemOf`).
+// and weaponsync.h gives (`speclists::itemOf`).
 //
 // Taken from elaaabozak's VI-MP (https://github.com/elaaabozak/VI-MP, commit 6a80b04, plugin/vimp_lists.inc),
 // GPL-3.0-or-later, Copyright (c) elaaabozak and the VI-MP contributors. There, the spec lists come from nanoeray's

@@ -14,6 +14,10 @@
 //! A folder the hub installed has a `.vimp-hub.json` (`MARKER`). One that does not is the user's own: it is never
 //! replaced. A hub folder that is updated or removed goes to a backups folder, not away.
 //!
+//! Pictures: the catalog may give a resource's `cover`, and its page (`GET <hub>/api/resources/<name>`, `info`) its
+//! README and `screenshots`. Each is taken only as `/media/<name>/<version>/<cover or shot-N>.<png, jpg or webp>`
+//! (`picture_path`), so the window shows them from the hub itself and from nowhere else.
+//!
 //! Std only: Windows' own curl.exe downloads and tar.exe unzips, as for updates.
 
 use std::path::{Path, PathBuf};
@@ -86,6 +90,8 @@ pub struct Entry {
     /// The oldest VI:MP it runs on ("" when it does not say).
     pub min_vimp: String,
     pub dependencies: Vec<String>,
+    /// Its main picture, a path on the hub (`picture_path`), or "".
+    pub cover: String,
 }
 
 impl Entry {
@@ -126,6 +132,66 @@ pub fn valid_version(v: &str) -> bool {
     }
 }
 
+/// `/media/<name>/<version>/<file>` when that is what `path` is, for this resource, and `file` is `cover.<ext>`
+/// (`shot` false) or `shot-1.<ext>` to `shot-8.<ext>` (`shot` true), ext png, jpg or webp. Anything else is refused.
+pub fn picture_path(path: &str, name: &str, shot: bool) -> Option<String> {
+    let rest = path.strip_prefix("/media/")?;
+    let mut parts = rest.split('/');
+    let (n, v, file) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() || n != name || !valid_name(n) || !valid_version(v) {
+        return None;
+    }
+    let (stem, ext) = file.rsplit_once('.')?;
+    let stem_ok = if shot {
+        stem.strip_prefix("shot-").is_some_and(|d| d.len() == 1 && (b'1'..=b'8').contains(&d.as_bytes()[0]))
+    } else {
+        stem == "cover"
+    };
+    (stem_ok && ["png", "jpg", "webp"].contains(&ext)).then(|| path.to_string())
+}
+
+/// What a resource's page on the hub adds to its catalog entry, for the window's resource window.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Info {
+    /// Its README (Markdown, as text), "" without one.
+    pub readme: String,
+    pub screenshots: Vec<String>,
+    pub cover: String,
+    pub homepage: String,
+}
+
+/// Reads `GET <hub>/api/resources/<name>`'s answer.
+pub fn parse_info(body: &str, name: &str) -> Result<Info, String> {
+    let json = Json::parse(body.trim_start_matches('\u{feff}')).ok_or("the answer is not JSON")?;
+    let r = json.get("resource").ok_or("the answer has no \"resource\"")?;
+    if r.str("name") != Some(name) {
+        return Err("the answer is for another resource".into());
+    }
+    let homepage = text(r, "homepage", 300);
+    Ok(Info {
+        readme: r.str("readme").unwrap_or_default().chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).take(65536).collect(),
+        screenshots: texts(r, "screenshots", |p| picture_path(p, name, true).is_some()).into_iter().take(8).collect(),
+        cover: r.str("cover").and_then(|p| picture_path(p, name, false)).unwrap_or_default(),
+        homepage: if homepage.starts_with("https://") && !homepage.contains(['"', ' ', '<', '>']) { homepage } else { String::new() },
+    })
+}
+
+/// Downloads and reads one resource's page (10 s at most).
+pub fn fetch_info(base: &str, name: &str) -> Result<Info, String> {
+    if !valid_name(name) {
+        return Err("not a resource name".into());
+    }
+    let out = curl(base, &format!("{base}/api/resources/{name}"))
+        .args(["--max-time", "10", "--max-filesize", "1048576"])
+        .output()
+        .map_err(|e| format!("cannot run curl.exe ({e})"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().trim_start_matches("curl: ").to_string();
+        return Err(if err.is_empty() { "no answer".into() } else { err });
+    }
+    parse_info(&String::from_utf8_lossy(&out.stdout), name)
+}
+
 fn text(e: &Json, key: &str, max: usize) -> String {
     e.str(key).unwrap_or_default().chars().filter(|c| !c.is_control()).take(max).collect::<String>().trim().to_string()
 }
@@ -151,7 +217,9 @@ fn entry(e: &Json) -> Option<Entry> {
     let size = e.num("size").filter(|n| n.is_finite() && *n >= 0.0).unwrap_or(0.0) as u64;
     let min_vimp = text(e, "minVimp", 24);
     let title = text(e, "title", 64);
+    let cover = e.str("cover").and_then(|p| picture_path(p, &name, false)).unwrap_or_default();
     Some(Entry {
+        cover,
         title: if title.is_empty() { name.clone() } else { title },
         summary: text(e, "summary", 300),
         official: e.truthy("official"),
@@ -558,9 +626,9 @@ mod tests {
             r#"{{"format":1,"resources":[
               {{"name":"vimp-speedometer","title":"Speedometer","kind":"server","summary":"Fast.","official":true,"downloads":3,
                 "tags":["hud","BAD TAG"],"version":"1.0.3","sha256":"{sum}","size":117760,"minVimp":"0.2.9","dependencies":["oxmysql","../x"],
-                "url":"https://evil.example/x.zip"}},
+                "url":"https://evil.example/x.zip","cover":"/media/vimp-speedometer/1.0.3/cover.webp"}},
               {{"name":"vimp-speedometer","kind":"server","version":"9.9.9","sha256":"{sum}"}},
-              {{"name":"neon","kind":"page","version":"0.1.0","sha256":"{sum}","minVimp":"soon"}},
+              {{"name":"neon","kind":"page","version":"0.1.0","sha256":"{sum}","minVimp":"soon","cover":"https://evil.example/c.png"}},
               {{"name":"bad","kind":"mod","version":"1.0.0","sha256":"{sum}"}},
               {{"name":"short","kind":"server","version":"1.0.0","sha256":"abc"}},
               {{"name":"../up","kind":"server","version":"1.0.0","sha256":"{sum}"}}, 7
@@ -576,7 +644,46 @@ mod tests {
         assert!(!s.personal() && list[1].personal());
         assert_eq!(list[1].title, "neon");
         assert_eq!(list[1].min_vimp, "", "not a version");
+        assert_eq!(s.cover, "/media/vimp-speedometer/1.0.3/cover.webp");
+        assert_eq!(list[1].cover, "", "only the hub's own pictures");
         assert!(parse("{}").is_err() && parse("nope").is_err());
+    }
+
+    #[test]
+    fn pictures_only_from_the_hub_and_for_that_resource() {
+        assert!(picture_path("/media/neon/1.0.0/cover.png", "neon", false).is_some());
+        assert!(picture_path("/media/neon/1.0.0-beta.2/shot-8.webp", "neon", true).is_some());
+        for bad in [
+            "/media/neon/1.0.0/cover.gif",
+            "/media/neon/1.0.0/shot-1.png",
+            "/media/other/1.0.0/cover.png",
+            "/media/neon/1.0/cover.png",
+            "/media/neon/1.0.0/../cover.png",
+            "/media/neon/1.0.0/x/cover.png",
+            "https://evil.example/media/neon/1.0.0/cover.png",
+            "//evil.example/media/neon/1.0.0/cover.png",
+            "/media/neon/1.0.0/cover.png?x",
+        ] {
+            assert!(picture_path(bad, "neon", false).is_none(), "{bad}");
+        }
+        for bad in ["/media/neon/1.0.0/shot-9.png", "/media/neon/1.0.0/shot-0.png", "/media/neon/1.0.0/shot-10.png", "/media/neon/1.0.0/cover.png"] {
+            assert!(picture_path(bad, "neon", true).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn reads_a_resource_page() {
+        let i = parse_info(
+            r##"{"resource":{"name":"neon","readme":"# Neon\n\nA \u0007page.","homepage":"https://example.com/neon","cover":"/media/neon/1.0.0/cover.png",
+                "screenshots":["/media/neon/1.0.0/shot-1.jpg","https://evil.example/x.png","/media/neon/1.0.0/shot-2.webp"]},"versions":[]}"##,
+            "neon",
+        )
+        .unwrap();
+        assert_eq!(i.readme, "# Neon\n\nA page.");
+        assert_eq!(i.screenshots, ["/media/neon/1.0.0/shot-1.jpg", "/media/neon/1.0.0/shot-2.webp"]);
+        assert_eq!((i.cover.as_str(), i.homepage.as_str()), ("/media/neon/1.0.0/cover.png", "https://example.com/neon"));
+        assert!(parse_info(r#"{"resource":{"name":"other"}}"#, "neon").is_err());
+        assert!(parse_info(r#"{"resource":{"name":"neon","homepage":"javascript:x"}}"#, "neon").unwrap().homepage.is_empty());
     }
 
     #[test]

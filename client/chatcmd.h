@@ -120,6 +120,7 @@ inline bool clock(const std::string& raw, int& h, int& m) {
 // false: it says nothing (an older server); then every command we do not run goes to it, as before.
 struct ServerChat {
     bool listed = false;
+    bool fallback = false;
     std::vector<std::string> commands;
 };
 
@@ -131,6 +132,15 @@ inline ServerChat serverChat(const std::string& json) {
     if (close == std::string::npos) return out;
     std::string obj = json.substr(open, close - open + 1);
     out.listed = true;
+    size_t cap = obj.find("\"commandFallback\"");
+    if (cap != std::string::npos) {
+        size_t colon = obj.find_first_not_of(" \r\n\t", cap + sizeof("\"commandFallback\"") - 1);
+        if (colon != std::string::npos && obj[colon] == ':') {
+            size_t value = obj.find_first_not_of(" \r\n\t", colon + 1);
+            out.fallback = value != std::string::npos && obj.compare(value, 4, "true") == 0 &&
+                           value + 4 < obj.size() && std::string(",} \r\n\t").find(obj[value + 4]) != std::string::npos;
+        }
+    }
     size_t c = obj.find("\"commands\"");
     if (c != std::string::npos) {
         size_t lb = obj.find('[', c), rb = lb == std::string::npos ? lb : obj.find(']', lb);
@@ -162,6 +172,7 @@ enum Route {
     RUN_HERE,      // one of ours (LOCAL)
     TO_SERVER,     // the server's, or a server that does not list its commands
     UNKNOWN,       // a server that lists its commands, and this is none of them nor ours
+    TO_FALLBACK,   // a server that explicitly handles an unknown command for the sender only
 };
 
 inline Route route(const std::string& w, const ServerChat& srv) {
@@ -171,7 +182,16 @@ inline Route route(const std::string& w, const ServerChat& srv) {
     const Spec* s = find(w);
     if (s && s->where == LOCAL) return RUN_HERE;
     if (!srv.listed) return TO_SERVER;
-    return UNKNOWN;
+    return srv.fallback ? TO_FALLBACK : UNKNOWN;
+}
+
+// KIND_EVENT header (u16 LE name length + name). This command's body is UTF-8, not a script-event payload.
+inline std::vector<uint8_t> fallbackRequest(const std::string& line) {
+    const std::string event = "__vimp_internal:chatFallback";
+    std::vector<uint8_t> body{static_cast<uint8_t>(event.size()), 0};
+    body.insert(body.end(), event.begin(), event.end());
+    body.insert(body.end(), line.begin(), line.end());
+    return body;
 }
 
 // The commands that start with `prefix` (no "/"), ours then the server's, each once, for the list over the entry

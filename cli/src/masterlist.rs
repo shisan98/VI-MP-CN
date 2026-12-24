@@ -33,7 +33,7 @@ pub struct Listed {
 }
 
 /// What the window knows of the masterlist: the last list it got, and how the last try went.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Public {
     pub servers: Vec<Listed>,
     /// When the last try ended (None: not tried yet).
@@ -50,7 +50,7 @@ pub fn url(configured: Option<String>) -> String {
 /// Downloads and reads the list (6 s at most).
 pub fn fetch(url: &str) -> Result<Vec<Listed>, String> {
     let out = update::tool("curl")
-        .args(["-fsSL", "--proto", "=https,file", "--max-time", "6", "-A"])
+        .args(["-fsSL", "--proto", "=https,file", "--max-time", "12", "--retry", "1", "--retry-delay", "1", "-A"])
         .arg(format!("VI-MP-launcher/{}", update::current()))
         .arg(url)
         .output()

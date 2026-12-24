@@ -4,6 +4,7 @@
 //   interp_test [testdata/rec-larp1.csv]
 #include "interp.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -50,7 +51,156 @@ static std::vector<Row> load(const char* path) {
     return rows;
 }
 
+// ---- a car drawn in the present against one drawn behind it (vimp.cpp carTime), no game ----
+// A drive scripted through a straight, a long bend, hard braking, a sharp turn and a pull away. Its driver sends a pose
+// every 50 ms (its velocity and its spin, measured since its pose before); each one comes `lat` ms later plus up to
+// `jit` ms. Every 16 ms the receiver works out the point its copy follows, the old way and the new, and how far that is
+// from where the car really is at that moment, and how far that point jumps when a pose comes (what error_blend_ms
+// eases in). The copy's physics and its pull add their own lag to both; this is the point it follows.
+struct SimPose {
+    double t;
+    float pos[3], vel[3], heading, spin;
+};
+struct SimCar {
+    double t = 0;
+    float pos[3] = {0, 0, 0}, heading = 0, speed = 30;
+};
+static void simStep(SimCar& c, double dt) {
+    double t = c.t;
+    float w = 0, a = 0;
+    if (t >= 2 && t < 5) w = 0.4f;                 // a long bend
+    else if (t >= 6 && t < 8) a = -8;              // hard braking, 30 -> 14 m/s
+    else if (t >= 8 && t < 10) w = -0.8f;          // a sharp turn the other way
+    else if (t >= 10 && t < 12) a = 4;             // pulling away
+    c.speed += a * static_cast<float>(dt);
+    c.heading += w * static_cast<float>(dt);
+    c.pos[0] += -std::sin(c.heading) * c.speed * static_cast<float>(dt);
+    c.pos[1] += std::cos(c.heading) * c.speed * static_cast<float>(dt);
+    c.t += dt;
+}
+static void simVel(const SimCar& c, float v[3]) {
+    v[0] = -std::sin(c.heading) * c.speed;
+    v[1] = std::cos(c.heading) * c.speed;
+    v[2] = 0;
+}
+// The point at time t from the poses known (sorted): on the curve between two, or carried on past the newest
+// (turning: carryOn as the new way, straight for at most 250 ms as the old one).
+static void simPoint(const std::vector<SimPose>& known, double t, bool present, bool turn, float out[3]) {
+    const SimPose& last = known.back();
+    if (t >= last.t) {
+        float dt = static_cast<float>((t - last.t) / 1000.0), v[3];
+        if (present) {
+            interp::carryOn(last.pos, last.vel, turn ? last.spin : 0.0f, dt, 0.3f, out, v);
+        } else {
+            if (dt > 0.25f) dt = 0.25f;
+            for (int k = 0; k < 3; ++k) out[k] = last.pos[k] + last.vel[k] * dt;
+        }
+        return;
+    }
+    for (size_t i = known.size() - 1; i > 0; --i) {
+        const SimPose &a = known[i - 1], &b = known[i];
+        if (t >= a.t) {
+            float span = static_cast<float>((b.t - a.t) / 1000.0), f = static_cast<float>((t - a.t) / (b.t - a.t)), v[3];
+            if (!interp::hermite(a.pos, a.vel, b.pos, b.vel, span, f, out, v))
+                for (int k = 0; k < 3; ++k) out[k] = a.pos[k] + (b.pos[k] - a.pos[k]) * f;
+            return;
+        }
+    }
+    for (int k = 0; k < 3; ++k) out[k] = known.front().pos[k];
+}
+struct SimResult {
+    double meanOff = 0, worstOff = 0, meanJump = 0, worstJump = 0;
+};
+// way 0: the old (80 ms past the shown time, at most 60 past the newest pose), 1: the present, straight past the
+// newest pose, 2: the present, turning at its spin.
+static SimResult simulate(int lat, int jit, int way) {
+    std::vector<SimCar> truth;  // every ms
+    SimCar c;
+    for (int i = 0; i <= 13000; ++i) {
+        truth.push_back(c);
+        simStep(c, 0.001);
+    }
+    std::vector<SimPose> sent;
+    std::vector<double> arrives;
+    unsigned seed = 12345u;
+    for (int ms = 0; ms <= 13000; ms += 50) {
+        const SimCar& s = truth[ms];
+        SimPose p{};
+        p.t = ms;
+        for (int k = 0; k < 3; ++k) p.pos[k] = s.pos[k];
+        simVel(s, p.vel);
+        p.heading = s.heading;
+        p.spin = ms >= 50 ? (s.heading - truth[ms - 50].heading) / 0.05f : 0.0f;
+        sent.push_back(p);
+        seed = seed * 1103515245u + 12345u;
+        arrives.push_back(ms + lat + static_cast<double>((seed >> 16) % (jit + 1)));
+    }
+    int delay = lat + jit + 50;  // what the adaptive delay settles at: the poses' lateness and one interval
+    if (delay < 70) delay = 70;
+    SimResult r;
+    int n = 0, jumps = 0;
+    float prev[3] = {}, prevVel[3] = {};
+    bool have = false;
+    size_t knownN = 0;
+    for (double now = 1000; now <= 12000; now += 16) {
+        size_t before = knownN;
+        std::vector<SimPose> known;
+        for (size_t i = 0; i < sent.size(); ++i)
+            if (arrives[i] <= now) known.push_back(sent[i]);
+        std::sort(known.begin(), known.end(), [](const SimPose& a, const SimPose& b) { return a.t < b.t; });
+        knownN = known.size();
+        double rt = now - delay, t;
+        if (way == 0) t = std::max(rt, std::min(rt + 80, known.back().t + 60));
+        else t = std::max(rt, std::min(now, known.back().t + 300));
+        float pt[3];
+        simPoint(known, t, way != 0, way == 2, pt);
+        const SimCar& real = truth[static_cast<size_t>(now)];
+        double off = std::hypot(pt[0] - real.pos[0], pt[1] - real.pos[1]);
+        r.meanOff += off;
+        r.worstOff = std::max(r.worstOff, off);
+        ++n;
+        // The jump: where it is against where its motion since last frame would have put it, on frames a pose came.
+        if (have && knownN != before) {
+            double j = std::hypot(pt[0] - (prev[0] + prevVel[0] * 0.016f), pt[1] - (prev[1] + prevVel[1] * 0.016f));
+            r.meanJump += j;
+            r.worstJump = std::max(r.worstJump, j);
+            ++jumps;
+        }
+        // Its motion: from the truth's speed and heading at that time (near enough for the point it follows).
+        const SimCar& at = truth[static_cast<size_t>(std::max(0.0, std::min(t, 13000.0)))];
+        for (int k = 0; k < 3; ++k) prev[k] = pt[k];
+        simVel(at, prevVel);
+        have = true;
+    }
+    r.meanOff /= n;
+    r.meanJump /= jumps ? jumps : 1;
+    return r;
+}
+
 int main(int argc, char** argv) {
+    {
+        float at[3] = {3.0f, -2.0f, 6.0f}, v[3] = {4.0f, 2.0f, -1.0f};
+        float p[3], w[3], next[3], nextV[3];
+        interp::pedCarry(at, v, 0.05f, 0.15f, p, w);
+        check(std::fabs(p[0] - 3.2f) < 1e-5f && w[0] == 4.0f, "ped carries normally before braking");
+        interp::pedCarry(at, v, 0.11f, 0.15f, p, w);
+        interp::pedCarry(at, v, 0.1101f, 0.15f, next, nextV);
+        check(w[0] < v[0] && std::fabs((next[0] - p[0]) / 0.0001f - w[0]) < 0.01f,
+              "ped velocity is the derivative of position while braking");
+        interp::pedCarry(at, v, 0.15f, 0.15f, p, w);
+        interp::pedCarry(at, v, 0.8f, 0.15f, next, nextV);
+        check(near3(p, next, 1e-5f) && w[0] == 0 && w[1] == 0 && w[2] == 0 &&
+              nextV[0] == 0 && p[0] < at[0] + v[0] * 0.15f, "ped stops at a bounded point and stays there");
+        interp::pedCarry(at, v, 0.1f, 0.0f, p, w);
+        check(near3(p, at, 1e-5f) && w[0] == 0, "zero prediction does not move");
+        check(interp::playerFlags(0x21, 0x06, 0.99f, 99, 100) == 0x22,
+              "the next gait does not also release the current vehicle or start a jump");
+        check(interp::playerFlags(0x21, 0x06, 1.0f, 100, 100) == 0x06,
+              "discrete changes take place at the second sample");
+        check(interp::playerFlags(0x21, 0x06, 0.99f, UINT32_MAX, 1) == 0x22 &&
+              interp::playerFlags(0x21, 0x06, 1.0f, 1, 1) == 0x06,
+              "discrete timing handles the shared clock wrapping");
+    }
     // The ends and a straight, steady move: the curve is the line.
     {
         float p0[3] = {0, 0, 0}, p1[3] = {1, 0, 0}, v[3] = {10, 0, 0}, pos[3], vel[3];
@@ -84,6 +234,60 @@ int main(int argc, char** argv) {
         check(!interp::hermite(p0, v, far, v, 0.1f, 0.5f, pos, vel), "a teleport: straight");
         check(!interp::hermite(p0, v, p1, v, 1.0f, 0.5f, pos, vel), "a span of 1 s (poses lost): straight");
         check(!interp::hermite(p0, v, p1, v, 0.0f, 0.5f, pos, vel), "a span of 0: straight");
+    }
+
+    // A bend and a straight under braking both need a faster response while the pose is fresh.
+    for (float rate : {-0.5f, 0.0f, 0.5f}) {
+        auto pull = [rate](float gap, int age, uint64_t frame) {
+            return interp::bendPull(2.0f, gap, rate, frame, age, rate == 0.0f);
+        };
+        check(pull(0.1f, 100, 50) == 8 && pull(0.4f, 100, 25) == 4, "cap the closing speed on small gaps");
+        check(pull(0.1f, 125, 25) == 5 && pull(0.1f, 150, 25) == 2, "fade the extra pull as the pose ages");
+        check(pull(0.1f, -1, 25) == 2 && pull(0.1f, 70, 0) == 2 && pull(0.1f, 70, 51) == 2,
+              "no extra pull in the past or after a long frame");
+        bool bounded = true;
+        float last = 0;
+        for (int i = 0; i <= 1000; ++i) {
+            float gap = i * 0.001f, speed = gap * pull(gap, 55, 25);
+            bounded &= speed >= last - 1e-6f && speed <= gap * 2 + 1.20001f;
+            last = speed;
+        }
+        check(bounded && pull(0.8f, 55, 25) == 2, "closing speed rises smoothly into the ordinary pull");
+    }
+    check(interp::bendPull(2, 0.1f, 0, 25, 50) == 2 && interp::bendPull(2, 0.1f, 3.1f, 25, 50, true) == 2,
+          "no extra pull on a steady straight or in a spin-out");
+
+    // A copy already turning at the right rate needs no push, even across a full turn.
+    for (float sign : {-1.0f, 1.0f}) {
+        float rate = 0.5f * sign, yaw = 0.005f * sign, estimate = rate;
+        auto turn = [&](float prev, float error, float spin, uint64_t frame) {
+            return interp::turnImpulse(yaw, prev, yaw + error, spin, frame, estimate);
+        };
+        check(turn(-yaw, interp::kTwoPi, rate, 20) == 0.0f, "follow the short arc across the wrap");
+        auto correction = turn(-yaw, sign * 0.02f, rate, 20);
+        check(correction && *correction * sign > 0 && std::fabs(*correction) < 0.17f, "ease out a small heading error");
+        estimate = 0;
+        check(turn(yaw, 0, sign * 2, 55) == sign * 0.17f, "bound a large rate correction");
+        estimate = sign * 1.5f;
+        correction = turn(yaw - sign * 0.03f, 0, rate, 20);
+        check(correction && *correction * sign < 0, "slow a copy that turns too fast");
+        check(!turn(yaw, sign * 0.071f, rate, 20) && !turn(yaw, 0, sign * 3.1f, 20) && !turn(yaw, 0, 0, 20),
+              "use normal rotation for a large error, a spin-out or a straight");
+        check(!turn(yaw, 0, rate, 56) && !turn(yaw, 0, rate, 0) && estimate == 0, "skip a slow frame and reset on lost timing");
+        check(!turn(yaw + sign * 0.2f, 0, rate, 20) && estimate == 0, "discard an abrupt local rotation");
+    }
+
+    check(interp::wakeFraction(0, 1, 25) == 1 && interp::wakeFraction(0.01f, 1, 25) == 1, "never overshoot a short gap");
+    check(interp::wakeFraction(1.025f, 1, 25) == 1 && interp::wakeFraction(0.4f, 1, 101) == 1 &&
+          interp::wakeFraction(0.4f, 1, 0) == 1, "ordinary recovery for large gaps or missing timing");
+    for (float speed : {0.0f, 1.0f, 5.0f, 30.0f}) {
+        bool bounded = true;
+        for (int ms = 1; ms <= 100; ++ms) {
+            float step = interp::wakeFraction(0.65f, speed, ms) * 0.65f;
+            float travel = speed * ms * 0.001f;
+            bounded &= step >= std::min(0.65f, travel) - 1e-5f && step <= std::min(0.65f, travel + 0.01f) + 1e-5f;
+        }
+        check(bounded, "wake by this frame's travel plus at most one centimetre");
     }
 
     // Angles with their spin (a car's pitch, roll and heading).
@@ -122,6 +326,57 @@ int main(int argc, char** argv) {
         interp::angularVelocity(0.0f, none, off, 4.0f, 2.0f, true, w);
         float e2[3] = {0, 0.4f, 2.0f};
         check(near3(w, e2, 1e-5f), "the pull toward the pose's angles, held within its most");
+    }
+    // A car past its newest pose: turning at its spin, then braking to a stop.
+    {
+        float p0[3] = {0, 0, 0}, v[3] = {0, 30, 0}, pos[3], vel[3];
+        interp::turnOn(p0, v, 0.0f, 0.2f, pos, vel);
+        float e0[3] = {0, 6, 0};
+        check(near3(pos, e0, 1e-4f) && near3(vel, v, 1e-4f), "no spin: straight on");
+        // One radian left (counter-clockwise) at 30 m/s: on the arc of radius 30 m about (-30, 0).
+        interp::turnOn(p0, v, 1.0f, 1.0f, pos, vel);
+        float e1[3] = {-30.0f * (1.0f - std::cos(1.0f)), 30.0f * std::sin(1.0f), 0},
+              ev1[3] = {-30.0f * std::sin(1.0f), 30.0f * std::cos(1.0f), 0};
+        check(near3(pos, e1, 1e-3f) && near3(vel, ev1, 1e-3f), "a radian left: on the arc, turned a radian");
+        interp::turnOn(p0, v, NAN, 0.2f, pos, vel);
+        check(near3(pos, e0, 1e-4f), "a spin that is not a number: straight");
+        interp::turnOn(p0, v, 5.0f, 0.2f, pos, vel);
+        check(near3(pos, e0, 1e-4f), "a spin past 3 rad/s (a spin-out): straight");
+        interp::turnOn(p0, v, 2.0f, 2.0f, pos, vel);
+        float speed = std::hypot(vel[0], vel[1]), turned = std::atan2(-vel[0], vel[1]);
+        check(std::fabs(speed - 30.0f) < 1e-3f && std::fabs(turned - interp::kMaxTurn) < 1e-3f,
+              "turned no further than kMaxTurn, at its speed");
+        float b = interp::carryOn(p0, v, 0.0f, 0.2f, 0.3f, pos, vel);
+        check(b == 0.0f && near3(pos, e0, 1e-4f), "within the horizon: carried on, not braking");
+        b = interp::carryOn(p0, v, 0.0f, 0.55f, 0.3f, pos, vel);
+        // 0.3 s at 30 m/s, then 0.25 s of a 0.5 s stop: 30 * (0.25 - 0.0625) = 5.625 m more, at 15 m/s.
+        check(std::fabs(b - 0.5f) < 1e-4f && std::fabs(pos[1] - 14.625f) < 1e-3f && std::fabs(vel[1] - 15.0f) < 1e-3f,
+              "past the horizon: braking (half way, at half its speed)");
+        interp::carryOn(p0, v, 0.0f, 5.0f, 0.3f, pos, vel);
+        check(std::fabs(pos[1] - 16.5f) < 1e-3f && std::fabs(vel[1]) < 1e-6f, "long past it: stopped 7.5 m on, not running on");
+    }
+    // A car drawn in the present against behind it, on a scripted drive (simulate).
+    {
+        std::printf("a scripted drive, the point a remote car follows against where it really is (m):\n");
+        std::printf("  %-22s %-22s %-22s %-22s\n", "line", "old (80 / 60 ms)", "present, straight", "present, turning");
+        const int lines[3][2] = {{20, 10}, {60, 30}, {120, 60}};
+        const char* names[3] = {"LAN (20 + 10 ms)", "near (60 + 30 ms)", "internet (120 + 60 ms)"};
+        bool better = true, turnBetter = true, jumpsOk = true;
+        for (int l = 0; l < 3; ++l) {
+            SimResult o = simulate(lines[l][0], lines[l][1], 0), s = simulate(lines[l][0], lines[l][1], 1),
+                      tr = simulate(lines[l][0], lines[l][1], 2);
+            std::printf("  %-22s off %.2f (worst %.2f)  off %.2f (worst %.2f)  off %.2f (worst %.2f)\n", names[l], o.meanOff,
+                        o.worstOff, s.meanOff, s.worstOff, tr.meanOff, tr.worstOff);
+            std::printf("  %-22s jump %.2f (worst %.2f) jump %.2f (worst %.2f) jump %.2f (worst %.2f)\n", "", o.meanJump,
+                        o.worstJump, s.meanJump, s.worstJump, tr.meanJump, tr.worstJump);
+            better = better && tr.meanOff < o.meanOff * 0.5;
+            // Its worst is where a turn ends (the spin sent still turns it for a pose): about the straight way's.
+            turnBetter = turnBetter && tr.meanOff <= s.meanOff && tr.worstOff <= s.worstOff * 1.1 + 0.01;
+            jumpsOk = jumpsOk && tr.worstJump < 15.0;  // under car_snap: eased in, never put back
+        }
+        check(better, "drawn in the present, a car is less than half as far from where it really is, on every line");
+        check(turnBetter, "turning at its spin past the newest pose is nearer than straight on average, its worst no worse");
+        check(jumpsOk, "the steps a new pose makes stay under car_snap (eased in, not put back at once)");
     }
 
     // The recording: every other pose drawn from its neighbours.
@@ -164,7 +419,7 @@ int main(int argc, char** argv) {
 
     // The car's heading in the recording (driving, flags F_VEHICLE): each spin as its sender measures it (since its
     // pose before, rad/s). Every other heading drawn from its neighbours, and each one guessed 1 pose ahead from the
-    // one before (past the newest, car_lead_ms): with the spin against without.
+    // one before (past the newest: a car drawn in the present): with the spin against without.
     {
         auto spinAt = [&](size_t i) {
             double dt = (rows[i].t - rows[i - 1].t) / 1000.0;

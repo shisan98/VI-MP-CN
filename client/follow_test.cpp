@@ -560,6 +560,43 @@ int main(int argc, char** argv) {
     bool ok = catchupOk && blend.avg < task.avg && blend.avgRun < task.avgRun && blend.avg < 0.5 && blend.placed <= task.placed &&
               lead.avg < task.avg;
     ok = ok && trimBad == 0;
+    {
+        // A copy left with no stand-still task: the drift of a standing copy is closed gently.
+        float cur[3] = {0, 0, 5}, pose[3] = {0.5f, 0, 5}, out[3];
+        bool fine = follow::standConverge(cur, pose, 0.016f, out) && out[0] > 0 && out[0] < 0.01f && out[2] == 5.0f;
+        float near[3] = {0.05f, 0, 5};
+        fine = fine && !follow::standConverge(cur, near, 0.016f, out);        // inside the dead band: untouched
+        float far[3] = {40.0f, 0, 5};
+        fine = fine && follow::standConverge(cur, far, 0.016f, out) && out[0] < 0.01f;  // never a jump, however far
+        float nan[3] = {NAN, 0, 5};
+        fine = fine && !follow::standConverge(cur, nan, 0.016f, out) && !follow::standConverge(cur, pose, 0.0f, out);
+        std::printf("  %s stand converge: slow, dead band, finite\n", fine ? "ok  " : "FAIL");
+        ok = ok && fine;
+    }
+    {
+        bool turning = false;
+        bool fine = follow::headingGate(0.01f, 0.0f, turning);                          // off: always
+        fine = fine && !follow::headingGate(0.05f, 6.0f, turning);                      // 2.9 degrees: left alone
+        fine = fine && follow::headingGate(0.15f, 6.0f, turning) && turning;            // 8.6 degrees: it turns
+        fine = fine && follow::headingGate(0.05f, 6.0f, turning);                       // and goes on until within 1 degree
+        fine = fine && !follow::headingGate(0.01f, 6.0f, turning) && !turning;
+        fine = fine && follow::headingGate(6.2831853f - 0.2f, 6.0f, turning);          // the short way round
+        std::printf("  %s heading gate: dead band, hysteresis, wrap\n", fine ? "ok  " : "FAIL");
+        ok = ok && fine;
+    }
+    {
+        follow::OrderBudget b;
+        b.reset(3);
+        int got = 0;
+        for (int i = 0; i < 5; ++i) got += b.take();
+        bool fine = got == 3 && b.deferred == 2;
+        b.reset(3);
+        fine = fine && b.take();  // a new frame, a new budget
+        b.reset(0);
+        for (int i = 0; i < 100; ++i) fine = fine && b.take();
+        std::printf("  %s order budget: capped per frame, reset each frame, 0 is unlimited\n", fine ? "ok  " : "FAIL");
+        ok = ok && fine;
+    }
     std::printf("follow_test: %s\n", ok ? "all ok (blend and lead follow closer than task)" : "FAILED");
     return ok ? 0 : 1;
 }

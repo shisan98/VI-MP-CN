@@ -1,4 +1,4 @@
-//! Updates from the GitHub releases of VI:MP (github.com/bcortezf/VI-MP).
+//! Updates from the GitHub releases of VI:MP (github.com/VI-MP/VI-MP, which was github.com/bcortezf/VI-MP).
 //!
 //! vimp.exe asks for the latest release, and when it is newer than itself, downloads its
 //! `*-windows-x64.zip` and puts the files beside vimp.exe. A running vimp.exe (or vimp-server.exe) cannot be
@@ -7,7 +7,7 @@
 //! vimp.ini, and the server folder's files that are already there (server.cfg, resources).
 //!
 //! Std only: Windows' own curl.exe and tar.exe download and unzip (HTTPS only, and only release files of
-//! github.com/bcortezf/VI-MP). Nothing is installed unless its SHA-256 (worked out here, `Sha256`) matches what
+//! github.com/VI-MP/VI-MP, or of the names it had: `trusted_url`). Nothing is installed unless its SHA-256 (worked out here, `Sha256`) matches what
 //! the release publishes: GitHub's digest of the asset and the release's SHA256SUMS.txt, which must agree
 //! when both are there; a release with neither is refused. `auto_update` in config.ini: auto (default: install
 //! on opening the window), notify (only say so) or off. See docs/SECURITY.md.
@@ -20,13 +20,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub const REPO: &str = "bcortezf/VI-MP";
-/// Where the repo moves (the VI-MP organization). Its release files are trusted as REPO's are, so that once it
-/// has moved (GitHub then sends REPO's API to it, and its releases' files are under the new name) the versions
-/// out there go on updating. REPO stays the address asked until a later release, made after the move, asks here.
+/// The repo this version asks for its releases: the VI-MP organization's, where it has lived since the move.
+pub const REPO: &str = "VI-MP/VI-MP";
+/// Where the repo was before (github.com/bcortezf/VI-MP). GitHub sends that name's API and release files to REPO,
+/// and versions made before the move still ask there: its release files stay trusted, so that a release page that
+/// still gives the old name, or a redirect, never stops an update. Never create a new repo with this name: it
+/// would take the redirect over (AGENTS.md).
+pub const REPO_OLD: &str = "bcortezf/VI-MP";
+/// Where the repo moved (the VI-MP organization): the same as REPO since the move. Versions made before it trust
+/// this name to keep updating once their old address redirects here.
 pub const REPO_MOVED: &str = "VI-MP/VI-MP";
-/// The name the repo keeps in the organization: VI-MP/VI-MP is renamed VI-MP/vimp right after the transfer (GitHub
-/// sends both old names here). Trusted as REPO and REPO_MOVED are, so no version that has it stops updating.
+/// A name the repo was going to take in the organization (VI-MP/vimp). It kept VI-MP/VI-MP, but versions out
+/// there trust this one too, so it stays trusted here: the list only grows.
 pub const REPO_FINAL: &str = "VI-MP/vimp";
 
 /// The version of this vimp.exe. VIMP_FAKE_VERSION pretends another one (to test updates).
@@ -398,7 +403,7 @@ pub fn trusted_url(url: &str, test: bool) -> bool {
     if url.contains("..") || url.contains('@') {
         return false;
     }
-    [REPO, REPO_MOVED, REPO_FINAL].iter().any(|repo| {
+    [REPO, REPO_OLD, REPO_MOVED, REPO_FINAL].iter().any(|repo| {
         let prefix = format!("https://github.com/{repo}/releases/download/");
         url.len() > prefix.len() && url[..prefix.len()].eq_ignore_ascii_case(&prefix)
     })
@@ -493,9 +498,11 @@ fn api_get(url: &str, none: &str) -> Result<String, String> {
 
 /// Asks GitHub for the latest release of a channel (10 s at most).
 pub fn latest(channel: &str) -> Result<Release, String> {
-    // /releases/latest skips pre-releases: 404 there can mean "only betas so far".
-    let body = api_get(&api_url(channel), &format!("{REPO} has no {channel} release yet"))?;
-    release_from(&body, channel)
+    crate::update_health::observe(&crate::config_path(), channel, crate::now_ms, || {
+        // /releases/latest skips pre-releases: 404 there can mean "only betas so far".
+        let body = api_get(&api_url(channel), &format!("{REPO} has no {channel} release yet"))?;
+        release_from(&body, channel)
+    })
 }
 
 // ---- picking a version (Settings > Updates > Version to play, `vimp update --to`) ------------------
@@ -570,6 +577,16 @@ pub fn pick<'a>(list: &'a [Release], want: &Want) -> Result<&'a Release, String>
             }
         }),
     }
+}
+
+/// How to pick version `v` to play on a server that runs it: by its channel when it is the newest there, so VI:MP
+/// keeps following that channel; else that exact version, pinned. As the window's "Play vX.Y.Z" does.
+pub fn pick_for(list: &[Release], v: &str) -> Want {
+    ["stable", "beta"]
+        .into_iter()
+        .map(Want::Latest)
+        .find(|w| pick(list, w).is_ok_and(|r| compare(&r.tag, v) == std::cmp::Ordering::Equal))
+        .unwrap_or_else(|| Want::Exact(v.trim_start_matches(['v', 'V']).to_string()))
 }
 
 /// The releases on GitHub that can be picked (its last 100), newest first.
@@ -1114,6 +1131,10 @@ mod tests {
         assert_eq!(pick(&l, &Want::Latest("beta")).unwrap().tag, "v0.2.8-beta.10");
         assert_eq!(pick(&l, &want("0.2.7-beta.9").unwrap()).unwrap().tag, "v0.2.7-beta.9");
         assert_eq!(pick(&l, &want("v0.2.6").unwrap()).unwrap().tag, "v0.2.6");
+        // A server's version: the channel it is the newest of, else pinned.
+        assert_eq!(pick_for(&l, "0.2.7"), Want::Latest("stable"));
+        assert_eq!(pick_for(&l, "v0.2.8-beta.10"), Want::Latest("beta"));
+        assert_eq!(pick_for(&l, "v0.2.8-beta.2"), Want::Exact("0.2.8-beta.2".into()));
         assert!(pick(&l, &want("0.2.1").unwrap()).unwrap_err().contains("older than 0.2.2"));
         assert!(pick(&l, &want("0.2.8-beta.7").unwrap()).unwrap_err().contains("not among the releases"));
         // Only betas: Stable has nothing.
@@ -1271,14 +1292,16 @@ mod tests {
 
     #[test]
     fn downloads_only_from_the_repos_releases() {
-        let ok = format!("https://github.com/{REPO}/releases/download/v0.2.5/VI-MP-v0.2.5-windows-x64.zip");
-        assert!(trusted_url(&ok, false));
-        assert!(trusted_url(&ok.replace("bcortezf/VI-MP", "BCortezF/vi-mp"), false), "GitHub names ignore case");
-        // Once the repo has moved to the organization, its releases' files are under the new name.
-        assert!(trusted_url(&ok.replace("bcortezf/VI-MP", "VI-MP/VI-MP"), false), "the moved repo");
-        assert!(trusted_url(&ok.replace("bcortezf/VI-MP", "vi-mp/vi-mp"), false), "the moved repo, any case");
-        assert!(trusted_url(&ok.replace("bcortezf/VI-MP", "VI-MP/vimp"), false), "its name in the organization");
-        assert!(trusted_url(&ok.replace("bcortezf/VI-MP", "vi-mp/VIMP"), false), "that name, any case");
+        assert_eq!(REPO, "VI-MP/VI-MP", "the organization's repo is the one asked");
+        let at = |repo: &str| format!("https://github.com/{repo}/releases/download/v0.2.5/VI-MP-v0.2.5-windows-x64.zip");
+        assert!(trusted_url(&at(REPO), false));
+        assert!(trusted_url(&at("vi-mp/vi-mp"), false), "GitHub names ignore case");
+        // The name it had before the move: GitHub redirects it, and older release pages still give it.
+        assert!(trusted_url(&at("bcortezf/VI-MP"), false), "the old name");
+        assert!(trusted_url(&at("BCortezF/vi-mp"), false), "the old name, any case");
+        // A name it was going to take in the organization stays trusted: the list only grows.
+        assert!(trusted_url(&at("VI-MP/vimp"), false), "VI-MP/vimp");
+        assert!(trusted_url(&at("vi-mp/VIMP"), false), "VI-MP/vimp, any case");
         for bad in [
             "https://github.com/VI-MP/resources/releases/download/v0.2.5/x.zip",
             "https://github.com/VI-MP/VI-MP-fork/releases/download/v0.2.5/x.zip",

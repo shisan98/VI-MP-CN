@@ -4,11 +4,15 @@ using System.Collections.Generic;
 using System.Dynamic;
 using System.Globalization;
 using System.Linq;
+using System.Threading.Tasks;
 using Vimp.Runtime;
 
 namespace CitizenFX.Core
 {
     public delegate object CallbackDelegate(params object[] args);
+
+    /// The `callback` parameter of an event handler that answers the other side.
+    public delegate Task<object> NetworkCallbackDelegate(params object[] args);
 
     public class ExportDictionary
     {
@@ -53,9 +57,11 @@ namespace CitizenFX.Core
         public void Set(string key, object data, bool replicated) =>
             Natives.Call("SetStateBagValue", name, key, MsgPack.Pack(data), 0, replicated);
 
+        public dynamic Get(string key) => Natives.Get<object>("GetStateBagValue", name, key);
+
         public dynamic this[string key]
         {
-            get => Natives.Get<object>("GetStateBagValue", name, key);
+            get => Get(key);
 #if CLIENT
             set => Set(key, value, false);
 #else

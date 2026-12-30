@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Benjamin Cortez <51462063+bcortezf@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 14:30:00 -0300
+Subject: [PATCH] feat(overlay): let a plugin draw the overlay's picture in the
+ game's own frame
+
+---
+diff --git a/src/overlay.cpp b/src/overlay.cpp
+index 7fc08b93..0d741552 100644
+--- a/src/overlay.cpp
++++ b/src/overlay.cpp
+@@ -22,6 +22,12 @@
+ // what was drawn before and of what is drawn now), and hands Windows only that
+ // part, so a name tag that follows the camera costs a few small rectangles a
+ // frame instead of the whole window; text formats are made once per size.
++// A plugin that can draw inside the game's own frame may take the picture
++// instead (overlaySink): the window is then hidden, and what plugins draw is
++// part of the game's picture, so recordings and streams of the game have it.
++// Whenever that plugin cannot (no frames, its drawing stopped, unloaded), the
++// window is shown again.
++//
+ // It works in physical pixels (per-monitor DPI), so it lines up on any monitor,
+ // and it logs what it picked, where it was placed and, while hidden, why.
+ #define VICEHOOK_BUILDING
+@@ -76,6 +82,22 @@ struct Texture {
+ std::mutex g_texLock;
+ std::vector<Texture> g_textures;
+ 
++// ---- A plugin that draws the picture itself (overlaySink) -------------------------------------------
++// what: 0 asks whether it can draw now, 1 hands it the picture (premultiplied BGRA, w x h, rows of w * 4 bytes,
++// changed inside l,t,r,b since the last one), 2 says there is nothing of it to draw. True: it draws.
++using Sink = bool (*)(int what, const void* bgra, int w, int h, int l, int t, int r, int b);
++SRWLOCK g_sinkLock = SRWLOCK_INIT;  // held while a sink runs, so its module is never left while inside it
++Sink g_sink;
++unsigned g_sinkId;  // another one took over: it has no picture yet
++
++bool sinkCall(int what, unsigned* id = nullptr, const void* bits = nullptr, int w = 0, int h = 0, RECT part = {}) {
++    AcquireSRWLockExclusive(&g_sinkLock);
++    const bool takes = g_sink && g_sink(what, bits, w, h, part.left, part.top, part.right, part.bottom);
++    if (id) *id = g_sinkId;
++    ReleaseSRWLockExclusive(&g_sinkLock);
++    return takes;
++}
++
+ struct Toast {
+     std::wstring text;
+     ULONGLONG until;
+@@ -457,8 +479,12 @@ DWORD WINAPI overlayThread(void*) {
+     HWND overlay = nullptr, target = nullptr;
+     HDC mem = CreateCompatibleDC(nullptr);
+     HBITMAP dib = nullptr;
++    void* dibBits = nullptr;
+     int dibW = 0, dibH = 0;
+     bool shown = false, front = false;
++    bool inFrame = false;  // a sink draws the picture: the window is hidden
++    unsigned sinkId = 0;
++    int sinkLogs = 0;
+     std::vector<Item> items, onScreen;  // the list to show, and the one the picture holds now
+     Why lastWhy = Why::Ok;
+     HWND lastFg = nullptr, placedOn = nullptr;
+@@ -489,6 +515,8 @@ DWORD WINAPI overlayThread(void*) {
+         if (!want) {
+             if (shown) ShowWindow(overlay, SW_HIDE);
+             shown = false;
++            if (inFrame) sinkCall(2);
++            inFrame = false;
+             // Say why the menu can't be seen, once per reason and window in front. Another program being in front is
+             // routine (alt-tab), so that is logged a few times only; anything else a few more.
+             HWND fgNow = GetForegroundWindow();
+@@ -529,7 +557,13 @@ DWORD WINAPI overlayThread(void*) {
+         // Repaint on a new list, on coming back into view, or when the window moved or resized.
+         bool moved = org.x != lastOrg.x || org.y != lastOrg.y || w != dibW || h != dibH;
+         lastOrg = org;
+-        if (!dirty && shown && !moved) {
++        unsigned id = 0;
++        const bool take = sinkCall(0, &id);
++        if (id != sinkId) inFrame = false;
++        sinkId = id;
++        const bool current = take ? inFrame : shown;  // what shows it now holds the last picture
++        if (!dirty && current && !moved) {
++            if (!shown) continue;
+             // Keep it above the game: a window made topmost after this one would otherwise cover it (and, with the
+             // game behind another program, keep it right above the game as windows come and go).
+             if (now - raisedAt >= 500) {
+@@ -544,6 +578,7 @@ DWORD WINAPI overlayThread(void*) {
+             bi.bmiHeader = {sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB};
+             void* bits = nullptr;
+             dib = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
++            dibBits = bits;
+             if (!dib) {
+                 vhLog("overlay: could not make a %dx%d picture (error %lu)", w, h, static_cast<unsigned long>(GetLastError()));
+                 dibW = dibH = 0;
+@@ -554,7 +589,7 @@ DWORD WINAPI overlayThread(void*) {
+             dibH = h;
+         }
+         // Only the part that changed, unless the picture is new, moved, or was not on screen.
+-        bool full = moved || !shown || !dirty;
++        bool full = moved || !current || !dirty;
+         RECT part = full ? RECT{0, 0, w, h} : changedPart(onScreen, items, w, h, &full);
+         if (full) part = RECT{0, 0, w, h};
+         rt->BindDC(mem, &part);
+@@ -563,6 +598,23 @@ DWORD WINAPI overlayThread(void*) {
+         rt->EndDraw();
+         onScreen = items;
+ 
++        if (take) {
++            GdiFlush();
++            if (sinkCall(1, nullptr, dibBits, w, h, part)) {
++                if (!inFrame && sinkLogs++ < 10) vhLog("overlay: drawn in the game's own frame");
++                inFrame = true;
++                if (shown) ShowWindow(overlay, SW_HIDE);
++                shown = false;
++                lastWhy = Why::Ok;
++                continue;
++            }
++        }
++        if (inFrame) {
++            sinkCall(2);
++            if (sinkLogs++ < 10) vhLog("overlay: the game's frame is not drawn on now, the window is back");
++        }
++        inFrame = false;
++
+         POINT src{0, 0};
+         SIZE size{w, h};
+         BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+@@ -574,7 +626,7 @@ DWORD WINAPI overlayThread(void*) {
+         info.pptSrc = &src;
+         info.pblend = &blend;
+         info.dwFlags = ULW_ALPHA;
+-        info.prcDirty = full ? nullptr : &part;
++        info.prcDirty = full || !shown ? nullptr : &part;
+         if (!UpdateLayeredWindowIndirect(overlay, &info)) {
+             vhLog("overlay: UpdateLayeredWindow failed (error %lu), making the window again", static_cast<unsigned long>(GetLastError()));
+             failures++;
+@@ -612,6 +664,25 @@ void overlayStart() {
+ 
+ void overlayBeginFrame() { g_building.clear(); }
+ 
++// Gives the overlay's picture to `sink` (on), or takes it back from it (off; nothing if another one has it by now).
++// The one that had it is told there is nothing to draw. On return the sink is not running and is not called again.
++VH_API void overlaySink(Sink sink, int on) {
++    // Bounded: as the game ends, the overlay's thread may be gone with the lock held.
++    bool locked = false;
++    for (int i = 0; i < 500 && !locked; ++i) {
++        locked = TryAcquireSRWLockExclusive(&g_sinkLock) != 0;
++        if (!locked) Sleep(1);
++    }
++    if (!locked) return;
++    if (on ? g_sink != sink : g_sink == sink) {
++        if (g_sink) g_sink(2, nullptr, 0, 0, 0, 0, 0, 0);
++        g_sink = on ? sink : nullptr;
++        g_sinkId++;
++    }
++    ReleaseSRWLockExclusive(&g_sinkLock);
++    if (g_wake) SetEvent(g_wake);
++}
++
+ // Bottom left, newest at the bottom; each fades out at the end.
+ void overlayToasts() {
+     std::lock_guard<std::mutex> lock(g_toastLock);

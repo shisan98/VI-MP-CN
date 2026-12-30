@@ -447,12 +447,12 @@ pub(super) fn inspect(root: &Path, resources: &[Resource]) -> Report {
                     };
                     if !symbol(provider) || !safe_name(file) {
                         report.add("invalid_shared_script_reference", true, site, None);
-                    } else if side == "client" {
-                        // client_files excludes these paths; runStart only looks in this resource's package.
-                        report.add("client_shared_script_not_packaged", true, site, None);
                     } else if let Some(provider_dir) = dirs.get(provider) {
                         if safe_file(provider_dir, file).is_none() {
                             report.add("shared_script_missing", true, site, None);
+                        } else if side == "client" && !resources.iter().any(|p| p.name == provider && p.publishes(file)) {
+                            // The provider keeps it on the server, so the client never gets it.
+                            report.add("client_shared_script_not_published", true, site, None);
                         } else if provider != r.name && !dependencies.contains(provider) {
                             report.add(
                                 "shared_script_without_direct_dependency",

@@ -2,12 +2,12 @@
 // leaves its reason in it (the beta.8 test: inuckles's game stopped writing at 12:29:14 and the server only said
 // "lost connection"; nothing said why). Included by vimp.cpp; the part with no game in it is crashlog.h.
 //
-// - crash_log=1 (the default): a filter for exceptions nobody handles. It writes the code, where (module+offset),
+// - A filter for exceptions nobody handles. It writes the code, where (module+offset),
 //   what an access violation touched, which thread, our step (g_step) and the stack, then hands the exception on to
 //   the filter that was there before (the game's own crash handling goes on as before). Written with WriteFile on
 //   the log's own handle, not fprintf: the thread that crashed may hold the C runtime's lock on the file. Checked
 //   again every 5 s: a filter set after ours (the game's) stays, behind ours.
-// - hang_log_ms=5000 (the default; 0: off): a thread of its own sees when our pass last started. When it is that
+// - A thread of its own sees when our pass last started. When it is that
 //   old it writes "hang:" with where the script thread is (its stack, read while it is held for a moment), again
 //   every 15 s while it stays, and "hang: over" when a pass runs again. A loading screen also stops our pass: those
 //   lines then say so (the game not in front, or a long load), nothing is done about it.
@@ -103,7 +103,7 @@ void rawLine(const char* fmt, ...) {
     FlushFileBuffers(g_out);
 }
 
-// True while this thread is in onCrash. After ViceHook reloads its plugins (`reload` in its console), the old vimp.asi can stay
+// True while this thread is in onCrash. After the host reloads its plugins (`reload` in its console), the old vimp.asi can stay
 // loaded next to the new one, and each copy's keepFilter puts its onCrash on top and keeps the other's as the one
 // before it: A -> B -> A -> ... until the stack runs out (0xC00000FD, blamed on vimp.asi, seen with 0.3.5-beta.8).
 // A filter that comes back to itself ends the chain there.
@@ -135,7 +135,7 @@ LONG WINAPI onCrash(EXCEPTION_POINTERS* e) {
             stackText(frames, n, text, sizeof text);
             rawLine("crash: stack: %s", n ? text : "(not read)");
         }
-        rawLine("crash: (crash_log=1 wrote this; Windows' Event Viewer, Application, has the same as event 1000)");
+        rawLine("crash: (Windows' Event Viewer, Application, has the same as event 1000)");
     }
     return g_prev ? g_prev(e) : EXCEPTION_CONTINUE_SEARCH;
 }
@@ -184,22 +184,18 @@ void sayHang(const char* what, uint64_t standing) {
 }
 
 // From scriptMain, before the loop: the crash filter and the hang watch.
-void start(bool crashLog, int hangMs) {
-    if (crashLog) {
-        logf("crash: crash_log=1: a crash of the game is written here");  // opens the log if it is not yet
-        if (g_log) {
-            HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(g_log)));
-            if (h != INVALID_HANDLE_VALUE && !DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &g_out, 0, FALSE,
-                                                               DUPLICATE_SAME_ACCESS))
-                g_out = INVALID_HANDLE_VALUE;
-        }
-        keepFilter();
+void start(int hangMs) {
+    logf("crash: a crash of the game is written here, and the game standing still for %d ms", hangMs);  // opens the log if it is not yet
+    if (g_log) {
+        HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(g_log)));
+        if (h != INVALID_HANDLE_VALUE && !DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &g_out, 0, FALSE,
+                                                           DUPLICATE_SAME_ACCESS))
+            g_out = INVALID_HANDLE_VALUE;
     }
-    if (!crashLog && hangMs <= 0) return;
-    if (hangMs > 0) logf("hang: hang_log_ms=%d: the game standing still that long is written here", hangMs);
-    std::thread([crashLog, hangMs] {
+    keepFilter();
+    std::thread([hangMs] {
         crashlog::Watch w;
-        w.hangMs = hangMs > 0 ? static_cast<uint64_t>(hangMs) : 0;
+        w.hangMs = static_cast<uint64_t>(hangMs);
         uint64_t lastFilter = nowMs();
         while (g_keepAlive) {
             Sleep(250);
@@ -210,7 +206,7 @@ void start(bool crashLog, int hangMs) {
             case crashlog::Watch::OVER: logf("hang: over: our pass ran again after %.1f s", w.lasted / 1000.0); break;
             default: break;
             }
-            if (crashLog && now - lastFilter >= 5000) {
+            if (now - lastFilter >= 5000) {
                 lastFilter = now;
                 keepFilter();
             }

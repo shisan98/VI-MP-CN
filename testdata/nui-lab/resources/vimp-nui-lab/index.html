@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VI:MP NUI lab</title>
+  <link rel="stylesheet" href="/lab.css">
+  <script src="/lab.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="/assets/sample.svg" width="48" height="48" alt="Transparent test swatch">
+      <div><h1>VI:MP NUI lab</h1><p id="state">Waiting for game message…</p></div>
+    </header>
+    <label for="typing">Keyboard and IME (not logged)</label>
+    <input id="typing" type="text" autocomplete="off" spellcheck="false" placeholder="Try café, ñ, 日本語">
+    <div class="controls">
+      <button id="ping">Ping Lua</button><button id="network">Fetch local asset</button>
+      <button id="workload" aria-pressed="false">Start workload</button><button id="release">Release focus</button>
+    </div>
+    <output id="result" aria-live="polite">Ready check pending.</output>
+    <output id="timing" aria-live="off">Workload stopped.</output>
+    <div id="tiles" aria-hidden="true"></div>
+    <small>Pointer: <output id="pointer">no events</output> · F8: nui_lab focus · Esc: release</small>
+  </main>
+</body>
+</html>

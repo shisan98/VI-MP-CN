@@ -6,7 +6,8 @@
 //   whether Windows finds a valid signature on it. "Where" is the mods folder, the layer's own folders (its folder
 //   with everything under it, and its cache, where larp and its forks keep the game images they load as DLLs), or
 //   anywhere else; our HELLO_INTEGRITY says so (kCapLayer), since 0.3.3 only knew the folder of the layer's program. Names go without their folder, so no user name or path is sent.
-//   The list is read again every kEveryMs and sent again when it changed (a DLL loaded later).
+//   The list is read again when Windows says that a file came into mods or that a DLL was loaded (about kSettleMs
+//   later), and every kEveryMs whatever it says; it is sent again when it changed.
 //
 //   This is the honest client telling what is there. A client changed on purpose can say anything: the server's
 //   own checks decide what a player may do (docs/SECURITY.md, "Modified clients").
@@ -31,6 +32,8 @@ constexpr uint8_t kSigned = 1 << 0, kUnread = 1 << 1, kLoaded = 1 << 2;  // FILE
 constexpr uint8_t kCapLayer = 1 << 0;                                    // INTEGRITY_LAYER, in our HELLO_INTEGRITY
 constexpr size_t kMaxFiles = 512, kMaxName = 64;                         // MAX_INTEGRITY_*
 constexpr uint64_t kEveryMs = 30000;
+constexpr uint64_t kSettleMs = 1000;                                      // from a change to the scan: a file is copied, DLLs come in bunches
+constexpr uint32_t kGameImageBytes = 64u << 20;                          // the game is far bigger (host/core.cpp, findGameImage)
 
 struct File {
     uint8_t place = 0;
@@ -77,12 +80,15 @@ private:
     uint64_t total_ = 0;
 };
 
-// ASCII lower case and backslashes: enough to compare Windows paths (other letters are compared as they are).
+// ASCII lower case, backslashes, and no `\\?\` in front (a layer that loads a DLL by its canonical path gets it so):
+// enough to compare Windows paths (other letters are compared as they are).
 inline std::string normPath(std::string s) {
     for (char& c : s) {
         if (c == '/') c = '\\';
         else if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
     }
+    if (s.compare(0, 8, "\\\\?\\unc\\") == 0) s.erase(2, 6);  // \\?\unc\server\share -> \\server\share
+    else if (s.compare(0, 4, "\\\\?\\") == 0) s.erase(0, 4);
     return s;
 }
 
@@ -106,7 +112,9 @@ inline std::string baseName(const std::string& path) {
 
 // The layer's own folder, from the folder of its program (normDir): the one above `bin\` or `target\release\`
 // (`target\amd\`), else the program's folder itself. larp keeps larp.exe in `bin\` and its mods and cache beside
-// `bin\`; VODKA keeps vodka.exe at the top (cli/src/runtime.rs, `root_of`). Never a whole drive.
+// `bin\`; VODKA keeps vodka.exe at the top (cli/src/runtime.rs, `root_of`). WinMac's program is built for a named
+// target, `target\<target>\release\`, or comes ready-built in `target\engine\<target>\release\`, and its Metal
+// bridge is a DLL in `target\metal\`: the folder above `target\`. Never a whole drive.
 inline std::string layerRoot(const std::string& exeDir) {
     auto up = [](const std::string& dir) {  // "c:\a\b\" -> "c:\a\"
         size_t at = dir.size() < 2 ? std::string::npos : dir.find_last_of('\\', dir.size() - 2);
@@ -120,6 +128,11 @@ inline std::string layerRoot(const std::string& exeDir) {
     const std::string name = last(exeDir), parent = up(exeDir);
     if (name == "bin") root = parent;
     else if ((name == "release" || name == "amd") && last(parent) == "target") root = up(parent);
+    else if (name == "release") {
+        const std::string above = up(parent);  // of the target's folder
+        if (last(above) == "target") root = up(above);
+        else if (last(above) == "engine" && last(up(above)) == "target") root = up(up(above));
+    }
     return up(root).empty() ? exeDir : root;  // "c:\" has nothing above it: not a layer's folder
 }
 
@@ -136,11 +149,20 @@ inline std::vector<std::string> layerDirs(const std::string& exeDir, Env&& env) 
         if (d.size() > 3 && d.find('\\') != d.size() - 1 && std::find(dirs.begin(), dirs.end(), d) == dirs.end()) dirs.push_back(std::move(d));
     };
     add(layerRoot(normDir(exeDir)));
-    for (const char* var : {"LARP_CACHE_DIR", "VICTORY_CACHE_DIR", "BOGDY_CACHE_DIR", "DARNER_CACHE_DIR"}) add(env(var));
+    for (const char* var : {"LARP_CACHE_DIR", "VICTORY_CACHE_DIR", "SUSPECT_CACHE_DIR", "BOGDY_CACHE_DIR", "DARNER_CACHE_DIR", "WINMAC_CACHE_DIR"}) add(env(var));
     const std::string local = normDir(env("LOCALAPPDATA"));
     if (!local.empty())
-        for (const char* sub : {"larp\\cache", "victory\\cache", "darner\\cache", "bogdy\\cache", "victorybogdy\\bogdy-cache"}) add(local + sub);
+        for (const char* sub : {"larp\\cache", "victory\\cache", "darner\\cache", "bogdy\\cache", "victorybogdy\\bogdy-cache", "winmac\\cache"}) add(local + sub);
     return dirs;
+}
+
+// Whether this is the name of a game image a layer prepared (`larp-image-<hash>.dll`, `victory-image-...`): the
+// folder it was loaded from is the layer's, wherever that fork keeps its cache. `name`: normalised.
+inline bool gameImage(const std::string& name) {
+    size_t at = name.find("-image-");
+    if (at == 0 || at == std::string::npos || name.size() < 5 || name.compare(name.size() - 4, 4, ".dll") != 0) return false;
+    const std::string hash = name.substr(at + 7, name.size() - 4 - (at + 7));
+    return hash.size() >= 8 && hash.find_first_not_of("0123456789abcdef") == std::string::npos;
 }
 
 // Where a loaded module is (all arguments normalised; the folders by normDir). 0: Windows' own, not reported.
@@ -169,6 +191,18 @@ inline void tidy(std::vector<File>& files) {
     files.erase(std::unique(files.begin(), files.end(), [&](const File& a, const File& b) { return key(a) == key(b); }), files.end());
     if (files.size() > kMaxFiles) files.resize(kMaxFiles);
 }
+
+// When to scan: at once when a server asks, kSettleMs after the first change since the last scan, and every kEveryMs.
+struct Due {
+    uint64_t next = 0, soon = UINT64_MAX;
+    void changed(uint64_t now) { soon = std::min(soon, now + kSettleMs); }
+    bool take(uint64_t now, bool asked) {
+        if (!asked && now < next && now < soon) return false;
+        next = now + kEveryMs;
+        soon = UINT64_MAX;
+        return true;
+    }
+};
 
 // KIND_INTEGRITY's body (proto/src/blob.rs, integrity): u8 format (1), u16 count, count x (u8 place, u8 flags,
 // 32 bytes SHA-256, u8 name length, name).
@@ -286,7 +320,7 @@ public:
         UINT w = GetWindowsDirectoryW(buf, static_cast<UINT>(std::size(buf)));
         if (w > 0 && w < std::size(buf)) winDir.assign(buf, w);
         const std::string mods = normDir(utf8(lowerW(modsDir))), win = normDir(utf8(lowerW(winDir)));
-        const std::vector<std::string> layer = layerDirs(utf8(lowerW(gameDir)), [](const char* var) {
+        std::vector<std::string> layer = layerDirs(utf8(lowerW(gameDir)), [](const char* var) {
             wchar_t name[64], value[MAX_PATH * 2];
             size_t len = 0;
             for (; var[len] && len + 1 < std::size(name); ++len) name[len] = static_cast<wchar_t>(var[len]);
@@ -306,6 +340,15 @@ public:
         }
         if (snap != INVALID_HANDLE_VALUE) {
             MODULEENTRY32W me{};
+            me.dwSize = sizeof me;
+            // The game itself, loaded as a DLL: its folder is the layer's.
+            for (BOOL ok = Module32FirstW(snap, &me); ok; ok = Module32NextW(snap, &me)) {
+                if (me.modBaseSize < kGameImageBytes || !gameImage(normPath(utf8(lowerW(me.szModule))))) continue;
+                std::string path = normPath(utf8(lowerW(me.szExePath)));
+                std::string dir = path.substr(0, path.size() - baseName(path).size());
+                if (dir.size() > 3) layer.push_back(dir);  // a folder, not a drive
+            }
+            me = {};
             me.dwSize = sizeof me;
             for (BOOL ok = Module32FirstW(snap, &me); ok; ok = Module32NextW(snap, &me)) {
                 std::wstring path = me.szExePath;
@@ -374,7 +417,7 @@ private:
 // The scan runs on a thread of its own (hashing the game's modules takes a moment the first time); the game's
 // thread only takes a finished report that differs from the last one it took.
 struct Worker {
-    std::atomic<bool> wanted{false};   // a server asked: scan now and every kEveryMs
+    std::atomic<bool> wanted{false};   // a server asked: scan now, at a change and every kEveryMs
     std::atomic<bool> started{false};
     std::mutex lock;
     std::vector<uint8_t> ready;        // a report not taken yet (empty: none)
@@ -388,6 +431,64 @@ inline Worker& worker() {
     return w;
 }
 
+// Windows calls this for every DLL that is loaded or unloaded, on the thread that does it and with the loader's lock
+// held: it only leaves a mark (LdrRegisterDllNotification, documented; ntdll.dll has it since Vista).
+inline std::atomic<bool> g_dllChange{false};
+inline void CALLBACK onDll(ULONG, const void*, void*) { g_dllChange.store(true, std::memory_order_relaxed); }
+
+// What LdrRegisterDllNotification gave, to end it with; null when it does not call us.
+inline std::atomic<void*> g_dllCookie{nullptr};
+
+// No more calls to onDll. Also from DllMain when this plugin is unloaded while the game goes on: a call after that
+// would run code that is gone.
+inline void unwatchDlls() {
+    void* cookie = g_dllCookie.exchange(nullptr);
+    if (!cookie) return;
+    auto drop = reinterpret_cast<LONG(NTAPI*)(void*)>(
+        reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "LdrUnregisterDllNotification")));
+    if (drop) drop(cookie);
+}
+
+// Hears of files that come into the mods folder and of DLLs loaded into the game. Without either, the scan of every
+// kEveryMs still finds them.
+class Watch {
+public:
+    explicit Watch(const std::wstring& modsDir) {
+        // Names only: the logs in this folder are written to all the time.
+        dir_ = FindFirstChangeNotificationW(modsDir.c_str(), TRUE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME);
+        if (HMODULE nt = GetModuleHandleW(L"ntdll.dll")) {
+            auto add = reinterpret_cast<LONG(NTAPI*)(ULONG, void(CALLBACK*)(ULONG, const void*, void*), void*, void**)>(
+                reinterpret_cast<void*>(GetProcAddress(nt, "LdrRegisterDllNotification")));
+            void* cookie = nullptr;
+            if (add && add(0, onDll, nullptr, &cookie) == 0) g_dllCookie.store(cookie);
+        }
+    }
+    ~Watch() {
+        if (dir_ != INVALID_HANDLE_VALUE) FindCloseChangeNotification(dir_);
+        unwatchDlls();
+    }
+    Watch(const Watch&) = delete;
+    Watch& operator=(const Watch&) = delete;
+
+    // Waits `ms` at most; whether something changed.
+    bool wait(DWORD ms) {
+        bool changed = false;
+        if (dir_ == INVALID_HANDLE_VALUE) {
+            Sleep(ms);
+        } else if (WaitForSingleObject(dir_, ms) == WAIT_OBJECT_0) {
+            changed = true;
+            if (!FindNextChangeNotification(dir_)) {  // the folder is gone: the scan of every kEveryMs is left
+                FindCloseChangeNotification(dir_);
+                dir_ = INVALID_HANDLE_VALUE;
+            }
+        }
+        return g_dllChange.exchange(false) || changed;
+    }
+
+private:
+    HANDLE dir_ = INVALID_HANDLE_VALUE;
+};
+
 // Starts the thread once. `self`: this plugin (its folder is the mods folder). `alive`: false when it unloads.
 inline void start(HMODULE self, const std::atomic<bool>* alive) {
     Worker& w = worker();
@@ -400,14 +501,13 @@ inline void start(HMODULE self, const std::atomic<bool>* alive) {
     std::thread([modsDir, alive] {
         Worker& wk = worker();
         Scanner scanner;
-        uint64_t next = 0;
+        Watch watch(modsDir);
+        Due due;
         while (alive->load()) {
-            Sleep(250);
+            if (watch.wait(250)) due.changed(GetTickCount64());
             if (!wk.wanted.load()) continue;
-            uint64_t now = GetTickCount64();
             bool again = wk.again.exchange(false);
-            if (!again && now < next) continue;
-            next = now + kEveryMs;
+            if (!due.take(GetTickCount64(), again)) continue;
             std::vector<File> files = scanner.scan(modsDir);
             std::vector<uint8_t> body = encode(files);
             std::lock_guard<std::mutex> g(wk.lock);

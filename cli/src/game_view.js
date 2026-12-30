@@ -3,7 +3,9 @@
 ;(function () {
     'use strict';
     const host = window.chrome?.webview;
-    let active;
+    // CEF has no shared buffers: the page asks its own origin for the picture (serve in game_view.rs).
+    const fetch = window.fetch;
+    let active, ask;
 
     function receive(meta, event) {
         if (!meta?.vimpView) return;
@@ -17,7 +19,7 @@
                 if (!event) return view.retry(); // No new picture yet.
                 view.upload(meta.width, meta.height, buffer);
             } finally {
-                if (buffer) host.releaseBuffer(buffer);
+                if (buffer) host?.releaseBuffer?.(buffer);
             }
             view.notify();
         } catch (error) {
@@ -28,6 +30,24 @@
     if (host?.releaseBuffer) {
         host.addEventListener('sharedbufferreceived', e => receive(e.additionalData, e));
         host.addEventListener('message', e => receive(e.data));
+        ask = (token, text) => host.postMessage(text);
+    } else if (!host && fetch && window.location?.origin.startsWith('https://cfx-nui-')) {
+        ask = async (vimpView, text) => {
+            let meta = { vimpView }, buffer;
+            try {
+                const reply = await fetch.call(window, '/__vimp/view?' + text, { method: 'POST', cache: 'no-store' });
+                if (reply.status === 200) {
+                    buffer = await reply.arrayBuffer();
+                    const [width, height] = reply.headers.get('X-Vimp-View').split('x').map(Number);
+                    meta = { vimpView, width, height };
+                } else if (reply.status !== 204) {
+                    meta.error = await reply.text() || 'Game view refused (' + reply.status + ')';
+                }
+            } catch (error) {
+                meta.error = 'Game view request failed: ' + error.message;
+            }
+            receive(meta, buffer && { getBuffer: () => buffer });
+        };
     }
     window.addEventListener('pagehide', () => active?.destroy());
 
@@ -96,7 +116,7 @@
 
     function create(gl, canvas, { fps = 30, onError = console.error, onFrame } = {}) {
         if (active) throw new Error('This page already has a game view');
-        if (!host?.releaseBuffer) throw new Error('WebView2 shared buffers are unavailable');
+        if (!ask) throw new Error('Game view is unavailable in this page');
         if (!gl || gl.isContextLost()) throw new Error('WebGL is unavailable');
         if (!Number.isFinite(fps)) throw new TypeError('Expected a finite frame rate');
         const token = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
@@ -192,7 +212,7 @@
             if (performance.now() - last >= 5000) return fail(new Error('No game view frame received in 5 seconds'));
             if (!view.pending) {
                 view.pending = true;
-                try { host.postMessage('vimp:view:' + token + ':' + rate); }
+                try { ask(token, 'vimp:view:' + token + ':' + rate); }
                 catch (error) { return fail(error); }
             }
             timer = setTimeout(poll, Math.max(1, 5000 - (performance.now() - last))); // Missing reply.

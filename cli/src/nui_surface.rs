@@ -1,4 +1,4 @@
-//! In-game resource pages (always on): the pages are drawn by vimp.asi inside the game's
+//! In-game resource pages (always on): the pages are drawn by vimp.dll inside the game's
 //! window instead of in a window of this program over it, so the game never loses the foreground (no hitch when a
 //! page takes or gives back the keyboard) and every key reaches the page from the game's own message queue.
 //!
@@ -7,14 +7,14 @@
 //! So `vimp nui --surface` keeps its WebView2 window where nobody sees it (off every monitor) and never active,
 //! and this module:
 //!
-//! - captures that window with WGC, copies each new picture to a staging texture and from there into a shared
+//! - publishes premultiplied BGRA from either CEF off-screen paint or a WGC staging texture into a shared
 //!   memory section of three slots (a lock-free triple buffer: the game always reads a whole picture, never one
 //!   being written), with the rectangle that changed since the picture the game last took;
-//! - reads the game's input (keys, characters, mouse) from a second shared section, a ring vimp.asi fills from the
+//! - reads the game's input (keys, characters, mouse) from a second shared section, a ring vimp.dll fills from the
 //!   game window's message queue, and gives it to the page with the DevTools protocol (`Input.dispatchKeyEvent`,
 //!   `Input.dispatchMouseEvent`), which needs neither focus nor the foreground.
 //!
-//! Both sections are named, made here, and announced to vimp.asi with a `FROM_SURFACE` frame on the socket
+//! Both sections are named, made here, and announced to vimp.dll with a `FROM_SURFACE` frame on the socket
 //! (client/nui.cpp). client/nui_surface.h reads the same layouts; keep both in step.
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -28,6 +28,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 //   8   u32 width                   24  u32 pictures published (for the log)
 //   12  u32 height                  32  3 x { i32 left, top, right, bottom }: what changed, per slot
 //   80  3 x { u32 publication seq, u32 QPC low, u32 QPC high }: optional diagnostics (zero in old helpers).
+//   128 u32 GPU offer: 1 when each slot also has a shared texture (CEF): `<section>-tex<i>`, with the fences
+//       `<section>-ready` (the helper's: slot i's texture is whole when it reaches ready[i]) and `<section>-done`
+//       (the game's: it signals it after copying a slot; the helper reuses slot i once it reaches release[i])
+//   136 u64 the helper's adapter LUID (the textures only open on that adapter)
+//   144 u32 written by the game: 1 it takes textures, 2 it takes pixels (other adapter, a failure, or it needs the
+//       pixels itself). 0: not said yet (also an older game): pixels.
+//   160 3 x u64 ready[i]    192 3 x u64 release[i] (the game's)    224 3 x u32 kind[i]: 1 texture, 0 pixels
 //   4096 + i * stride * height: slot i, top-down BGRA, premultiplied alpha (as WGC gives it and as
 //        UpdateLayeredWindow and a D3D blend with ONE / INV_SRC_ALPHA both want it).
 
@@ -46,10 +53,61 @@ pub const OFF_PUBLISHED: usize = 24;
 pub const OFF_DIRTY: usize = 32;
 pub const OFF_FRAME_META: usize = 80;
 pub const FRAME_META_BYTES: usize = 12;
+pub const OFF_GPU_OFFER: usize = 128;
+pub const OFF_GPU_LUID: usize = 136;
+pub const OFF_GPU_STATE: usize = 144;
+pub const OFF_GPU_READY: usize = 160;
+pub const OFF_GPU_RELEASE: usize = 192;
+pub const OFF_GPU_KIND: usize = 224;
+pub const GPU_TAKES_TEXTURES: u32 = 1;
 
 /// Bytes a section for a `width` x `height` picture takes.
 pub fn surface_bytes(width: u32, height: u32) -> usize {
     HEADER_BYTES + SLOTS as usize * width as usize * 4 * height as usize
+}
+
+// Bound externally supplied CEF frames before making a mapping or allocating staging. Accept 8K UHD
+// and DCI, but not a full 16k-square allocation just because the device supports that texture size.
+pub(crate) const MAX_DIRECT_PIXELS: usize = 8192 * 4320;
+const MAX_TEXTURE_DIMENSION: u32 = 16384;
+
+struct FrameLayout {
+    stride: usize,
+    packed_bytes: usize,
+    input_bytes: usize,
+}
+
+impl FrameLayout {
+    // The last row does not need readable padding. Other rows may include padding, e.g. mapped WGC.
+    fn new(width: u32, height: u32, pitch: usize, max_pixels: usize) -> Result<Self, String> {
+        if width == 0 || height == 0 || width > MAX_TEXTURE_DIMENSION || height > MAX_TEXTURE_DIMENSION {
+            return Err("invalid BGRA surface dimensions".into());
+        }
+        let pixels = (width as usize).checked_mul(height as usize).filter(|&n| n <= max_pixels)
+            .ok_or("BGRA surface exceeds pixel budget")?;
+        let stride = width as usize * 4;
+        if pitch < stride {
+            return Err("BGRA pitch is smaller than a row".into());
+        }
+        let input_bytes = pitch.checked_mul(height as usize - 1).and_then(|n| n.checked_add(stride))
+            .filter(|&n| n <= isize::MAX as usize).ok_or("BGRA input span overflow")?;
+        Ok(Self { stride, packed_bytes: pixels * 4, input_bytes })
+    }
+
+    fn frame<'a>(&self, bytes: &'a [u8]) -> Result<&'a [u8], String> {
+        bytes.get(..self.input_bytes).ok_or_else(|| "truncated BGRA frame".into())
+    }
+
+    fn pack(&self, src: &[u8], pitch: usize, out: &mut Vec<u8>) {
+        out.resize(self.packed_bytes, 0);
+        if pitch == self.stride {
+            out.copy_from_slice(src);
+        } else {
+            for (dst, row) in out.chunks_exact_mut(self.stride).zip(src.chunks(pitch)) {
+                dst.copy_from_slice(&row[..self.stride]);
+            }
+        }
+    }
 }
 
 /// A rectangle in pixels, right and bottom excluded. Empty when `right <= left` or `bottom <= top`.
@@ -156,7 +214,7 @@ impl Publisher {
     }
 }
 
-/// The reader's side (vimp.asi does the same in client/nui_surface.h; here for the tests).
+/// The reader's side (vimp.dll does the same in client/nui_surface.h; here for the tests).
 #[cfg(test)]
 #[derive(Debug)]
 pub struct Taker {
@@ -187,7 +245,7 @@ impl Taker {
 
 // ---- the input: layout --------------------------------------------------------------------------------------
 //
-// Section `Local\vimp-nui-input-<helper pid>`, filled by vimp.asi (one writer: the game window's thread):
+// Section `Local\vimp-nui-input-<helper pid>`, filled by vimp.dll (one writer: the game window's thread):
 //
 //   0 u32 magic "VNIN"   4 u32 version (1)   8 u32 capacity (events, a power of two)   12 u32 event size (16)
 //   64 u32 head: events written (wraps)      128 u32 tail: events read (wraps)          132 u32 dropped (ring full)
@@ -199,7 +257,7 @@ pub const INPUT_CAPACITY: u32 = 4096;
 pub const INPUT_EVENT_BYTES: usize = 16;
 pub const IN_OFF_HEAD: usize = 64;
 pub const IN_OFF_TAIL: usize = 128;
-#[allow(dead_code)] // written by vimp.asi; part of the layout
+#[allow(dead_code)] // written by vimp.dll; part of the layout
 pub const IN_OFF_DROPPED: usize = 132;
 pub const IN_OFF_EVENTS: usize = 256;
 
@@ -406,7 +464,7 @@ impl Clicks {
     }
 }
 
-/// Turns vimp.asi's input events into DevTools protocol calls: mouse moves in a row become the last one, a high
+/// Turns vimp.dll's input events into DevTools protocol calls: mouse moves in a row become the last one, a high
 /// surrogate waits for its low half, and pixels become CSS pixels (`scale`: the page's device pixel ratio).
 #[derive(Debug, Default)]
 pub struct Translator {
@@ -416,6 +474,17 @@ pub struct Translator {
 }
 
 const BUTTONS: [&str; 5] = ["left", "right", "middle", "back", "forward"];
+
+/// The `button` of a mouse move with `buttons` held. Without it Chromium takes the move for one with no button down:
+/// sliders and scroll bars do not follow the mouse, no text is selected and nothing is dragged.
+pub fn held_button(buttons: u32) -> &'static str {
+    match buttons {
+        b if b & 1 != 0 => "left",
+        b if b & 2 != 0 => "right",
+        b if b & 4 != 0 => "middle",
+        _ => "none",
+    }
+}
 
 impl Translator {
     pub fn new(double_ms: u64) -> Self {
@@ -494,9 +563,10 @@ impl Translator {
                     out.push(Call {
                         method: "Input.dispatchMouseEvent",
                         params: format!(
-                            r#"{{"type":"mouseMoved","x":{},"y":{},"modifiers":{mods},"buttons":{buttons},"button":"none"}}"#,
+                            r#"{{"type":"mouseMoved","x":{},"y":{},"modifiers":{mods},"buttons":{buttons},"button":"{}"}}"#,
                             css(e.x),
-                            css(e.y)
+                            css(e.y),
+                            held_button(buttons.into())
                         ),
                     });
                 }
@@ -539,8 +609,10 @@ impl Translator {
 
 // ---- Windows: the sections, the capture, the ring -----------------------------------------------------------
 
+#[cfg(windows)]
 pub use platform::*;
 
+#[cfg(windows)]
 mod platform {
     use super::*;
     use std::ffi::c_void;
@@ -571,7 +643,7 @@ mod platform {
 
     /// The least time between two pictures, in 100 ns: 4 ms, so the capture never holds the page back (the page
     /// draws at its screen's rate at most).
-    const MIN_PICTURE_INTERVAL_100NS: i64 = 40_000;
+    pub const MIN_PICTURE_INTERVAL_100NS: i64 = 40_000;
 
     /// A named section of the paging file, mapped whole.
     pub struct Shm {
@@ -616,13 +688,24 @@ mod platform {
         pub fn bytes(&self) -> &[u8] {
             unsafe { std::slice::from_raw_parts(self.view, self.len) }
         }
+        fn write_owned_slot(&mut self, offset: usize, bytes: &[u8]) {
+            assert!(offset <= self.len && bytes.len() <= self.len - offset);
+            // Only the publisher's exclusive slot is written. Do not create a mutable slice
+            // covering other slots or the atomic header, which the game can access concurrently.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.view.add(offset), bytes.len()) }
+        }
         // The game view's control words can change while its pixel payload is locked for reading.
         pub fn payload(&self, start: usize, len: usize) -> &[u8] {
             assert!(start <= self.len && len <= self.len - start);
             unsafe { std::slice::from_raw_parts(self.view.add(start), len) }
         }
+        #[cfg(test)]
         pub fn bytes_mut(&mut self) -> &mut [u8] {
             unsafe { std::slice::from_raw_parts_mut(self.view, self.len) }
+        }
+        pub fn u64_at(&self, off: usize) -> &std::sync::atomic::AtomicU64 {
+            assert!(off.is_multiple_of(8) && off + 8 <= self.len);
+            unsafe { &*(self.view.add(off) as *const std::sync::atomic::AtomicU64) }
         }
         pub fn u32_at(&self, off: usize) -> &AtomicU32 {
             assert!(off.is_multiple_of(4) && off + 4 <= self.len);
@@ -673,6 +756,7 @@ mod platform {
         publisher: Publisher,
         prev: Vec<u8>,  // the last picture published
         spare: Vec<u8>, // the buffer the next picture is read into
+        force_full: bool, // a texture was published since `prev`: the next pixels are all new to the reader
     }
 
     impl Surface {
@@ -684,36 +768,33 @@ mod platform {
             shm.u32_at(OFF_STRIDE).store(width * 4, Ordering::Relaxed);
             shm.u32_at(OFF_MIDDLE).store(Publisher::INITIAL_MIDDLE, Ordering::Relaxed);
             shm.u32_at(OFF_MAGIC).store(SURFACE_MAGIC, Ordering::Release);
-            Ok(Surface { shm, width, height, publisher: Publisher::new(), prev: vec![0; width as usize * 4 * height as usize], spare: Vec::new() })
+            Ok(Surface { shm, width, height, publisher: Publisher::new(), prev: vec![0; width as usize * 4 * height as usize], spare: Vec::new(), force_full: false })
         }
 
-        /// Writes a mapped picture (`pitch` bytes a row) into the back slot and publishes it. False when nothing
-        /// changed (nothing is published then).
-        fn put(&mut self, src: *const u8, pitch: usize) -> bool {
-            let stride = self.width as usize * 4;
-            let size = stride * self.height as usize;
+        /// Writes a validated picture into the back slot and publishes it. False if unchanged.
+        fn put(&mut self, src: &[u8], pitch: usize, layout: &FrameLayout) -> bool {
             let mut cur = std::mem::take(&mut self.spare);
-            cur.resize(size, 0);
-            for y in 0..self.height as usize {
-                unsafe { std::ptr::copy_nonoverlapping(src.add(y * pitch), cur.as_mut_ptr().add(y * stride), stride) };
-            }
+            layout.pack(src, pitch, &mut cur);
+            let stride = layout.stride;
+            let size = layout.packed_bytes;
             let changed = diff_rect(&self.prev, &cur, self.width, self.height, stride);
-            if changed.is_empty() && self.shm.u32_at(OFF_PUBLISHED).load(Ordering::Relaxed) > 0 {
+            if changed.is_empty() && !self.force_full && self.shm.u32_at(OFF_PUBLISHED).load(Ordering::Relaxed) > 0 {
                 self.spare = cur;
                 return false;
             }
             // The first picture is all new (the reader's slot holds zeros).
-            let changed = if self.shm.u32_at(OFF_PUBLISHED).load(Ordering::Relaxed) == 0 {
+            let changed = if self.force_full || self.shm.u32_at(OFF_PUBLISHED).load(Ordering::Relaxed) == 0 {
                 DirtyRect::full(self.width, self.height)
             } else {
                 changed
             };
             let at = HEADER_BYTES + self.publisher.back as usize * size;
-            self.shm.bytes_mut()[at..at + size].copy_from_slice(&cur);
+            self.shm.write_owned_slot(at, &cur);
             let shm = &self.shm;
             let seq = shm.u32_at(OFF_PUBLISHED).load(Ordering::Relaxed).wrapping_add(1);
             self.publisher.publish(shm.u32_at(OFF_MIDDLE), changed, |slot, r| {
                 let o = OFF_DIRTY + slot as usize * 16;
+                shm.u32_at(OFF_GPU_KIND + slot as usize * 4).store(0, Ordering::Relaxed);
                 shm.u32_at(o).store(r.left as u32, Ordering::Relaxed);
                 shm.u32_at(o + 4).store(r.top as u32, Ordering::Relaxed);
                 shm.u32_at(o + 8).store(r.right as u32, Ordering::Relaxed);
@@ -730,7 +811,32 @@ mod platform {
             });
             shm.u32_at(OFF_PUBLISHED).fetch_add(1, Ordering::Relaxed);
             self.spare = std::mem::replace(&mut self.prev, cur);
+            self.force_full = false;
             true
+        }
+
+        /// Publishes the back slot's texture (already copied and signalled `ready`) as the whole picture.
+        fn put_texture(&mut self, ready: u64) {
+            let shm = &self.shm;
+            let seq = shm.u32_at(OFF_PUBLISHED).load(Ordering::Relaxed).wrapping_add(1);
+            self.publisher.publish(shm.u32_at(OFF_MIDDLE), DirtyRect::full(self.width, self.height), |slot, r| {
+                let o = OFF_DIRTY + slot as usize * 16;
+                shm.u64_at(OFF_GPU_READY + slot as usize * 8).store(ready, Ordering::Relaxed);
+                shm.u32_at(OFF_GPU_KIND + slot as usize * 4).store(1, Ordering::Relaxed);
+                shm.u32_at(o).store(r.left as u32, Ordering::Relaxed);
+                shm.u32_at(o + 4).store(r.top as u32, Ordering::Relaxed);
+                shm.u32_at(o + 8).store(r.right as u32, Ordering::Relaxed);
+                shm.u32_at(o + 12).store(r.bottom as u32, Ordering::Relaxed);
+                let mut tick = 0i64;
+                // SAFETY: QPC only writes to this live i64.
+                let ts = if unsafe { QueryPerformanceCounter(&mut tick) }.is_ok() { tick as u64 } else { 0 };
+                let m = OFF_FRAME_META + slot as usize * FRAME_META_BYTES;
+                shm.u32_at(m).store(seq, Ordering::Relaxed);
+                shm.u32_at(m + 4).store(ts as u32, Ordering::Relaxed);
+                shm.u32_at(m + 8).store((ts >> 32) as u32, Ordering::Relaxed);
+            });
+            shm.u32_at(OFF_PUBLISHED).fetch_add(1, Ordering::Relaxed);
+            self.force_full = true;
         }
     }
 
@@ -741,13 +847,337 @@ mod platform {
         pub height: u32,
     }
 
+    /// Single producer for the v1 VNUI mapping. Call on the browser/capture side, not Present.
+    /// Each publisher needs a unique name prefix within its helper process.
+    pub struct BgraPublisher {
+        prefix: String,
+        frame_event: Arc<Event>,
+        surface: Option<Surface>,
+        generation: u32,
+    }
+
+    impl BgraPublisher {
+        pub fn new(prefix: String, frame_event: Arc<Event>) -> Self {
+            Self { prefix, frame_event, surface: None, generation: 0 }
+        }
+
+        /// Publishes a top-down premultiplied BGRA frame. Padding in the last row is optional.
+        /// A resized mapping is announced by the caller's IPC closure before signaling the frame.
+        pub fn publish(
+            &mut self,
+            bytes: &[u8],
+            width: u32,
+            height: u32,
+            pitch: usize,
+            announce: impl FnOnce(Announce),
+        ) -> Result<bool, String> {
+            let layout = FrameLayout::new(width, height, pitch, MAX_DIRECT_PIXELS)?;
+            let bytes = layout.frame(bytes)?;
+            let (published, new_section) = self.stage_frame(bytes, width, height, pitch, &layout)?;
+            Ok(self.notify(published, new_section, announce))
+        }
+
+        fn stage_frame(
+            &mut self,
+            bytes: &[u8],
+            width: u32,
+            height: u32,
+            pitch: usize,
+            layout: &FrameLayout,
+        ) -> Result<(bool, Option<Announce>), String> {
+            if let Some(surface) = self.surface.as_mut().filter(|s| (s.width, s.height) == (width, height)) {
+                return Ok((surface.put(bytes, pitch, layout), None));
+            }
+            let generation = self.generation.checked_add(1).ok_or("BGRA surface generation overflow")?;
+            let section = format!("{}-{generation}", self.prefix);
+            let mut surface = Surface::create(&section, width, height)?;
+            let published = surface.put(bytes, pitch, layout);
+            self.surface = Some(surface);
+            self.generation = generation;
+            Ok((published, Some(Announce { section, width, height })))
+        }
+
+        fn notify(&self, published: bool, new_section: Option<Announce>, announce: impl FnOnce(Announce)) -> bool {
+            if let Some(section) = new_section {
+                announce(section);
+            }
+            if published {
+                self.frame_event.set();
+            }
+            published
+        }
+    }
+
+    // ---- CEF's shared textures, passed on as textures (OnAcceleratedPaint) ---------------------------------
+    //
+    // Chromium draws each picture into a D3D11 texture of its own pool and lends it for one call. It is copied on the
+    // GPU into `view` (the last page picture), and from there, with the popup (a <select> list) over it, into the
+    // section's back slot texture, which the game copies into its own (client/nui_frame.cpp). No pixel goes through
+    // the CPU. While the game says it takes pixels instead (another adapter, or a failure there), the composed
+    // picture is read back into the slot's pixels as before.
+
+    use windows::Win32::Graphics::Direct3D11::{
+        ID3D11Device1, ID3D11Device5, ID3D11DeviceContext4, ID3D11Fence, D3D11_BIND_RENDER_TARGET,
+        D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_FENCE_FLAG_SHARED, D3D11_RESOURCE_MISC_SHARED,
+        D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_USAGE_DEFAULT,
+    };
+    use windows::Win32::Graphics::Dxgi::{IDXGIResource1, DXGI_SHARED_RESOURCE_READ, DXGI_SHARED_RESOURCE_WRITE};
+
+    const GENERIC_ALL: u32 = 0x1000_0000;
+
+    /// What CEF lent: a texture of the view or of the popup, or (no handle) only the popup's place.
+    pub struct Lent {
+        pub handle: isize,
+        pub kind: i32, // 0 view, 1 popup, 2 popup moved or shown/hidden
+        pub popup: (i32, i32, i32, i32),
+        pub popup_shown: bool,
+    }
+
+    struct Ring {
+        section: String,
+        width: u32,
+        height: u32,
+        tex: Vec<ID3D11Texture2D>,
+        ready: ID3D11Fence,
+        done: ID3D11Fence,
+        ready_value: u64,
+        handles: Vec<HANDLE>,
+        done_event: HANDLE,
+    }
+    impl Drop for Ring {
+        fn drop(&mut self) {
+            for h in self.handles.drain(..) {
+                let _ = unsafe { CloseHandle(h) };
+            }
+            let _ = unsafe { CloseHandle(self.done_event) };
+        }
+    }
+
+    /// The helper's D3D11 device for CEF's textures. Lives on CEF's UI thread (under the publisher's Mutex).
+    pub struct GpuFrames {
+        device: ID3D11Device1,
+        device5: ID3D11Device5,
+        context: ID3D11DeviceContext4,
+        luid: u64,
+        pub adapter: String,
+        view: Option<(ID3D11Texture2D, u32, u32)>,
+        popup: Option<(ID3D11Texture2D, u32, u32)>,
+        popup_at: (i32, i32, i32, i32),
+        popup_shown: bool,
+        ring: Option<Ring>,
+        staging: Option<(ID3D11Texture2D, u32, u32)>,
+        pub failures: u32,
+        pub logged: Option<String>,
+    }
+    unsafe impl Send for GpuFrames {}
+
+    fn texture(device: &ID3D11Device1, w: u32, h: u32, shared: bool, staging: bool) -> Result<ID3D11Texture2D, String> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: if staging { D3D11_USAGE_STAGING } else { D3D11_USAGE_DEFAULT },
+            BindFlags: if staging { 0 } else { (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32 },
+            CPUAccessFlags: if staging { D3D11_CPU_ACCESS_READ.0 as u32 } else { 0 },
+            MiscFlags: if shared { (D3D11_RESOURCE_MISC_SHARED.0 | D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0) as u32 } else { 0 },
+        };
+        let mut t = None;
+        unsafe { device.CreateTexture2D(&desc, None, Some(&mut t)) }.map_err(|e| format!("CreateTexture2D: {e}"))?;
+        t.ok_or_else(|| "CreateTexture2D gave nothing".into())
+    }
+
+    impl GpuFrames {
+        /// A device on the default adapter (where Chromium's GPU process draws), with shared fences.
+        pub fn new() -> Result<GpuFrames, String> {
+            unsafe {
+                let mut device = None;
+                let mut context = None;
+                D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None,
+                                  D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))
+                    .map_err(|e| format!("no D3D11 device: {e}"))?;
+                let device: ID3D11Device = device.ok_or("no D3D11 device")?;
+                let context: ID3D11DeviceContext = context.ok_or("no D3D11 context")?;
+                let device1: ID3D11Device1 = device.cast().map_err(|e| format!("no ID3D11Device1: {e}"))?;
+                let device5: ID3D11Device5 = device.cast().map_err(|e| format!("no shared fences (ID3D11Device5): {e}"))?;
+                let context: ID3D11DeviceContext4 = context.cast().map_err(|e| format!("no ID3D11DeviceContext4: {e}"))?;
+                let dxgi: IDXGIDevice = device.cast().map_err(|e| e.to_string())?;
+                let desc = dxgi.GetAdapter().and_then(|a| a.GetDesc()).map_err(|e| e.to_string())?;
+                let luid = (desc.AdapterLuid.LowPart as u64) | ((desc.AdapterLuid.HighPart as u32 as u64) << 32);
+                let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+                let adapter = String::from_utf16_lossy(&desc.Description[..end]);
+                Ok(GpuFrames { device: device1, device5, context, luid, adapter, view: None, popup: None, popup_at: (0, 0, 0, 0),
+                               popup_shown: false, ring: None, staging: None, failures: 0, logged: None })
+            }
+        }
+
+        /// Copies what CEF lent. True when there is a view picture to publish now.
+        fn take(&mut self, lent: &Lent) -> Result<bool, String> {
+            self.popup_at = lent.popup;
+            self.popup_shown = lent.popup_shown;
+            if lent.kind == 2 {
+                return Ok(self.view.is_some());
+            }
+            let cef: ID3D11Texture2D = unsafe { self.device.OpenSharedResource1(HANDLE(lent.handle as *mut c_void)) }
+                .map_err(|e| format!("cannot open Chromium's texture: {e}"))?;
+            let mut d = D3D11_TEXTURE2D_DESC::default();
+            unsafe { cef.GetDesc(&mut d) };
+            if d.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
+                return Err(format!("Chromium's texture has DXGI format {}, not BGRA", d.Format.0));
+            }
+            let place = if lent.kind == 0 { &mut self.view } else { &mut self.popup };
+            if place.as_ref().is_none_or(|(_, w, h)| (*w, *h) != (d.Width, d.Height)) {
+                *place = Some((texture(&self.device, d.Width, d.Height, false, false)?, d.Width, d.Height));
+            }
+            let (t, _, _) = place.as_ref().unwrap();
+            unsafe { self.context.CopyResource(t, &cef) };
+            Ok(lent.kind == 0 || (self.view.is_some() && self.popup_shown))
+        }
+
+        /// The view with the popup over it, into `dst` (same size as the view).
+        fn compose(&self, dst: &ID3D11Texture2D) {
+            let Some((view, w, h)) = &self.view else { return };
+            unsafe { self.context.CopyResource(dst, view) };
+            let (x, y, pw, ph) = self.popup_at;
+            if let (true, Some((popup, tw, th))) = (self.popup_shown, &self.popup) {
+                // Clipped to both: the popup's place can stick out of the view.
+                let (x0, y0) = (x.max(0), y.max(0));
+                let x1 = (x + pw.min(*tw as i32)).min(*w as i32);
+                let y1 = (y + ph.min(*th as i32)).min(*h as i32);
+                if x1 > x0 && y1 > y0 {
+                    let b = D3D11_BOX { left: (x0 - x) as u32, top: (y0 - y) as u32, front: 0,
+                                        right: (x1 - x) as u32, bottom: (y1 - y) as u32, back: 1 };
+                    unsafe { self.context.CopySubresourceRegion(dst, 0, x0 as u32, y0 as u32, 0, popup, 0, Some(&b)) };
+                }
+            }
+        }
+
+        fn ring_for(&mut self, section: &str, width: u32, height: u32) -> Result<&mut Ring, String> {
+            if self.ring.as_ref().is_some_and(|r| r.section == section && (r.width, r.height) == (width, height)) {
+                return Ok(self.ring.as_mut().unwrap());
+            }
+            self.ring = None;
+            let mut handles = Vec::new();
+            let mut tex = Vec::new();
+            let result = (|| -> Result<Ring, String> {
+                for i in 0..SLOTS {
+                    let t = texture(&self.device, width, height, true, false)?;
+                    let r: IDXGIResource1 = t.cast().map_err(|e| e.to_string())?;
+                    let name = HSTRING::from(format!("{section}-tex{i}"));
+                    let h = unsafe { r.CreateSharedHandle(None, (DXGI_SHARED_RESOURCE_READ.0 | DXGI_SHARED_RESOURCE_WRITE.0) as u32, &name) }
+                        .map_err(|e| format!("cannot share a page texture: {e}"))?;
+                    handles.push(h);
+                    tex.push(t);
+                }
+                let fence = |name: String, handles: &mut Vec<HANDLE>| -> Result<ID3D11Fence, String> {
+                    let mut f: Option<ID3D11Fence> = None;
+                    unsafe { self.device5.CreateFence(0, D3D11_FENCE_FLAG_SHARED, &mut f) }
+                        .map_err(|e| format!("CreateFence: {e}"))?;
+                    let f = f.ok_or("CreateFence gave nothing")?;
+                    let h = unsafe { f.CreateSharedHandle(None, GENERIC_ALL, &HSTRING::from(name)) }
+                        .map_err(|e| format!("cannot share a fence: {e}"))?;
+                    handles.push(h);
+                    Ok(f)
+                };
+                let ready = fence(format!("{section}-ready"), &mut handles)?;
+                let done = fence(format!("{section}-done"), &mut handles)?;
+                let done_event = unsafe { CreateEventW(None, false, false, None) }.map_err(|e| e.to_string())?;
+                Ok(Ring { section: section.to_owned(), width, height, tex: std::mem::take(&mut tex), ready, done, ready_value: 0,
+                          handles: std::mem::take(&mut handles), done_event })
+            })();
+            for h in handles {
+                let _ = unsafe { CloseHandle(h) };
+            }
+            self.ring = Some(result?);
+            Ok(self.ring.as_mut().unwrap())
+        }
+    }
+
+    impl BgraPublisher {
+        /// A picture CEF lent as a texture. Ok(true) when one was published.
+        pub fn publish_texture(&mut self, gpu: &mut GpuFrames, lent: &Lent, announce: impl FnOnce(Announce)) -> Result<bool, String> {
+            if !gpu.take(lent)? {
+                return Ok(false);
+            }
+            let (width, height) = gpu.view.as_ref().map(|(_, w, h)| (*w, *h)).unwrap();
+            FrameLayout::new(width, height, width as usize * 4, MAX_DIRECT_PIXELS)?;
+            let mut new_section = None;
+            if self.surface.as_ref().is_none_or(|s| (s.width, s.height) != (width, height)) {
+                let generation = self.generation.checked_add(1).ok_or("BGRA surface generation overflow")?;
+                let section = format!("{}-{generation}", self.prefix);
+                let surface = Surface::create(&section, width, height)?;
+                surface.shm.u64_at(OFF_GPU_LUID).store(gpu.luid, Ordering::Relaxed);
+                self.surface = Some(surface);
+                self.generation = generation;
+                new_section = Some(Announce { section, width, height });
+            }
+            let section = format!("{}-{}", self.prefix, self.generation);
+            let surface = self.surface.as_mut().unwrap();
+            let textures = gpu.ring_for(&section, width, height).map(|_| ()).inspect_err(|e| {
+                if gpu.logged.is_none() {
+                    gpu.logged = Some(e.clone());
+                }
+            });
+            if textures.is_ok() {
+                surface.shm.u32_at(OFF_GPU_OFFER).store(1, Ordering::Release);
+            }
+            let published = if textures.is_ok() && surface.shm.u32_at(OFF_GPU_STATE).load(Ordering::Acquire) == GPU_TAKES_TEXTURES {
+                let ring = gpu.ring.as_mut().unwrap();
+                let back = surface.publisher.back as usize;
+                // The game may still be copying this slot's last picture.
+                let release = surface.shm.u64_at(OFF_GPU_RELEASE + back * 8).load(Ordering::Acquire);
+                let done = unsafe { ring.done.GetCompletedValue() };
+                if done < release {
+                    unsafe { ring.done.SetEventOnCompletion(release, ring.done_event) }.map_err(|e| e.to_string())?;
+                    if unsafe { WaitForSingleObject(ring.done_event, 100) }.0 != 0 {
+                        return Ok(false); // a later picture tries again
+                    }
+                }
+                let dst = ring.tex[back].clone();
+                let ring_ready = ring.ready.clone();
+                ring.ready_value += 1;
+                let value = ring.ready_value;
+                gpu.compose(&dst);
+                unsafe {
+                    gpu.context.Signal(&ring_ready, value).map_err(|e| format!("Signal: {e}"))?;
+                    gpu.context.Flush();
+                }
+                surface.put_texture(value);
+                true
+            } else {
+                // Pixels: read the composed picture back (the readback texture is made only for this way).
+                if gpu.staging.as_ref().is_none_or(|(_, w, h)| (*w, *h) != (width, height)) {
+                    gpu.staging = None;
+                    gpu.staging = Some((texture(&gpu.device, width, height, false, true)?, width, height));
+                }
+                let staging = gpu.staging.as_ref().unwrap().0.clone();
+                gpu.compose(&staging);
+                let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+                unsafe { gpu.context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut m)) }.map_err(|e| format!("Map: {e}"))?;
+                let pitch = m.RowPitch as usize;
+                let len = pitch * (height as usize - 1) + width as usize * 4;
+                // SAFETY: the mapping holds `height` rows of `pitch` bytes until Unmap.
+                let bytes = unsafe { std::slice::from_raw_parts(m.pData as *const u8, len) };
+                let layout = FrameLayout::new(width, height, pitch, MAX_DIRECT_PIXELS);
+                let published = match layout.and_then(|l| l.frame(bytes).map(|b| (l, b))) {
+                    Ok((l, b)) => Ok(surface.put(b, pitch, &l)),
+                    Err(e) => Err(e),
+                };
+                unsafe { gpu.context.Unmap(&staging, 0) };
+                published?
+            };
+            Ok(self.notify(published, new_section, announce))
+        }
+    }
+
     struct CaptureState {
         device: ID3D11Device,
         context: ID3D11DeviceContext,
         rt_device: IDirect3DDevice,
         staging: Option<(ID3D11Texture2D, u32, u32)>,
-        surface: Option<Surface>,
-        generation: u32,
+        publisher: BgraPublisher,
         pool_size: SizeInt32,
     }
     // The D3D11 device is free-threaded; the immediate context is not, and is only used under the Mutex around this.
@@ -769,11 +1199,12 @@ mod platform {
     }
 
     impl Capture {
-        /// Starts capturing `hwnd`. Each new section goes to `announce`; each new picture sets `frame_event`.
+        /// Starts capturing `hwnd`, a picture each `interval_100ns` at most. Each new section goes to `announce`; each new picture sets `frame_event`.
         pub fn start(
             hwnd: isize,
             prefix: String,
             frame_event: Arc<Event>,
+            interval_100ns: i64,
             announce: impl Fn(Announce) + Send + 'static,
             log: impl Fn(String) + Send + 'static,
         ) -> Result<Capture, String> {
@@ -821,21 +1252,20 @@ mod platform {
                 // screen's rate (measured here: 54 a second with a 239 Hz screen). Older ones have no such limit
                 // (and no such property: the call fails and nothing changes). A page that does not change still
                 // costs nothing: there is no picture then.
-                let _ = session.SetMinUpdateInterval(windows::Foundation::TimeSpan { Duration: MIN_PICTURE_INTERVAL_100NS });
+                let _ = session.SetMinUpdateInterval(windows::Foundation::TimeSpan { Duration: interval_100ns });
                 let state = Arc::new(Mutex::new(CaptureState {
                     device,
                     context,
                     rt_device,
                     staging: None,
-                    surface: None,
-                    generation: 0,
+                    publisher: BgraPublisher::new(prefix, frame_event),
                     pool_size: size,
                 }));
                 let handler = windows::Foundation::TypedEventHandler::<Direct3D11CaptureFramePool, windows::core::IInspectable>::new(
                     move |pool, _| {
                         let Some(pool) = pool.as_ref() else { return Ok(()) };
                         let mut st = state.lock().unwrap();
-                        if let Err(e) = on_frame(&mut st, pool, &prefix, &frame_event, &announce) {
+                        if let Err(e) = on_frame(&mut st, pool, &announce) {
                             log(format!("capture: {e}"));
                         }
                         Ok(())
@@ -851,8 +1281,6 @@ mod platform {
     fn on_frame(
         st: &mut CaptureState,
         pool: &Direct3D11CaptureFramePool,
-        prefix: &str,
-        frame_event: &Event,
         announce: &impl Fn(Announce),
     ) -> Result<(), String> {
         let e = |e: windows::core::Error| e.to_string();
@@ -897,28 +1325,26 @@ mod platform {
             unsafe { st.device.CreateTexture2D(&sd, None, Some(&mut tex)) }.map_err(e)?;
             st.staging = Some((tex.ok_or("no staging texture")?, desc.Width, desc.Height));
         }
-        let mut made = None;
-        if st.surface.as_ref().map(|s| (s.width, s.height)) != Some((w, h)) {
-            st.generation += 1;
-            let name = format!("{prefix}-{}", st.generation);
-            st.surface = Some(Surface::create(&name, w, h)?);
-            made = Some(Announce { section: name, width: w, height: h });
-        }
         let staging = st.staging.as_ref().unwrap().0.clone();
         unsafe {
             st.context.CopyResource(&staging, &texture);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             st.context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).map_err(e)?;
-            let published = st.surface.as_mut().unwrap().put(mapped.pData as *const u8, mapped.RowPitch as usize);
+            let pitch = mapped.RowPitch as usize;
+            // The trusted D3D11 resource is already bounded by its own hardware limits, so do not impose
+            // the direct producer's smaller pixel budget on existing WebView2/WGC sessions.
+            let staged = FrameLayout::new(w, h, pitch, usize::MAX).and_then(|layout| {
+                if mapped.pData.is_null() {
+                    return Err("D3D11 mapped a null frame".into());
+                }
+                // Map(READ) supplies this many readable bytes: h <= texture height, and every accessed
+                // row is <= RowPitch. v1 transport copies the bytes before the matching Unmap below.
+                let bytes = std::slice::from_raw_parts(mapped.pData as *const u8, layout.input_bytes);
+                st.publisher.stage_frame(bytes, w, h, pitch, &layout)
+            });
             st.context.Unmap(&staging, 0);
-            // Told only now, with the picture in it: the game shows the old section's until then, so the pages do not
-            // blink when the window changes size or a sprite sheet comes or goes.
-            if let Some(made) = made {
-                announce(made);
-            }
-            if published {
-                frame_event.set();
-            }
+            let (published, new_section) = staged?;
+            st.publisher.notify(published, new_section, announce);
         }
         Ok(())
     }
@@ -1137,6 +1563,9 @@ mod tests {
         assert!(c[1].params.contains(r#""type":"mousePressed""#) && c[1].params.contains(r#""button":"left""#));
         assert!(c[1].params.contains(r#""buttons":1"#) && c[1].params.contains(r#""clickCount":1"#));
         assert!(c[2].params.contains(r#""x":201.33,"y":101.33"#));
+        assert!(c[2].params.contains(r#""buttons":0,"button":"none""#));
+        let held = InputEvent { mods: 1 << 8, ..mv(310, 150) };
+        assert!(t.translate(&[held], 1.0, 0)[0].params.contains(r#""buttons":1,"button":"left""#), "a drag");
     }
 
     #[test]
@@ -1179,7 +1608,7 @@ mod tests {
         assert!(c.is_empty());
     }
 
-    /// The layouts are written twice, here and in client/nui_surface.h (vimp.asi): the numbers must agree.
+    /// The layouts are written twice, here and in client/nui_surface.h (vimp.dll): the numbers must agree.
     #[test]
     fn layouts_match_the_game_side() {
         let h = include_str!("../../client/nui_surface.h");
@@ -1205,6 +1634,53 @@ mod tests {
         assert!(has(&format!("MODS_ALT = {MOD_ALT}, MODS_CTRL = {MOD_CTRL}, MODS_META = {MOD_META}, MODS_SHIFT = {MOD_SHIFT}")));
         // The reader starts on slot 2 and the writer on 0, so middle must start at 1.
         assert!(has("`front` starts at 2") && Publisher::INITIAL_MIDDLE == 1 && Publisher::new().back == 0);
+    }
+
+    #[test]
+    fn direct_frame_rejects_invalid_dimensions_stride_and_span() {
+        assert!(FrameLayout::new(0, 2, 8, MAX_DIRECT_PIXELS).is_err());
+        assert!(FrameLayout::new(MAX_TEXTURE_DIMENSION + 1, 1, usize::MAX, MAX_DIRECT_PIXELS).is_err());
+        assert!(FrameLayout::new(8192, 4321, 8192 * 4, MAX_DIRECT_PIXELS).is_err());
+        assert!(FrameLayout::new(8192, 4320, 8192 * 4, MAX_DIRECT_PIXELS).is_ok());
+        assert!(FrameLayout::new(2, 2, 7, MAX_DIRECT_PIXELS).is_err());
+        assert!(FrameLayout::new(2, 2, usize::MAX, MAX_DIRECT_PIXELS).is_err());
+        assert!(FrameLayout::new(2, 2, isize::MAX as usize, MAX_DIRECT_PIXELS).is_err());
+        assert!(FrameLayout::new(2, 2, 8, MAX_DIRECT_PIXELS).unwrap().frame(&[0; 15]).is_err());
+    }
+
+    #[test]
+    fn direct_frame_packs_rows_without_needing_final_padding() {
+        let src = [1, 2, 3, 4, 90, 91, 5, 6, 7, 8];
+        let mut packed = Vec::new();
+        let padded = FrameLayout::new(1, 2, 6, MAX_DIRECT_PIXELS).unwrap();
+        padded.pack(padded.frame(&src).unwrap(), 6, &mut packed);
+        assert_eq!(packed, [1, 2, 3, 4, 5, 6, 7, 8]);
+        let tightly_packed = FrameLayout::new(1, 2, 4, MAX_DIRECT_PIXELS).unwrap();
+        tightly_packed.pack(tightly_packed.frame(&src).unwrap(), 4, &mut packed);
+        assert_eq!(packed, [1, 2, 3, 4, 90, 91, 5, 6]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn bgra_publisher_signals_only_frames_and_reannounces_resize() {
+        let prefix = format!("Local\\vimp-bgra-test-{}", std::process::id());
+        let event = std::sync::Arc::new(Event::create(&format!("{prefix}-event")).unwrap());
+        let mut producer = BgraPublisher::new(prefix.clone(), event.clone());
+        let first = [0u8; 4];
+        assert!(producer.publish(&first, 1, 1, 4, |a| {
+            assert_eq!(a.section, format!("{prefix}-1"));
+            assert_eq!((a.width, a.height), (1, 1));
+        }).unwrap());
+        assert!(event.wait(0));
+        assert!(!producer.publish(&first, 1, 1, 4, |_| panic!("duplicate announcement")).unwrap());
+        assert!(!event.wait(0));
+        assert!(producer.publish(&[0; 7], 2, 1, 8, |_| panic!("should reject before announcement")).is_err());
+        assert!(!event.wait(0));
+        assert!(producer.publish(&[0; 8], 2, 1, 8, |a| {
+            assert_eq!(a.section, format!("{prefix}-2"));
+            assert_eq!((a.width, a.height), (2, 1));
+        }).unwrap());
+        assert!(event.wait(0));
     }
 
     #[test]

@@ -217,7 +217,9 @@ mod tests {
         assert_eq!(collect(&mut core, a), [plate(car, 2, b"\x01NEW")]);
         core.on_item(a, Item::Gone { net: car });
         assert!(!core.set_vehicle_plate(car, "GONE"));
-        core.next_id = car - 1; // Exercise id reuse without waiting for 65,000 claims.
+        // Exercise id reuse without waiting for 65,000 claims, nor for the id to rest.
+        core.next_id = car - 1;
+        core.given_back.clear();
         core.on_item(a, Item::Claim { local: 2, kind: ENTITY_VEHICLE });
         let fresh = core.entity_view(car).unwrap();
         assert_ne!(fresh.generation, generation);

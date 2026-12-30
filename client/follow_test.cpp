@@ -3,6 +3,7 @@
 // with a limited acceleration (the game's animation); a set velocity holds for that frame only and
 // the animation pulls back from it. Reports how far the ped stays from the pose, task vs blend.
 #include "follow.h"
+#include "gait.h"
 
 #include <cmath>
 #include <cstdio>
@@ -121,6 +122,35 @@ static bool snapRules() {
         expect(!early && late, "a standing copy 1 m off was not placed at 3 s (or placed before)");
         expect(!near, "a standing copy 0.5 m off was placed");
     }
+    {  // 24-12: 5 m off a player who stands and takes a slow step now and then (0.3 s each second), for 8 s. Placed by 4 s
+        follow::State s;
+        uint64_t at = 0;
+        for (uint64_t t = 1000; t < 9000 && !at; t += 33)
+            if (stepAt(s, 5.5f, t % 1000 < 300 ? 0.8f : 0.0f, t).place) at = t;
+        expect(at && at <= 5000, "a copy 5.5 m off a player who steps about was left there");
+        follow::State w;
+        bool any = false;
+        for (uint64_t t = 1000; t < 9000; t += 33) any = stepAt(w, 1.0f, t % 1000 < 300 ? 2.0f : 0.0f, t).place || any;
+        expect(!any, "a copy 1 m off a player who walks now and then was placed");
+    }
+    {  // held back in a reaction to a blow (not stepped) with a gap that began just before: it walks first
+        follow::State s, m;
+        bool early = false;
+        for (uint64_t t = 1000; t < 1200; t += 33) early = stepAt(s, 1.0f, 0.0f, t).place || stepAt(m, 6.0f, 3.0f, t).place || early;
+        for (uint64_t t = 4100; t < 5400; t += 33) early = stepAt(s, 1.0f, 0.0f, t).place || stepAt(m, 6.0f, 3.0f, t).place || early;
+        expect(!early, "a copy was placed for the time it was held back in a reaction");
+        for (uint64_t t = 5400; t < 7000; t += 33) stepAt(s, 1.0f, 0.0f, t);
+        expect(!s.snaps && stepAt(s, 1.0f, 0.0f, 7110).place, "a copy that does not get back was not placed 3 s after it could walk");
+    }
+    {  // told to go to its player's spot, then its tasks are cleared (it got up, a blow is over): told again at once
+        follow::State s;
+        s.goToAt = s.lastIssued = s.lastTask = 1000;
+        s.standing = true;
+        auto held = [&] { return s.goToAt && gait::goToRepeats(1100 - s.goToAt, 0.0f); };
+        expect(held(), "a go-to 0.1 s old was not held");
+        s.orderLost();
+        expect(!held() && !s.lastIssued && !s.lastTask && !s.standing, "a lost go-to held the next one back");
+    }
     {  // running fast (6 m/s), 4.5 m behind: a copy that cannot keep up is placed after 0.75 s, before it reaches 8 m
         follow::State s;
         bool early = false;
@@ -151,7 +181,7 @@ static bool snapRules() {
         }
         expect(first && placed >= 3 && placed <= 5, "a copy 10 m off for 1 s was not placed at once and then every 250 ms");
     }
-    {  // teleport_m still places at once
+    {  // teleportM still places at once
         follow::State s;
         expect(stepAt(s, 9.0f, 4.0f, 1000).place, "9 m off was not placed at once");
     }
@@ -323,56 +353,10 @@ static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWork
     return res;
 }
 
-// trim (vimp.ini trim_max_m / the server's vimp_trim_max_m): a moving copy that animates is trimmed toward its pose by
-// at most trimMaxM a frame, every frame, instead of the catch-up's part-of-the-gap slides once it is well behind
-// (GotTwoApples docs/research/loco2: a few cm with SET_ENTITY_COORDS_NO_OFFSET keep the run animation).
-static int trimChecks() {
-    int bad = 0;
-    auto chk = [&](bool c, const char* what) { if (!c) { std::printf("  FAILED trim: %s\n", what); ++bad; } };
-    follow::Params k;
-    k.catchupRate = 3.0f;
-    k.trimMaxM = 0.05f;
-    follow::Target tg{};
-    tg.pos[0] = 10.0f; tg.vel[0] = 5.0f; tg.gait = 2;      // running east at 5 m/s
-    float cur[3] = {9.4f, 0.0f, 0.0f};                      // 0.6 m behind
-    float runVel[3] = {4.6f, 0.0f, 0.0f}, still[3] = {0, 0, 0};
-    // a copy that walks under an order given 33 ms ago (each check starts from this state, one frame later)
-    auto base = [] { follow::State b; b.lastIssued = 1000; b.lastTask = 1000; b.lastStep = 1000; b.lastGoal[0] = 30.0f; b.lastBlend = 2.0f; return b; };
-    follow::State s = base();
-    k.retaskTurnDeg = 20.0f;                                // the last order still holds: no new one this frame
-    follow::Step o = follow::step(follow::LEAD, k, s, tg, cur, runVel, 1033);
-    chk(o.place && o.caught && o.trim, "an animating runner 0.6 m behind is trimmed");
-    float moved = std::sqrt((o.placePos[0] - cur[0]) * (o.placePos[0] - cur[0]) + (o.placePos[1] - cur[1]) * (o.placePos[1] - cur[1]));
-    chk(moved > 0.0f && moved <= 0.05f + 1e-4f, "by at most 5 cm");
-    chk(o.placePos[0] > cur[0], "toward its pose");
-    follow::State s2 = base();
-    o = follow::step(follow::LEAD, k, s2, tg, cur, still, 1033);
-    chk(!o.trim, "a copy that does not move (no animation) is not trimmed");
-    follow::Params off = k;
-    off.trimMaxM = 0.0f;
-    follow::State s3 = base();
-    o = follow::step(follow::LEAD, off, s3, tg, cur, runVel, 1033);
-    chk(!o.trim && !o.place, "trim_max_m 0 (the default): as before, 0.6 m is left alone");
-    follow::State s4;                                       // no order yet: this frame gives one
-    o = follow::step(follow::LEAD, k, s4, tg, cur, runVel, 1033);
-    chk(o.task && !o.trim, "not on the frame a new walk order goes");
-    float far[3] = {6.0f, 0.0f, 0.0f};                      // 4 m behind: past catchup_moving_from_m
-    follow::State s5 = base();
-    o = follow::step(follow::LEAD, k, s5, tg, far, runVel, 1033);
-    chk(o.place && o.caught && !o.trim, "far behind: the catch-up as before");
-    float near[3] = {9.97f, 0.0f, 0.0f};                    // 3 cm: left to the walk
-    follow::State s6 = base();
-    o = follow::step(follow::LEAD, k, s6, tg, near, runVel, 1033);
-    chk(!o.trim, "within 5 cm: nothing");
-    std::printf("  trim checks: %s\n", bad ? "FAILED" : "all ok");
-    return bad;
-}
-
 int main(int argc, char** argv) {
     const char* path = argc > 1 ? argv[1] : "testdata/rec-larp1.csv";
     if (argc > 2) g_aheadMs = std::atof(argv[2]);       // follow_test <rec.csv> [ahead ms] [adapt]
     if (argc > 3) g_adapt = std::atoi(argv[3]) != 0;
-    int trimBad = trimChecks();
     auto rows = load(path);
     if (rows.size() < 10) {
         std::printf("follow_test: no recording at %s\n", path);
@@ -458,7 +442,7 @@ int main(int argc, char** argv) {
     catchupOk = catchupOk && slowOk;
     // 12-12 test of 0.2.8-beta.5/6: running copies still slid, legs at 52-82 % of their player. The game drops any move
     // rate above 1.15 (RE): a ped as the game's, a rate above 1.15 ignored, at or under it applied. Asked for up to 1.4
-    // (as before) against capped at 1.15 (rate_cap).
+    // (as before) against capped at 1.15 (rateCap).
     auto legs = [](const Result& r) { return r.wantRun > 0 ? 100.0 * r.legRun / r.wantRun : 0.0; };
     g_gameRate = true;
     Result r14 = run(rows, follow::LEAD, true, 300, 1.5f, true, 1.0f, -1, -1, 0.6f, 4),
@@ -478,7 +462,7 @@ int main(int argc, char** argv) {
     catchupOk = catchupOk && capOk;
     // 12-13 logs of 0.2.8-beta.8: copies at 50-70 % of their player's speed, walking too, the rate at its cap. A ped as
     // the game's that also slows down within 3 m of its goal and loses a fifth of its speed on each new order: the goal
-    // as before (1-2 m ahead) against at least 5 m away (lead_goal_min_m). Its legs should cover more of its player's
+    // as before (1-2 m ahead) against at least 5 m away (leadGoalMinM). Its legs should cover more of its player's
     // way, slid less, as close or closer, with fewer orders and no jumps. And with the plain ped, no harm.
     g_gameRate = true;
     g_rateCap = 1.15f;
@@ -505,7 +489,7 @@ int main(int argc, char** argv) {
     catchupOk = catchupOk && goalOk;
     // 12-13 test of 0.2.9-beta.1: copies' own legs covered 56-73 % of their player's way. A ped whose gaits are slower
     // than its player's (25 % here, as in the game), rates over 1.15 dropped: the sender's gait only, against a pace
-    // fitted to its player's speed (blend_gain 2).
+    // fitted to its player's speed (blendGain 2).
     g_gameRate = true;
     g_rateCap = 1.15f;
     Result gaitOnly = run(rows, follow::LEAD, true, 300, 1.5f, true, 0.75f, -1, -1, 0.6f, 4);
@@ -559,7 +543,6 @@ int main(int argc, char** argv) {
     catchupOk = catchupOk && snapOk;
     bool ok = catchupOk && blend.avg < task.avg && blend.avgRun < task.avgRun && blend.avg < 0.5 && blend.placed <= task.placed &&
               lead.avg < task.avg;
-    ok = ok && trimBad == 0;
     {
         // A copy left with no stand-still task: the drift of a standing copy is closed gently.
         float cur[3] = {0, 0, 5}, pose[3] = {0.5f, 0, 5}, out[3];

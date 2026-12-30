@@ -66,13 +66,22 @@ int main() {
     {
         uint8_t b[kAnimBlock];
         std::memset(b, 0xCC, sizeof b);
-        animParams(b, 0x11223344u, 0x55667788u, 1500);
+        Anim a;
+        a.dict = 0x11223344u, a.clip = 0x55667788u, a.ms = 1500, a.in = 0.125f, a.out = 0.5f, a.start = 0.25f;
+        animParams(b, a);
         auto at = [&](size_t off) { uint32_t v; std::memcpy(&v, b + off, 4); return v; };
         check(at(0x08) == 0x11223344u && at(0x0C) == 0x55667788u, "dictionary and clip");
-        check(at(0x18) == 0x3F800000u && at(0x1C) == 0x3F800000u && at(0x38) == 0x4000u, "the fixed fields");
+        check(at(0x14) == 0x3F800000u, "the clip plays, at its own rate");
+        check(at(0x18) == 0x3F800000u && at(0x1C) == 0 && at(0x40) == 1 && at(0x48) == 0 && at(0x50) == 0xBF800000u && at(0x84) == 2, "the fixed fields");
+        check(at(0x10) == 0x3E800000u && at(0x20) == 0x3E000000u && at(0x24) == 0x3F000000u, "where it begins, the blends");
+        check(at(0x38) == 1, "none said: repeated");
         check(at(0x28) == 1500 && at(0) == 0 && at(kAnimBlock - 4) == 0, "duration, the rest zero");
-        animParams(b, 1, 2, -1);
+        a.ms = -1, a.flags = 51;
+        animParams(b, a);
         check(at(0x28) == 0xFFFFFFFFu, "-1: until stopped");
+        check(at(0x38) == 3 && at(0x1C) == 0x35B1D869u && at(0x48) == 0x8000, "the upper body, the legs left to the walk; no other flag gets in");
+        check(blendSeconds(8.0f) == 0.125f && blendSeconds(-8.0f) == 0.125f && blendSeconds(1000.0f) == 0.001f, "FiveM's speeds");
+        check(blendSeconds(0) == kAnimBlend && blendSeconds(NAN) == kAnimBlend, "no speed: ours");
     }
     std::printf("scriptpeds_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;

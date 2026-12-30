@@ -3,7 +3,7 @@
 //
 // The game's layer steers the camera with raw input: it clips Windows' cursor to one pixel in the middle of the window
 // and sets no cursor there. A page could then only get an arrow drawn in the game's frame: it moved at the game's frame
-// rate and had a size of its own. While a page holds the cursor, vimp.asi gives Windows' back instead: the clip is
+// rate and had a size of its own. While a page holds the cursor, vimp.dll gives Windows' back instead: the clip is
 // lifted, the arrow is the user's, and Windows moves it whatever the game's frame rate. What the game asks of the cursor
 // meanwhile (SetCursor, ShowCursor, SetCursorPos, ClipCursor, through its modules' imports) is kept, and done when the
 // page lets go. The camera reads raw input, which none of this changes (mouseblock.h keeps that).

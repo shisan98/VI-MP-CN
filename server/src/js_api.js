@@ -4,12 +4,17 @@ function vimpJs(env) {
 	const SERVER = env.side === 'server';
 	const EMPTY = new Uint8Array(0);
 	const errorText = (e) => (e && e.stack ? String(e.stack) : String(e));
+	// Each resource's context has built-ins of its own, so `instanceof` does not tell what a script's Map is.
+	const tagOf = (x) => Object.prototype.toString.call(x);
+	// Bytes made on either side are the same class to a script: Buffer, TextEncoder's and its own.
+	const BYTE_CLASSES = ['ArrayBuffer', 'SharedArrayBuffer', 'DataView', 'Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array',
+		'Uint16Array', 'Int32Array', 'Uint32Array', 'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array'];
 
 	function asBytes(b) {
 		if (b === undefined || b === null) return EMPTY;
 		if (typeof b === 'string') return env.utf8(b);
 		if (b instanceof Uint8Array) return b;
-		if (b instanceof ArrayBuffer) return new Uint8Array(b);
+		if (b instanceof ArrayBuffer || tagOf(b) === '[object ArrayBuffer]') return new Uint8Array(b);
 		if (ArrayBuffer.isView(b)) return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
 		throw new TypeError('bytes expected');
 	}
@@ -164,7 +169,8 @@ function vimpJs(env) {
 					return this.byte(0xc0);
 			}
 			if (x === null) return this.byte(0xc0);
-			if (x instanceof Uint8Array || x instanceof ArrayBuffer) {
+			const tag = tagOf(x);
+			if (tag === '[object Uint8Array]' || tag === '[object ArrayBuffer]' || tag === '[object DataView]') {
 				const b = asBytes(x);
 				if (b.length <= 0xff) {
 					this.byte(0xc4);
@@ -172,12 +178,12 @@ function vimpJs(env) {
 				} else this.head(b.length, 0, -1, 0xc5, 0xc6);
 				return this.bytes(b);
 			}
-			if (Array.isArray(x)) {
+			if (Array.isArray(x) || ArrayBuffer.isView(x)) {
 				this.head(x.length, 0x90, 15, 0xdc, 0xdd);
 				for (const e of x) this.value(e, depth + 1);
 				return;
 			}
-			if (x instanceof Map) {
+			if (tag === '[object Map]') {
 				this.head(x.size, 0x80, 15, 0xde, 0xdf);
 				for (const [k, e] of x) {
 					this.value(k, depth + 1);
@@ -218,6 +224,7 @@ function vimpJs(env) {
 			this.b = b;
 			this.v = new DataView(b.buffer, b.byteOffset, b.byteLength);
 			this.i = 0;
+			this.of = builtins(res);
 		}
 		need(n) {
 			if (this.i + n > this.b.length) throw new Error('msgpack: cut short');
@@ -329,12 +336,12 @@ function vimpJs(env) {
 			throw new Error(`msgpack: unknown type 0x${t.toString(16)}`);
 		}
 		arr(n, depth) {
-			const a = new Array(n);
+			const a = new this.of.Array(n);
 			for (let i = 0; i < n; i++) a[i] = this.value(depth + 1);
 			return a;
 		}
 		map(n, depth) {
-			const o = {};
+			const o = new this.of.Object();
 			for (let i = 0; i < n; i++) {
 				const k = this.value(depth + 1);
 				const x = this.value(depth + 1);
@@ -349,7 +356,7 @@ function vimpJs(env) {
 			if (type >= EXT_VEC2 && type <= EXT_VEC2 + 3) {
 				const count = type - EXT_VEC2 + 2;
 				const f = new DataView(data.buffer, data.byteOffset, data.byteLength);
-				const vec = [];
+				const vec = new this.of.Array();
 				for (let i = 0; i < count; i++) vec.push(i * 4 + 4 <= data.length ? f.getFloat32(i * 4, true) : 0);
 				return vec;
 			}
@@ -364,6 +371,24 @@ function vimpJs(env) {
 	}
 
 	const resources = new Map();
+
+	const HOST_BUILTINS = { Array, Object, Promise, Error };
+
+	// The classes of what a resource's script is given, so `x instanceof Array` and `e instanceof Error` hold there.
+	function builtins(res) {
+		return (res && res.builtins) || HOST_BUILTINS;
+	}
+
+	// A question to the host for a resource's script: what goes wrong is thrown as its own Error.
+	function ask(res, op, name, a, b, payload) {
+		try {
+			return env.host(op, name, a, b, payload);
+		} catch (e) {
+			const Own = builtins(res).Error;
+			if (Own === Error || !(e instanceof Error)) throw e;
+			throw new Own(e.message);
+		}
+	}
 
 	function refOf(res, fn) {
 		if (typeof fn.__cfx_functionReference === 'string') return fn.__cfx_functionReference;
@@ -385,8 +410,8 @@ function vimpJs(env) {
 		}
 		const f = (...args) => {
 			const owner = res && !res.stopped ? res : anyResource();
-			const out = unpackArgs(owner, env.host('ref', owner ? owner.name : '', ref, '', packArgs(owner, args)));
-			return settle(out);
+			const out = unpackArgs(owner, ask(owner, 'ref', owner ? owner.name : '', ref, '', packArgs(owner, args)));
+			return settle(owner, out);
 		};
 		Object.defineProperty(f, '__cfx_functionReference', { value: ref });
 		return f;
@@ -402,13 +427,14 @@ function vimpJs(env) {
 		return null;
 	}
 
-	function settle(out) {
+	function settle(res, out) {
 		const first = out[0];
 		if (first && typeof first === 'object' && typeof first.__cfx_async_retval === 'function') {
-			return new Promise((resolve, reject) => {
+			const { Promise: OwnPromise, Error: OwnError } = builtins(res);
+			return new OwnPromise((resolve, reject) => {
 				first.__cfx_async_retval(
 					once((r, e) => {
-						if (e !== undefined && e !== null && e !== false) reject(new Error(String(e)));
+						if (e !== undefined && e !== null && e !== false) reject(new OwnError(String(e)));
 						else resolve(Array.isArray(r) ? r[0] : r);
 					}),
 				);
@@ -508,9 +534,12 @@ function vimpJs(env) {
 			busy: new Set(),
 			nextTick: 0,
 			handlers: [],
+			builtins: null,
 			g,
 		};
-		const call = (fname, args) => unpackArgs(res, env.host('call', name, fname, '', packArgs(res, args)));
+		if (env.builtins) res.builtins = env.builtins(g);
+		for (const n of BYTE_CLASSES) if (n in globalThis) g[n] = globalThis[n];
+		const call = (fname, args) => unpackArgs(res, ask(res, 'call', name, fname, '', packArgs(res, args)));
 		res.call = call;
 
 		for (const n of natives || []) {
@@ -599,7 +628,7 @@ function vimpJs(env) {
 							if (typeof fname !== 'string' || fname === 'then') return undefined;
 							return (...args) => {
 								if (other === name && own.has(fname)) return own.get(fname)(...args);
-								return settle(unpackArgs(res, env.host('export', name, other, fname, packArgs(res, args))));
+								return settle(res, unpackArgs(res, ask(res, 'export', name, other, fname, packArgs(res, args))));
 							};
 						},
 					},

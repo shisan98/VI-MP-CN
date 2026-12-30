@@ -48,6 +48,8 @@ sed 's/\r$//' "$root/server-data/server.cfg" | awk '
     }
     { print }' > "$dir/server/server.cfg"
 grep -q '^endpoint_add_udp' "$dir/server/server.cfg" || { echo "server-data/server.cfg has no '# Example:' line" >&2; exit 1; }
+# The private server for testing the sync with bots (docs/SYNC-TESTING.md).
+cp "$root/packaging/sync-test.cfg" "$dir/server/sync-test.cfg"
 while read -r resource; do
     case "$resource" in '' | '#'*) continue ;; esac
     need "$root/server-data/resources/$resource"

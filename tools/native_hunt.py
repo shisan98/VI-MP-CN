@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""Find which GTA VI natives an action uses, from ViceHook's native tracer (docs/NATIVE-HUNT.md).
+"""Find which GTA VI natives an action uses, from the client's native tracer (docs/NATIVE-HUNT.md).
 
-ViceHook hooks every native handler and, from its console (the key left of 1), logs the game scripts' own calls to
-ViceTrace.log beside ViceHook.dll:
+vimp.dll hooks every native handler and, from the native console (the key left of 1), logs the game scripts' own calls to
+vimp-trace.log in the client's data folder:
   trace count 10     counts every native's calls for 10 s (do the action meanwhile)
   trace 0xID         logs each distinct call of that native: arguments, result, script thread
 This tool reads that log:
 
-  python tools/native_hunt.py counts ViceTrace.log
+  python tools/native_hunt.py counts vimp-trace.log
       the count sessions in the log, numbered
-  python tools/native_hunt.py diff ViceTrace.log --base 1 --action 2 [--run ViceConsole.run]
+  python tools/native_hunt.py diff vimp-trace.log --base 1 --action 2 [--run vimp-natives.run]
       the natives the action used that the base (standing still) did not, or used far more; unnamed ones first.
-      --run writes `trace 0xID` lines for the unnamed ones: put the file beside ViceHook.dll and ViceHook runs it
-      (it runs ViceConsole.run each time the file changes), then do the action again to log their arguments.
-  python tools/native_hunt.py calls ViceTrace.log [--native NAME_OR_ID]
+      --run writes `trace 0xID` lines for the unnamed ones: put the file in that folder and the console runs it
+      (it runs vimp-natives.run each time the file changes), then do the action again to log their arguments.
+  python tools/native_hunt.py calls vimp-trace.log [--native NAME_OR_ID]
       the traced calls, by native: how many distinct calls, from which script threads, a few examples
 
-Names, parameters and confidence come from ViceHook's data/natives-<build>.json (--vicehook, default ../vicehook)
+Names, parameters and confidence come from client/host/data/natives-<build>.json (--data)
 and the names VI:MP found itself (tools/natives_vimp_names.json). A name found this way goes into
 natives_vimp_names.json with how it was found.
 """
@@ -33,10 +33,10 @@ COUNT_ROW = re.compile(r"^\s*(\d+)\s+([\d.]+)/s\s+(\S+)\s*$")
 CALL = re.compile(r"^thread (-?\d+)\s+(\S+?)\((.*?)\)(?: -> (.*))?$")
 
 
-def load_db(vicehook: Path):
+def load_db(data: Path):
     """id (int) -> {name, params, ret, confidence}; name -> id."""
     by_id, by_name = {}, {}
-    files = sorted((vicehook / "data").glob("natives-*.json"))
+    files = sorted(data.glob("natives-*.json"))
     if files:
         for name, v in json.loads(files[-1].read_text(encoding="utf-8"))["natives"].items():
             nid = int(v["id"], 16)
@@ -44,7 +44,7 @@ def load_db(vicehook: Path):
                           "confidence": v.get("confidence", "")}
             by_name[name.upper()] = nid
     else:
-        print(f"note: no data/natives-*.json in {vicehook}: names and confidence are not shown (--vicehook)",
+        print(f"note: no natives-*.json in {data}: names and confidence are not shown (--data)",
               file=sys.stderr)
     ours = json.loads((ROOT / "tools" / "natives_vimp_names.json").read_text(encoding="utf-8"))["natives"]
     for sid, v in ours.items():
@@ -107,7 +107,7 @@ def sessions(lines):
 def cmd_counts(args, by_id, by_name):
     ss = sessions(read_log(Path(args.log)))
     if not ss:
-        print("no count sessions in the log: run `trace count 10` in ViceHook's console")
+        print("no count sessions in the log: run `trace count 10` in the native console")
         return
     for i, s in enumerate(ss, 1):
         n_un = sum(1 for t in s["rates"] if unnamed(native_id(t, by_name), by_id))
@@ -145,7 +145,7 @@ def cmd_diff(args, by_id, by_name):
         text += f"{args.action} used and session {args.base} did not.\n# Do the action again, then type `untrace`.\n"
         text += "".join(f"trace 0x{nid:016X}\n" for nid in ids)
         Path(args.run).write_text(text, encoding="utf-8")
-        print(f"{args.run}: {len(ids)} `trace` lines (put it beside ViceHook.dll)")
+        print(f"{args.run}: {len(ids)} `trace` lines (put it in the client's data folder)")
 
 
 def cmd_calls(args, by_id, by_name):
@@ -165,7 +165,7 @@ def cmd_calls(args, by_id, by_name):
         if len(e["examples"]) < args.examples:
             e["examples"].append(f"({argtxt})" + (f" -> {ret}" if ret else ""))
     if not per:
-        print("no traced calls in the log: run `trace NAME` or `trace 0xID` in ViceHook's console first")
+        print("no traced calls in the log: run `trace NAME` or `trace 0xID` in the native console first")
         return
     for tok, e in sorted(per.items(), key=lambda kv: (not unnamed(kv[1]["nid"], by_id), -kv[1]["n"])):
         name, conf, params = describe(e["nid"], tok, by_id)
@@ -176,7 +176,7 @@ def cmd_calls(args, by_id, by_name):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--vicehook", default=str(ROOT.parent / "vicehook"), help="ViceHook checkout with data/natives-*.json")
+    ap.add_argument("--data", default=str(ROOT / "client" / "host" / "data"), help="folder with natives-*.json")
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("counts", help="list the count sessions")
     c.add_argument("log")
@@ -186,14 +186,14 @@ def main():
     d.add_argument("--action", type=int, required=True, help="session number doing the action")
     d.add_argument("--ratio", type=float, default=3.0, help="also list natives called this many times more often")
     d.add_argument("--top", type=int, default=60)
-    d.add_argument("--run", help="write a ViceConsole.run that traces the unnamed ones")
-    d.add_argument("--max-trace", type=int, default=100, help="at most this many `trace` lines (ViceHook takes 1000)")
+    d.add_argument("--run", help="write a vimp-natives.run that traces the unnamed ones")
+    d.add_argument("--max-trace", type=int, default=100, help="at most this many `trace` lines (the tracer takes 1000)")
     k = sub.add_parser("calls", help="the traced calls, by native")
     k.add_argument("log")
     k.add_argument("--native", help="only this one (NAME or 0xID)")
     k.add_argument("--examples", type=int, default=4)
     args = ap.parse_args()
-    by_id, by_name = load_db(Path(args.vicehook))
+    by_id, by_name = load_db(Path(args.data))
     {"counts": cmd_counts, "diff": cmd_diff, "calls": cmd_calls}[args.cmd](args, by_id, by_name)
 
 

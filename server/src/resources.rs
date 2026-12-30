@@ -6,7 +6,7 @@
 //! (`parse_manifest`), which understands the forms manifests use (`key 'value'`, `key "value"`,
 //! `key { 'a', 'b' }`, nested tables, comments, globs).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -320,9 +320,11 @@ fn eval_manifest(file: &str, src: &[u8], quiet: bool) -> Result<Manifest, String
     Ok(m)
 }
 
-/// Does `path` (with `/`) match `pat`? `*` is any run within one folder, `?` one character,
-/// `**` any number of folders.
-pub fn glob_match(pat: &str, path: &str) -> bool {
+/// npm's and Bun's packages: tens of thousands of files that only the build of a page or the server's `require` reads.
+const PACKAGES: &str = "node_modules";
+
+/// Does `name`, one part of a path, match `pat`, one part of a pattern? A wildcard never stands for `node_modules`.
+fn part_match(pat: &str, name: &str) -> bool {
     fn seg(p: &[char], s: &[char]) -> bool {
         match p.first() {
             None => s.is_empty(),
@@ -331,30 +333,57 @@ pub fn glob_match(pat: &str, path: &str) -> bool {
             Some(c) => s.first() == Some(c) && seg(&p[1..], &s[1..]),
         }
     }
-    fn parts(p: &[&str], s: &[&str]) -> bool {
-        match p.first() {
-            None => s.is_empty(),
-            Some(&"**") => (0..=s.len()).any(|k| parts(&p[1..], &s[k..])),
-            Some(x) => {
-                !s.is_empty() && seg(&x.chars().collect::<Vec<_>>(), &s[0].chars().collect::<Vec<_>>()) && parts(&p[1..], &s[1..])
-            }
-        }
+    if !pat.contains(['*', '?']) {
+        return pat == name;
     }
-    let p: Vec<&str> = pat.split('/').filter(|x| !x.is_empty() && *x != ".").collect();
-    let s: Vec<&str> = path.split('/').filter(|x| !x.is_empty()).collect();
-    parts(&p, &s)
+    name != PACKAGES && seg(&pat.chars().collect::<Vec<_>>(), &name.chars().collect::<Vec<_>>())
 }
 
-fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
+fn path_parts(path: &str) -> Vec<&str> {
+    path.split('/').filter(|x| !x.is_empty() && *x != ".").collect()
+}
+
+/// Does `path` (with `/`) match `pat`? `*` is any run within one folder, `?` one character,
+/// `**` any number of folders. None of them stands for `node_modules`: a pattern has to name it.
+pub fn glob_match(pat: &str, path: &str) -> bool {
+    fn parts(p: &[&str], s: &[&str]) -> bool {
+        match (p.first(), s.first()) {
+            (None, _) => s.is_empty(),
+            (Some(&"**"), first) => parts(&p[1..], s) || first.is_some_and(|f| *f != PACKAGES && parts(p, &s[1..])),
+            (Some(x), Some(f)) => part_match(x, f) && parts(&p[1..], &s[1..]),
+            (Some(_), None) => false,
+        }
+    }
+    parts(&path_parts(pat), &path_parts(path))
+}
+
+/// Can a file somewhere under the folder `dir` match the pattern `p`?
+fn glob_reaches(p: &[&str], dir: &[&str]) -> bool {
+    match (p.first(), dir.first()) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(&"**"), Some(d)) => glob_reaches(&p[1..], dir) || (*d != PACKAGES && glob_reaches(p, &dir[1..])),
+        (Some(x), Some(d)) => part_match(x, d) && glob_reaches(&p[1..], &dir[1..]),
+    }
+}
+
+/// The files under `dir` (`at`, from the resource's folder), without opening a folder that no pattern reaches.
+fn walk(dir: &Path, at: &str, pats: &[Vec<&str>], out: &mut Vec<String>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     let mut entries: Vec<_> = rd.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
-        let p = e.path();
-        if p.is_dir() {
-            walk(root, &p, out);
-        } else if let Ok(rel) = p.strip_prefix(root) {
-            out.push(rel.to_string_lossy().replace('\\', "/"));
+        let name = e.file_name();
+        let rel = format!("{at}{}", name.to_string_lossy());
+        // The listing already says what most entries are; only a link has to be followed.
+        let is_dir = match e.file_type() {
+            Ok(t) if !t.is_symlink() => t.is_dir(),
+            _ => e.path().is_dir(),
+        };
+        if !is_dir {
+            out.push(rel);
+        } else if pats.iter().any(|p| glob_reaches(p, &path_parts(&rel))) {
+            walk(&e.path(), &format!("{rel}/"), pats, out);
         }
     }
 }
@@ -362,29 +391,46 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
 /// The files of `dir` the patterns name, in the patterns' order, each once.
 /// A pattern starting with `@` points into another resource; it is returned as is.
 pub fn expand(dir: &Path, pats: &[String]) -> Vec<String> {
+    let pats: Vec<String> = pats.iter().map(|p| p.replace('\\', "/")).collect();
+    let globs: Vec<Vec<&str>> =
+        pats.iter().filter(|p| !p.starts_with('@') && p.contains(['*', '?'])).map(|p| path_parts(p)).collect();
     let mut all = Vec::new();
-    walk(dir, dir, &mut all);
+    if !globs.is_empty() {
+        walk(dir, "", &globs, &mut all);
+    }
+    let mut seen: HashSet<String> = HashSet::new();
     let mut out: Vec<String> = Vec::new();
-    for pat in pats {
-        let pat = pat.replace('\\', "/");
+    for pat in &pats {
         if pat.starts_with('@') {
-            out.push(pat);
-            continue;
-        }
-        if !pat.contains(['*', '?']) {
+            out.push(pat.clone());
+        } else if !pat.contains(['*', '?']) {
             let clean = pat.trim_start_matches("./").to_string();
-            if !out.contains(&clean) {
+            if seen.insert(clean.clone()) {
                 out.push(clean);
             }
-            continue;
-        }
-        for f in &all {
-            if glob_match(&pat, f) && !out.contains(f) {
-                out.push(f.clone());
+        } else {
+            for f in &all {
+                if !seen.contains(f) && glob_match(pat, f) {
+                    seen.insert(f.clone());
+                    out.push(f.clone());
+                }
             }
         }
     }
     out
+}
+
+/// `@resource/file` as a manifest writes it: the other resource's name and the file in its folder. None for anything
+/// else, and for a path that could leave that folder.
+pub(crate) fn external_script(entry: &str) -> Option<(&str, &str)> {
+    let (name, file) = entry.strip_prefix('@')?.split_once('/')?;
+    if name.is_empty() || matches!(name, "." | "..") || name.contains([':', '\\']) {
+        return None;
+    }
+    if file.contains([':', '\\']) || file.split('/').any(|p| matches!(p, "" | "." | "..")) {
+        return None;
+    }
+    Some((name, file))
 }
 
 #[derive(Debug, Clone)]
@@ -442,19 +488,22 @@ impl Resource {
         expand(&self.dir, &p)
     }
 
-    /// What goes to each client: its scripts, then `files` (and the `ui_page` and `map` files), each once.
+    /// Does this resource send `file` to its own clients? Only such a file may another resource's client load: a
+    /// server script never leaves the server because someone else names it.
+    pub fn publishes(&self, file: &str) -> bool {
+        !file.starts_with('@') && self.client_files().iter().any(|f| f == file)
+    }
+
+    /// What goes to each client: its scripts (also the `@resource/file` ones), then `files` (and the `ui_page` and
+    /// `map` files), each once.
     pub fn client_files(&self) -> Vec<String> {
         let mut v = self.client_scripts();
         let mut extra = self.manifest.files();
         extra.extend(self.manifest.first("ui_page"));
         extra.extend(self.manifest.first("loadscreen"));
         extra.extend(self.manifest.maps());
-        for f in expand(&self.dir, &extra) {
-            if !v.contains(&f) {
-                v.push(f);
-            }
-        }
-        v.retain(|f| !f.starts_with('@'));
+        let scripts: HashSet<String> = v.iter().cloned().collect();
+        v.extend(expand(&self.dir, &extra).into_iter().filter(|f| !scripts.contains(f) && !f.starts_with('@')));
         v
     }
 
@@ -642,12 +691,13 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     "vimp_motion_hz",
     "vimp_delay_ms",
     "vimp_delay_max_ms",
-    "vimp_trim_max_m",
-    "vimp_ahead_cap",
-    // How a remote player's jump is played (0-25, jump_mode's ways): the jumptest resource's A/B
-    "vimp_jump_style",
-    "players_only",
-    "empty_world",
+    // Who may use the client's test tools; each player is told their own value (devtools.rs)
+    crate::devtools::CONVAR,
+    // How many people and cars the games make, 0 to 100 (world_density); the older two, 0 to 1, for clients before them
+    "vimp_npc_dense",
+    "vimp_traffic_dense",
+    "vimp_npc_density",
+    "vimp_traffic_density",
     // Phase 0 (client-side transport tuning)
     "vimp_max_dgram_bytes",
     // Phase 1 (cheap & visible)
@@ -655,15 +705,55 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     "vimp_player_outfit_ref",
     // Phase 3 (traffic)
     "vimp_traffic_radius",
-    // Phase 5 (player & vehicle polish)
-    "vimp_look_sync",
-    "vimp_ladder_sync",
     // The game's full map for everyone: the key that opens it, and the fog lifted (client/mapreveal.h)
     "vimp_big_map_key",
     "vimp_map_reveal",
     // Phase 6 (diagnostics)
     "vimp_sync_scoreboard",
 ];
+
+/// What vimp_npc_dense or vimp_traffic_dense comes to, 0 (none) to 100 (the game's usual number), with what to tell the
+/// owner. `old` is the setting of 0.3.9-beta.1 (0 to 1), which only counts with vimp_worldsync on, as it did then.
+/// Neither set: 50 with vimp_worldsync on, none with it off.
+pub fn world_density(name: &str, dense: Option<&str>, old: Option<&str>, worldsync: bool) -> (f32, Option<String>) {
+    let default = if worldsync { 50.0 } else { 0.0 };
+    let set = |v: Option<&str>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if let Some(v) = set(dense) {
+        return match v.parse::<f32>() {
+            Ok(n) if n > 0.0 && n < 1.0 => {
+                (n, Some(format!("server.cfg: {name} {v} is less than 1 %: it goes from 0 (none) to 100 (the game's usual number)")))
+            }
+            Ok(n) if (0.0..=100.0).contains(&n) => (n, None),
+            _ => (default, Some(format!("server.cfg: {name} {v} is not 0 to 100: keeping {default}"))),
+        };
+    }
+    let old_name = name.replace("_dense", "_density");
+    let Some(v) = set(old) else { return (default, None) };
+    match v.parse::<f32>() {
+        Ok(n) if (0.0..=1.0).contains(&n) && worldsync => {
+            let n = (n * 1000.0).round() / 10.0;
+            (n, Some(format!("server.cfg: {old_name} {v} still works; its new form is {name} {n}")))
+        }
+        Ok(n) if (0.0..=1.0).contains(&n) => {
+            (default, Some(format!("server.cfg: {old_name} does nothing while vimp_worldsync is off: use {name} (0 to 100)")))
+        }
+        _ => (default, Some(format!("server.cfg: {old_name} {v} is not 0.0 to 1.0: keeping {name} {default}"))),
+    }
+}
+
+/// What one player shares at 100 when the server sets no limit of its own (`vimp_npc_max`...): enough for a full street,
+/// so what one player sees the others see. Within 150 m on a street of Washington Beach the game alone had 293 people,
+/// 8 to 15 cars with a driver and 100 to 106 parked (2026-12-24).
+pub const FULL_PEOPLE: usize = 255;
+pub const FULL_DRIVEN: usize = 64;
+pub const FULL_PARKED: usize = 160;
+/// Pose traffic a player may be sent with a world that full, in kbit/s (`vimp_net_budget_kbps` not set).
+pub const FULL_BUDGET_KBPS: u32 = 2048;
+
+/// The limit at a density of `dense` (0 to 100), never under `least`.
+pub fn shared_limit(full: usize, least: usize, dense: f32) -> usize {
+    ((full as f32 * dense / 100.0).ceil() as usize).clamp(least, full)
+}
 
 /// Whether `name` is a server-driven client sync convar that should always replicate to clients.
 pub fn is_client_sync_convar(name: &str) -> bool {
@@ -937,6 +1027,45 @@ while true do end"), "fxmanifest.lua:2: the manifest runs for too long");
         assert!(glob_match("server/**/*.lua", "server/module/a/b.lua"));
         assert!(!glob_match("server/**/*.lua", "server/mute.js"));
         assert!(glob_match("ui/*.ogg", "ui/on.ogg"));
+        assert!(glob_match("./ui/**", "ui/a/b.js"));
+        for pat in ["**/*", "web/**/*.js", "web/*/vue/a.js", "web/node_?odules/vue/a.js"] {
+            assert!(!glob_match(pat, "web/node_modules/vue/a.js"), "{pat}");
+        }
+        assert!(glob_match("web/node_modules/vue/*.js", "web/node_modules/vue/a.js"));
+        assert!(glob_match("**/node_modules/vue/**/*", "web/node_modules/vue/dist/a.js"));
+    }
+
+    #[test]
+    fn only_the_folders_a_pattern_reaches_are_opened() {
+        let root = std::env::temp_dir().join(format!("vimp-expand-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for f in [
+            "client.lua",
+            "web/dist/index.html",
+            "web/dist/assets/a.js",
+            "web/src/main.ts",
+            "web/node_modules/vue/index.js",
+            "web/node_modules/vue/dist/vue.js",
+        ] {
+            let f = root.join(f);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "").unwrap();
+        }
+        let files = |pats: &[&str]| expand(&root, &pats.iter().map(|p| p.to_string()).collect::<Vec<_>>());
+        assert_eq!(files(&["web/dist/**/*"]), vec!["web/dist/assets/a.js", "web/dist/index.html"]);
+        assert_eq!(files(&["client.lua", "**/*"]), vec!["client.lua", "web/dist/assets/a.js", "web/dist/index.html", "web/src/main.ts"]);
+        // Named, they are there.
+        assert_eq!(files(&["web/node_modules/vue/index.js"]), vec!["web/node_modules/vue/index.js"]);
+        assert_eq!(files(&["web\\node_modules\\vue\\dist\\*"]), vec!["web/node_modules/vue/dist/vue.js"]);
+
+        let opened = |pats: &[&str]| {
+            let mut out = Vec::new();
+            walk(&root, "", &pats.iter().map(|p| path_parts(p)).collect::<Vec<_>>(), &mut out);
+            out
+        };
+        assert_eq!(opened(&["web/dist/*"]), vec!["client.lua", "web/dist/index.html"]);
+        assert!(opened(&["**/*"]).iter().all(|f| !f.contains("node_modules")));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -981,18 +1110,56 @@ while true do end"), "fxmanifest.lua:2: the manifest runs for too long");
     }
 
     #[test]
+    fn world_density_goes_from_0_to_100_and_the_old_setting_keeps_its_meaning() {
+        let d = |dense, old, sync| world_density("vimp_npc_dense", dense, old, sync);
+        // Not set: as before it.
+        assert_eq!(d(None, None, true), (50.0, None));
+        assert_eq!(d(None, None, false), (0.0, None));
+        // Set: the same with the world shared or not.
+        for sync in [true, false] {
+            assert_eq!(d(Some("0"), None, sync), (0.0, None));
+            assert_eq!(d(Some(" 1 "), None, sync), (1.0, None));
+            assert_eq!(d(Some("100"), Some("0.3"), sync), (100.0, None));
+        }
+        // The old one: 1 was everybody, and it did nothing with worldsync off.
+        assert_eq!(d(None, Some("1"), true).0, 100.0);
+        assert_eq!(d(None, Some("0.3"), true).0, 30.0);
+        let (n, said) = d(None, Some("0.3"), false);
+        assert_eq!(n, 0.0);
+        assert!(said.unwrap().contains("use vimp_npc_dense"));
+        // Wrong ones are said and left out.
+        for bad in ["101", "-1", "many", "NaN"] {
+            let (n, said) = d(Some(bad), None, true);
+            assert_eq!(n, 50.0, "{bad}");
+            assert!(said.is_some(), "{bad}");
+        }
+        assert!(d(Some("0.5"), None, false).1.unwrap().contains("less than 1 %"));
+    }
+
+    #[test]
+    fn a_fuller_world_shares_more() {
+        for (dense, people, driven, parked) in [(0.0, 24, 12, 16), (5.0, 24, 12, 16), (50.0, 128, 32, 80), (100.0, 255, 64, 160)] {
+            assert_eq!(shared_limit(FULL_PEOPLE, 24, dense), people, "{dense}");
+            assert_eq!(shared_limit(FULL_DRIVEN, 12, dense), driven, "{dense}");
+            assert_eq!(shared_limit(FULL_PARKED, 16, dense), parked, "{dense}");
+        }
+        assert!(FULL_PEOPLE <= crate::MAX_NPC_CLAIMS && FULL_PARKED <= crate::traffic::MAX_TRAFFIC_CLAIMS);
+    }
+
+    #[test]
     fn client_sync_convars_auto_replicate_from_set() {
         let root = std::env::temp_dir().join(format!("vimp-sync-cfg-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
             root.join("server.cfg"),
-            "set vimp_traffic_radius 120\nset VIMP_SYNC_SCOREBOARD 1\nset vimp_delay_max_ms 700\nset vimp_big_map_key M\nset vimp_map_reveal 1\nset sv_hostname \"Private\"\n",
+            "set vimp_traffic_radius 120\nset vimp_npc_density 0.3\nset VIMP_SYNC_SCOREBOARD 1\nset vimp_delay_max_ms 700\nset vimp_big_map_key M\nset vimp_map_reveal 1\nset sv_hostname \"Private\"\n",
         )
         .unwrap();
         let cfg = ServerCfg::load(&root.join("server.cfg")).unwrap();
         let l = load(&cfg, &root.join("resources"));
         assert_eq!(l.convars.get("vimp_traffic_radius"), Some(&("120".to_string(), true)));
+        assert_eq!(l.convars.get("vimp_npc_density"), Some(&("0.3".to_string(), true)));
         assert_eq!(l.convars.get("vimp_sync_scoreboard"), Some(&("1".to_string(), true)));
         assert_eq!(l.convars.get("vimp_delay_max_ms"), Some(&("700".to_string(), true)));
         assert_eq!(l.convars.get("vimp_big_map_key"), Some(&("M".to_string(), true)));

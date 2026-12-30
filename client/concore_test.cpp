@@ -1,5 +1,7 @@
 // concore_test: concore.h (the F8 console's lines, words, on/off values, Tab and resmon's text), no game.
 #include "concore.h"
+#include "contoolbar.h"
+#include "perfstats.h"
 
 #include <chrono>
 #include <cstdio>
@@ -10,6 +12,8 @@ static void check(bool ok, const char* what) {
     std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
     if (!ok) ++g_fail;
 }
+
+#define CHECK(x) check((x), #x)
 
 int main() {
     using namespace concore;
@@ -38,12 +42,73 @@ int main() {
         b.join();
         check(log.size() == 40000 && log.last() == 40000, "several threads at once");
     }
+    {
+        Log log(5);
+        log.push("> say ready", TYPED);
+        log.pushClientLog("net: cannot send");
+        log.pushClientLog("nui: callback failed");
+        log.push("command denied", WARN);
+        log.push("command error", ERR);
+        log.push("ready", REPLY);
+        auto shown = log.tail(10);
+        check(shown.size() == 4 && shown[0].level == TYPED && shown[1].level == WARN
+            && shown[2].level == ERR && shown[3].level == REPLY,
+            "raw vimp.log is opt-in regardless of severity; command outcomes stay visible");
+        check(log.tail(10, 0, true)[0].text == "net: cannot send"
+            && log.tail(10, 0, true)[1].text == "nui: callback failed",
+            "client log opt-in exposes raw engine and NUI lines");
+        for (int i = 0; i < 20; ++i) log.pushClientLog("net: sent 20 packets");
+        check(log.size() == 4 && log.tail(1, 1)[0].text == "command error",
+            "client log spam cannot evict commands and replies");
+        check(log.size(true) == 5 && log.tail(1, 0, true)[0].text == "net: sent 20 packets",
+            "opt-in feed retains client diagnostics");
+        log.clear();
+        check(log.size() == 0 && log.size(true) == 0, "clear clears both histories");
+        check(find("console_log"), "client log command can complete");
+        contoolbar::State menu;
+        menu.select(3);
+        while (std::string(menu.item(menu.row).label) != "Show client log") menu.nextRow(1);
+        check(std::string(menu.activate()) == "console_log toggle", "Tools menu toggles the client log");
+    }
     check(saidLevel("error: boom") == ERR && saidLevel("[ERROR] no money") == ERR && saidLevel("Error") == ERR, "a script's errors");
     check(saidLevel("warning: slow") == WARN && saidLevel("[Warn] slow") == WARN, "a script's warnings");
     check(saidLevel("no error here") == INFO && saidLevel("errors: 0") == INFO && saidLevel("") == INFO, "a script's plain lines");
     check(saidLevel("^1no money^7") == ERR && saidLevel("^3slow") == WARN && saidLevel("^2error: x") == ERR && saidLevel("^5hello") == INFO,
           "a script's colour codes");
-    check(withoutColours("^1no^7 money ^x 2^") == "no money ^x 2^", "colour codes out");
+    {
+        std::vector<Colour> c;
+        check(takeColours("^1no^7 money ^x 2^", c) == "no money ^x 2^" && c.size() == 2 && c[0].at == 0 && c[0].code == '1' && c[1].at == 2 &&
+                  c[1].code == '7', "colour codes out, and where they were");
+        check(takeColours("a^1^2b", c) == "ab" && c.size() == 1 && c[0].code == '2', "the last of two codes counts");
+        // What is drawn: each run of a row with its code (0: the line's own colour).
+        Log log;
+        View v;
+        v.layout(9, 9, 1, [](uint32_t) { return 1.0f; });
+        auto runs = [&](size_t n) {
+            std::string out;
+            for (const View::Shown& s : v.shown(n)) {
+                const std::string& t = s.entry->rows[s.row].text;
+                for (size_t i = 0, next = 0; i < t.size(); i = next) {
+                    const char code = View::colourAt(s, i, next);
+                    out += std::string(1, code ? code : '-') + "(" + t.substr(i, next - i) + ")";
+                }
+                out += "|";
+            }
+            return out;
+        };
+        log.push("[a] ^2Dep\t^3$2 ^7for you", INFO);
+        v.sync(log);
+        check(runs(9) == "-([a] )2(Dep  )|2( )3($2 )7(for)|7(you)|", "colours go on over the rows");
+        log.clear();
+        log.push("> say ^1hi", TYPED, true);
+        v.sync(log);
+        check(runs(9) == "-(> say)|-(^1hi)|", "what was typed is shown as typed");
+        log.clear();
+        v.layout(200, 200, 1, [](uint32_t) { return 1.0f; });
+        log.push("^4me {\"a\":\"^1x\"} end", INFO);
+        v.sync(log);
+        check(runs(9) == "4(me {\"a\":\"x\"} end)|", "an object keeps the colour before it");
+    }
     check(levelOf("nui: [hud] unhandled rejection: x") == ERR && levelOf("nui: [hud] Uncaught x") == ERR, "a page's uncaught errors");
     {
         auto one = [](uint32_t) { return 1.0f; };
@@ -245,6 +310,126 @@ int main() {
     }
     check(memText(312) == "312 KiB" && memText(1536) == "1.5 MiB", "memory");
     check(msText(0) == "0 ms" && msText(0.004f) == "<0.01 ms" && msText(1.234f) == "1.23 ms", "times");
+    {
+        using contoolbar::State;
+        using contoolbar::Layout;
+        using contoolbar::menuCount;
+        const Layout l(10, 10, 1000, 20, 10);
+        check(l.header(0).x == 10 && l.header(1).x == 110 && l.header(1).w == 80, "each name takes its letters");
+        check(l.entry(1, 0).x == l.header(1).x && l.entry(1, 1).y == 50, "a menu opens under its name");
+        const Layout tight(10, 10, 110, 20, 10);
+        bool inside = tight.header(menuCount - 1).x + tight.header(menuCount - 1).w <= 120.5f;
+        for (int m = 0; m < menuCount; ++m) inside = inside && tight.entry(m, 0).x >= 10 && tight.entry(m, 0).x + tight.entry(m, 0).w <= 120.5f;
+        check(inside, "the bar and its menus fit a narrow window");
+        std::string names;
+        bool known = true, marks = true;
+        const std::vector<std::string> elsewhere = {"cl_drawfps", "cl_drawperf", "perfgraph", "netgraph", "debug", "prompt_debug", "ping"};
+        for (const contoolbar::Menu& m : contoolbar::menus) {
+            names += std::string(names.empty() ? "" : " ") + m.label;
+            for (int i = 0; i < m.count; ++i) {
+                if (!m.items[i].command) continue;
+                const std::string first = words(m.items[i].command)[0];
+                known = known && (find(first) || std::find(elsewhere.begin(), elsewhere.end(), first) != elsewhere.end());
+                marks = marks && !(m.items[i].check && contoolbar::unfinished(m.items[i].command));
+            }
+        }
+        check(names == "Overlays Launch Quit Tools Game", "FiveM's menus, in its order");
+        check(known && marks, "every menu command is one the console has");
+        check(contoolbar::unfinished("connect ") && !contoolbar::unfinished("ping") && !contoolbar::unfinished(nullptr), "commands to finish by typing");
+        State toolbar;
+        toolbar.select(contoolbar::quitMenu);
+        check(!toolbar.activate() && toolbar.confirming && toolbar.row == 0, "Quit first opens confirmation with Cancel selected");
+        check(!toolbar.activate() && toolbar.menu == -1, "Enter on the default Cancel never quits");
+        toolbar.select(contoolbar::quitMenu);
+        toolbar.activate();
+        toolbar.nextRow(1);
+        const char* exit = toolbar.activate();
+        check(exit && std::string(exit) == "quit" && toolbar.menu == -1, "Quit requires confirmed second action");
+        toolbar.nextMenu(-1);
+        check(toolbar.menu == menuCount - 1, "left wraps to the last menu");
+        toolbar.nextMenu(1);
+        check(toolbar.menu == 0, "and right to the first");
+        toolbar.reset();
+        const float x = l.header(3).x + 5, row0 = 35, row1 = 55;  // Tools
+        toolbar.pointer(l, x, 20, true, true);
+        toolbar.pointer(l, x, 20, false, true);
+        check(toolbar.menu == -1, "mouse held before opening cannot activate");
+        toolbar.pointer(l, x, 20, true, true);
+        toolbar.pointer(l, x, 20, false, true);
+        check(toolbar.menu == 3 && toolbar.hit(l, x, row0) == menuCount, "mouse opens the Tools menu");
+        toolbar.pointer(l, x, row0, true, true);
+        toolbar.pointer(l, x, row0, true, false);
+        check(!toolbar.pointer(l, x, row0, false, true) && toolbar.menu == 3, "foreground loss cancels pending click");
+        toolbar.pointer(l, x, row0, true, true);
+        check(!toolbar.pointer(l, x, row1, false, true) && toolbar.menu == 3, "drag to another action does not execute");
+        toolbar.pointer(l, x, row0, true, true);
+        const char* clicked = toolbar.pointer(l, x, row0, false, true);
+        check(clicked && std::string(clicked) == "nui_devtools", "same-entry click uses existing DevTools command");
+        toolbar.select(3);
+        toolbar.pointer(l, x, row1, false, true);
+        check(toolbar.row == 1, "the row pointed at lights");
+        toolbar.nextRow(1);
+        toolbar.pointer(l, x, row1, false, true);
+        check(toolbar.row == 2, "a still pointer leaves the arrows alone");
+        toolbar.pointer(l, l.header(0).x + 5, 20, false, true);
+        check(toolbar.menu == 0, "with a menu open, pointing at another opens it");
+        toolbar.pointer(l, 900, 400, true, true);
+        check(toolbar.menu == -1, "a click outside closes it");
+        toolbar.pointer(l, 900, 400, false, true);
+        toolbar.pointer(l, x, 20, false, true);
+        check(toolbar.menu == -1, "with none open, pointing opens nothing");
+        contoolbar::Pointer p;
+        p.step(400, 300, true, 50, 50, 800, 600);
+        check(p.x == 400 && p.y == 300, "the pointer opens where Windows' cursor is, without motion from before");
+        p.step(410, 290, true, 9, -9, 800, 600);
+        check(p.x == 410 && p.y == 290, "a cursor the game shows is followed, not the raw motion");
+        p.step(410, 290, false, -30, 15, 800, 600);
+        check(p.x == 380 && p.y == 305, "raw motion moves it while the game hides and holds the cursor");
+        p.step(400, 300, false, 0, 0, 800, 600);
+        check(p.x == 380 && p.y == 305, "a warp back to the centre does not move it");
+        p.step(400, 300, false, -5000, -5000, 800, 600);
+        check(p.x == 0 && p.y == 0, "it stays in the game's window");
+        p.reset();
+        p.step(400, 300, false, 0, 0, 800, 600);
+        p.step(390, 310, false, 0, 0, 800, 600);
+        check(p.x == 390 && p.y == 310, "with no raw motion a hidden cursor's own steps move it");
+    }
+    {
+        // The performance overlays' numbers (perfstats.h).
+        using namespace perfstats;
+        CHECK(ceiling(58, 50) == 100 && ceiling(12, 50) == 50 && ceiling(130, 50) == 200 && ceiling(-1, 10) == 10);
+        CHECK(say(-1, "%.0f%%") == "-" && say(61.4f, "%.0f%%") == "61%");
+        Series s;
+        for (int i = 0; i < 200; ++i) s.push(static_cast<float>(i));
+        CHECK(s.v.size() == kReadings && s.last() == 199 && s.peak() == 199);
+
+        Pings p;
+        CHECK(p.loss(1000) == -1);
+        for (uint64_t t = 1000; t < 11000; t += 1000) {  // one a second, one of ten lost
+            p.sent(t, false);
+            if (t != 4000) CHECK(p.answered(t, t + 40));
+        }
+        CHECK(p.rtt == 40 && p.jitter == 0);
+        CHECK(p.loss(13000) == 10);
+        p.sent(13000, true);
+        CHECK(p.loss(13100) == 10);            // still on its way: not lost yet
+        CHECK(!p.answered(13000, 13080));      // an extra one is not the clock's
+        CHECK(p.rtt == 40 && p.jitter == 0);   // the best of the last five
+        for (uint64_t t = 13010; t < 13050; t += 10) {
+            p.sent(t, true);
+            p.answered(t, t + 80);
+        }
+        CHECK(p.rtt == 80 && p.jitter == 5);
+        p.sent(13070, true);
+        p.answered(13070, 13060);              // sent after the frame began: no time at all, never negative
+        CHECK(p.rtt == 0);
+        CHECK(p.answered(4000, 13100));        // late after all: no longer lost
+        CHECK(p.loss(13200) == 0);
+        CHECK(p.answered(4000, 13200));        // a repeated answer changes nothing
+        CHECK(p.loss(60000) == -1);            // nothing sent lately: not known
+        p.reset();
+        CHECK(p.rtt == -1 && p.pings.empty());
+    }
     std::printf(g_fail ? "%d FAILED\n" : "all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

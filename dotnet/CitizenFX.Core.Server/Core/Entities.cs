@@ -17,6 +17,25 @@ namespace CitizenFX.Core
             set => Natives.Call("SetEntityCoords", Handle, value.X, value.Y, value.Z, false, false, false, false);
         }
 
+        public float Heading => Natives.Get<float>("GetEntityHeading", Handle);
+
+        public int Model => Natives.Get<int>("GetEntityModel", Handle);
+
+        public int Type => Natives.Get<int>("GetEntityType", Handle);
+
+        public Vector3 Rotation => Natives.Get<Vector3>("GetEntityRotation", Handle);
+
+        public Vector3 Velocity => Natives.Get<Vector3>("GetEntityVelocity", Handle);
+
+        public Player Owner
+        {
+            get
+            {
+                int id = Natives.Get<int>("NetworkGetEntityOwner", Handle);
+                return id > 0 ? new Player(id.ToString(System.Globalization.CultureInfo.InvariantCulture)) : null;
+            }
+        }
+
         public int RoutingBucket
         {
             get => Natives.Get<int>("GetEntityRoutingBucket", Handle);

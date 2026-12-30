@@ -4,7 +4,7 @@ The rules of this repository for AI coding agents (Claude Code, Codex, Cursor, A
 start at [CONTRIBUTING.md](CONTRIBUTING.md), which says the same in fewer words; when the two differ, this file
 wins and the other one has a bug.
 
-VI:MP is a community multiplayer for GTA VI on PC: a dedicated server, a client plugin in each game (`vimp.asi`),
+VI:MP is a community multiplayer for GTA VI on PC: a dedicated server, a client plugin in each game (`vimp.dll`),
 and a launcher (`vimp.exe`). Scripts are resources in FiveM's model (`fxmanifest.lua`, `server.cfg`, events,
 exports). It is a fan project: never add game files, dumped game code or Rockstar / Take-Two assets.
 
@@ -45,7 +45,7 @@ branch, so a merge there is live for players within minutes.
 
 | Folder | What it is |
 |---|---|
-| `client/` | `vimp.asi`, the in-game client: a ViceHook plugin in C++ (MSVC). Windows only |
+| `client/` | `vimp.dll`, the in-game client in C++ (MSVC), with VI:MP's own host for the game in `client/host/`. Windows only |
 | `server/` | `vimp-server` (Rust): players, culling, snapshots, the Lua / JS / C# hosts |
 | `proto/` | The wire protocol (Rust). `client/wire.h` is the same protocol in C++: they change together |
 | `cli/` | `vimp.exe` (Rust): the launcher window, the `vimp` command line, the updater. Windows only |
@@ -53,7 +53,7 @@ branch, so a merge there is live for players within minutes.
 | `bot/` | `vimp-bot`, fake players for tests |
 | `dotnet/` | The C# API for resources |
 | `server-data/` | Submodule. To change a default resource: commit in `VI-MP/server-data`, then move the pointer here |
-| `packaging/` | What a release adds: `server.cfg.example`, `README-RELEASE.txt`, `installer.iss`, and for the server-only archives `README-SERVER.txt`, `start-server.*`, `server-resources.txt` |
+| `packaging/` | What a release adds: `server.cfg.example`, `README-RELEASE.txt`, `installer.iss`, and for the server-only archives `README-SERVER.txt`, `start-server.*`, `server-resources.txt`; `sync-test.cfg` is the private server of `docs/SYNC-TESTING.md` |
 | `tools/` | Build, install, fetch dependencies, package a release, netbench, test scripts, doc generators |
 | `testdata/`, `examples/` | Test servers and recordings; other ways to run the server (Pterodactyl) |
 | `docs/` | Documentation, indexed in `docs/README.md`. `docs/releases/` holds the notes of every release |
@@ -63,6 +63,8 @@ Docs to open before you work in an area:
 
 - `docs/BUILDING.md`: build, test, what runs on Linux and what needs Windows.
 - `docs/PROTOCOL.md`: every message on the wire. Read it before touching `proto/`, `server/` or `client/` networking.
+- `docs/SYNC-TESTING.md`: checking the sync with bots, with and without the game. A new `vimp-bot --synctest` lane gets a place in
+  its rounds.
 - `docs/HOSTING.md`: running a server (also published as vimp.app/host).
 - `docs/SECURITY.md`: what the launcher and the client trust, and why.
 - `docs/UPDATES.md`: how releases and the updater work.
@@ -156,7 +158,7 @@ to `main` first so the workflow tags that commit, then merge `main` into `develo
 ## 4. Rules that must not be broken
 
 **The updater's trusted repos.** Installed launchers only download updates from the GitHub releases of the repos
-listed in `cli/src/update.rs` (`REPO`, `REPO_OLD`, `REPO_MOVED`, `REPO_FINAL`, checked by `trusted_url`). The repo
+listed in `cli/src/update.rs` (`REPO`, `REPO_OLD`, `REPO_MOVED`, `REPO_FINAL`, checked by `origin`). The repo
 used to be `bcortezf/VI-MP` (`REPO_OLD`) and now lives at `VI-MP/VI-MP` (`REPO`, the one asked); GitHub redirects the
 old name. Never create a new repo named `bcortezf/VI-MP`: it would take over that redirect and break updates for
 everyone on an old version. Do not remove names from that list, and do not rename or move this repo without adding

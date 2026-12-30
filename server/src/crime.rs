@@ -6,11 +6,14 @@
 use std::collections::BTreeMap;
 
 use vimp_proto::blob::{
-    CRIME_ALARM, CRIME_REGISTER_LOOTED, CRIME_ROBBERY_END, CRIME_ROBBERY_PROGRESS, CRIME_ROBBERY_START, CRIME_SAFE_CRACKED,
+    ALARM_TAG, CRIME_ALARM, CRIME_REGISTER_LOOTED, CRIME_ROBBERY_END, CRIME_ROBBERY_PROGRESS, CRIME_ROBBERY_START, CRIME_SAFE_CRACKED,
 };
 
 /// Cooldown (ms) before a looted register or cracked safe can be looted again (5 minutes).
 pub const LOOT_COOLDOWN_MS: u64 = 5 * 60_000;
+/// A car alarm sounds for 60 s or more. Who joins is told of one that began less than this long ago; later their copy
+/// would sound on alone.
+pub const ALARM_JOIN_MS: u64 = 30_000;
 /// Maximum tracked crime locations kept in memory.
 pub const MAX_CRIME_LOCS: usize = 512;
 
@@ -87,6 +90,17 @@ impl CrimeState {
 
     pub fn all(&self) -> impl Iterator<Item = &CrimeRecord> {
         self.records.values()
+    }
+
+    /// What a player who joins `now` is told: everything but the car alarms that ended or began a while ago.
+    pub fn for_joiner(&self, now: u64) -> Vec<CrimeRecord> {
+        let sounds = |r: &CrimeRecord| r.state != 0 && now.saturating_sub(r.updated_at) < ALARM_JOIN_MS;
+        self.all().filter(|r| r.kind != CRIME_ALARM || sounds(r)).copied().collect()
+    }
+
+    /// Vehicle `net` is gone: its alarm goes too, as another entity may get its net id.
+    pub fn vehicle_gone(&mut self, net: u16) {
+        self.records.remove(&(kind_group(CRIME_ALARM), ALARM_TAG | u32::from(net)));
     }
 
     pub fn len(&self) -> usize {

@@ -36,7 +36,7 @@ uint32_t g_coordAdded = 0, g_coordFailed = 0;
 bool guardedAdd(Ped ped, int& out) {
     out = 0;
     __try {
-        out = vh::invoke<int>(kAddForEntity, kStyleBuddy, ped, kEntityBlip, 0, Vector3{}, TRUE);  // BLIP_ADD_FOR_ENTITY
+        out = gta::invoke<int>(kAddForEntity, kStyleBuddy, ped, kEntityBlip, 0, Vector3{}, TRUE);  // BLIP_ADD_FOR_ENTITY
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -44,7 +44,7 @@ bool guardedAdd(Ped ped, int& out) {
 bool guardedExists(int blip, bool& out) {
     out = false;
     __try {
-        out = vh::invoke<BOOL>(kDoesBlipExist, blip) != 0;  // DOES_BLIP_EXIST
+        out = gta::invoke<BOOL>(kDoesBlipExist, blip) != 0;  // DOES_BLIP_EXIST
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -77,14 +77,14 @@ void clearGlobal() {
 }
 
 bool coordNativesAvailable() {
-    return nativeExists(kAddForCoords) && nativeExists(kSetBlipCoords) && nativeExists(kDoesBlipExist)
-        && nativeExists(kRemoveBlip);
+    return vimp::gamehost::has_native({kAddForCoords}) && vimp::gamehost::has_native({kSetBlipCoords}) && vimp::gamehost::has_native({kDoesBlipExist})
+        && vimp::gamehost::has_native({kRemoveBlip});
 }
 
 bool liveRemote(uint16_t id) {
     auto it = g_remotes.find(id);
     return it != g_remotes.end() && it->second.kind == ENTITY_PLAYER && !it->second.left && it->second.spawned
-        && !it->second.stale && ENTITY::DOES_ENTITY_EXIST(it->second.ped);
+        && !it->second.stale && entity_view::exists(it->second.ped);
 }
 
 void globalStep(uint64_t now) {
@@ -151,7 +151,7 @@ void globalStep(uint64_t now) {
 // The server's word (its playerblips resource, or setr vimp_ui_blips off), checked at every step: it may start or
 // stop the resource while we play. With it off every blip goes.
 bool on() {
-    const bool want = !g_srvUi.part[serverui::kBlips] && nativeExists(kAddForEntity);
+    const bool want = !g_srvUi.part[serverui::kBlips] && vimp::gamehost::has_native({kAddForEntity});
     if (g_on == (want ? 1 : 0)) return want;
     g_on = want ? 1 : 0;
     if (want) {
@@ -182,7 +182,7 @@ void step(uint64_t now) {
     globalStep(now);
     for (auto& [id, rm] : g_remotes) {
         if (id == kMirrorId || rm.kind != ENTITY_PLAYER) continue;
-        bool alive = !rm.left && rm.spawned && !rm.stale && ENTITY::DOES_ENTITY_EXIST(rm.ped);
+        bool alive = !rm.left && rm.spawned && !rm.stale && entity_view::exists(rm.ped) && !unseensync::hidden(id);
         if (rm.blip && (!alive || rm.blipPed != rm.ped)) dropBlip(rm);
         if (rm.blip) {
             bool exists = false;

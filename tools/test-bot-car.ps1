@@ -3,7 +3,7 @@
 #
 #   1. takes the shared lock (C:\Projects\VIctory-runs\JUEGO-EN-USO.txt); stops if it is someone else's or a game
 #      is open;
-#   2. backs up larp-runtime\mods\vimp.asi, vimp.ini and ViceHook.dll and puts the kit's there;
+#   2. backs up larp-runtime\mods\vimp.dll, vimp.ini and ViceHook.dll and puts the kit's there;
 #   3. starts its own vimp-server on a free port (7811-7830) and one game, Jugador1, with the ultra-low profile;
 #   4. waits for "welcome: we are player" in mods\vimp-Jugador1.log and 20 s more for the world; nobody plays,
 #      so larp's scripted pad (LARP_INPUT_SCRIPT, LARP_INPUT_LIVE) presses A every 5 s until the welcome, to get
@@ -14,9 +14,9 @@
 #   powershell -ExecutionPolicy Bypass -File tools\test-bot-car.ps1 [-Kit <folder>] [-Path line|circle] [-Drive 30]
 #   powershell -ExecutionPolicy Bypass -File tools\test-bot-car.ps1 -NoGame [-SampleLog <a vimp-*.log>]
 #
-# -Kit: a folder with vimp.exe, vimp-server.exe, vimp-bot.exe, vimp.asi, ViceHook.dll, vimp.ini.example, config.ini.
+# -Kit: a folder with vimp.exe, vimp-server.exe, vimp-bot.exe, vimp.dll, vimp.ini.example, config.ini.
 # -Chat: the game runs with VIMP_DEV=1 and, after the bot, gets chat commands through mods\vimp-chat-<player>.txt
-#   (a vimp.asi that reads it: test/ronda3): car, car 2 (a model to load), clearworld peds, clearworld cars, tasks 10; then 30 s to see the
+#   (a vimp.dll that reads it: test/ronda3): car, car 2 (a model to load), clearworld peds, clearworld cars, tasks 10; then 30 s to see the
 #   game is still up. Checks: the model's load and the car's making with their times, clearworld's start and done
 #   with what it deleted, tasks' start and end, the game alive.
 # -NoGame: no lock, no mods, no game: the server, a walking bot named Jugador1 in place of the game and the scenario
@@ -38,13 +38,16 @@ $ErrorActionPreference = 'Stop'
 $Runs = 'C:\Projects\VIctory-runs'
 $Rt = "$Runs\larp-runtime"
 $Mods = "$Rt\mods"
+$env:VIMP_DATA_DIR = $Mods  # this test's vimp.ini and logs, not the player's own (client\datadir.h)
 $Game = 'C:\filemanager\GTA6\game_scarlett_master.exe'
 $Lock = "$Runs\JUEGO-EN-USO.txt"
 $Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $Out = Join-Path $Kit "logs\test-bot-car-$Stamp"
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Resp = "$Out\respaldo-mods"
-$Files = 'vimp.asi', 'vimp.ini', 'ViceHook.dll'
+# vimp.asi and ViceHook.dll: an older VI:MP's. Neither may stay beside this vimp.dll, which leaves the game to a vimp.asi
+# and has the host inside.
+$Files = 'vimp.dll', 'vimp.asi', 'vimp.ini', 'ViceHook.dll'
 $Tag = "test-bot-car $Stamp"
 $results = New-Object System.Collections.Generic.List[string]
 function Say($m) { $l = "{0:HH:mm:ss} {1}" -f (Get-Date), $m; Write-Host $l; Add-Content "$Out\test.log" $l }
@@ -55,7 +58,7 @@ function Check($name, [bool]$ok, $detail) {
 function Games { @(Get-Process larp, vodka, victory -ErrorAction SilentlyContinue) }
 function FreePort { $p = 7811; while ((Get-NetUDPEndpoint -LocalPort $p -ErrorAction SilentlyContinue) -and $p -lt 7830) { $p++ }; $p }
 
-foreach ($f in 'vimp.exe', 'vimp-server.exe', 'vimp-bot.exe', 'vimp.asi', 'ViceHook.dll', 'vimp.ini.example') {
+foreach ($f in 'vimp.exe', 'vimp-server.exe', 'vimp-bot.exe', 'vimp.dll', 'vimp.ini.example') {
     if (-not (Test-Path "$Kit\$f")) { throw "the kit has no $f ($Kit)" }
 }
 $server = $null; $gamePid = $null; $tookLock = $false; $modsSwapped = $false; $fake = $null
@@ -97,10 +100,10 @@ try {
             if (Test-Path "$Mods\$f") { Copy-Item "$Mods\$f" "$Resp\$f" } else { New-Item -ItemType File "$Resp\$f.no-habia" | Out-Null }
         }
         $modsSwapped = $true
-        Copy-Item -Force "$Kit\vimp.asi" "$Mods\vimp.asi"
-        Copy-Item -Force "$Kit\ViceHook.dll" "$Mods\ViceHook.dll"
+        Copy-Item -Force "$Kit\vimp.dll" "$Mods\vimp.dll"
+        Remove-Item -Force "$Mods\ViceHook.dll", "$Mods\vimp.asi" -ErrorAction SilentlyContinue
         Copy-Item -Force "$Kit\vimp.ini.example" "$Mods\vimp.ini"
-        Say "mods: the kit's vimp.asi ($((Get-FileHash "$Kit\vimp.asi").Hash.Substring(0, 12))), ViceHook.dll and vimp.ini; backup in $Resp"
+        Say "mods: the kit's vimp.dll ($((Get-FileHash "$Kit\vimp.dll").Hash.Substring(0, 12))) and vimp.ini; backup in $Resp"
     }
     # 3. The server.
     $port = FreePort
@@ -236,7 +239,7 @@ try {
         $n = @(GameLog).Count
         SendChat 'car'
         $seen = WaitLine 'dev chat: car' 10 $n
-        Check 'chat file read (dev=1)' ([bool]$seen) $(if ($seen) { $seen } else { 'no "dev chat: car" in 10 s: an old vimp.asi or dev off' })
+        Check 'chat file read (dev=1)' ([bool]$seen) $(if ($seen) { $seen } else { 'no "dev chat: car" in 10 s: an old vimp.dll or dev off' })
         $made = WaitLine 'car command: (0x[0-9A-F]+ made in \d+ ms|spawnVehicle .* refused)|ui: /car' 80 $n
         $l = (Since $n)
         $chosen = $l | Select-String 'car command: 0x[0-9A-F]+ chosen: .*' | Select-Object -First 1

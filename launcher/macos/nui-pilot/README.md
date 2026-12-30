@@ -17,7 +17,7 @@ The fixture loads the original Derby files in a real WKWebView behind the privat
 ## Triage a live lab startup
 
 `python3 -B launcher/macos/nui-pilot/launch_diagnostics.py /path/to/isolated-lab`
-reads the lab's `pilot.log`, `mods/ViceHook.log` and VI:MP client log without
+reads the lab's `pilot.log`, `mods/vimp-host.log` and VI:MP client log without
 launching or changing anything. It separates plugin loading, first game-script
 tick, client startup, helper startup, and the Derby page announcement. A missing
 WebKit finish line or order trace is not a failure verdict; that line is emitted only when the

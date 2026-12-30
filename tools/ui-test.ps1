@@ -1,7 +1,7 @@
 # In-game test of the VI:MP interface: opens a Larp profile (RT, no DLSS, no frame generation) against a server of its
 # own on port 7799 with three showcase bots (health, weapon, aiming and chat lines), brings the camera behind the player,
-# types a chat line with T and takes screenshots with the ViceHook overlay. Honours the JUEGO-EN-USO.txt lock and puts
-# back the vimp.asi that was in mods.
+# types a chat line with T and takes screenshots with the overlay. Honours the JUEGO-EN-USO.txt lock and puts
+# back the vimp.dll that was in mods.
 #
 # -Scene settings instead opens the settings menu (F2), changes the debug panel there, then changes vimp.ini through the
 # launcher's Settings while the game runs. mods\vimp.ini is put back afterwards too.
@@ -43,7 +43,7 @@ public static class U {
     keybd_event(vk, sc, 0x0008, UIntPtr.Zero); System.Threading.Thread.Sleep(120);
     keybd_event(vk, sc, 0x0008 | 0x0002, UIntPtr.Zero);
   }
-  // By virtual key (what the ViceHook keyboard handler and GetAsyncKeyState read), with the scan code too.
+  // By virtual key (what the client's keyboard handler and GetAsyncKeyState read), with the scan code too.
   public static void TapVk(byte vk) {
     byte sc = (byte)MapVirtualKey(vk, 0);
     keybd_event(vk, sc, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(70);
@@ -81,12 +81,13 @@ Note 'Lock taken.'
 $cfg = Get-Content "$env:LOCALAPPDATA\AmericasLauncher\instances.json" -Raw | ConvertFrom-Json
 $p = $cfg.Profiles | Where-Object Name -eq $Profile | Select-Object -First 1
 $runner = $p.RunnerFolder; $bin = Join-Path $runner 'bin'; $mods = Join-Path $runner 'mods'
-$inst = "$mods\vimp.asi"; $mine = "$root\build\client\Release\vimp.asi"
-Copy-Item $inst "$out\vimp.asi.before" -Force
+$inst = "$mods\vimp.dll"; $mine = "$root\build\client\Release\vimp.dll"
+$older = "$mods\vimp.asi"  # an older VI:MP's: vimp.dll leaves the game to it
+foreach ($f in $inst, $older) { if (Test-Path $f) { Move-Item $f "$out\$(Split-Path $f -Leaf).before" -Force } }
 $ini = "$mods\vimp.ini"; $hadIni = Test-Path $ini
 if ($hadIni) { Copy-Item $ini "$out\vimp.ini.before" -Force }
 Copy-Item $mine $inst -Force
-Note ("Test vimp.asi installed (" + (Get-FileHash $inst).Hash.Substring(0, 12) + "); the previous one is in $out\vimp.asi.before")
+Note ("Test vimp.dll installed (" + (Get-FileHash $inst).Hash.Substring(0, 12) + "); what was there is in $out")
 
 $procs = @()
 try {
@@ -114,6 +115,7 @@ try {
     if ($p.Controls -eq 'mnk' -and (Test-Path "$runner\controls.ini")) { $envs.LARP_CONTROLS_INI = "$runner\controls.ini" }
     $vlog = "vimp-ui-$stamp.log"
     $envs.VIMP_SERVER = '127.0.0.1:7799'; $envs.VIMP_NAME = $Name; $envs.VIMP_LOG = $vlog; $envs.VIMP_DEBUG = '0'
+    $envs.VIMP_DATA_DIR = $mods  # vimp.ini and the log where this script looks for them (client\datadir.h)
     foreach ($kv in ($Extra -split ';')) { $i = $kv.IndexOf('='); if ($i -gt 0) { $envs[$kv.Substring(0, $i).Trim()] = $kv.Substring($i + 1).Trim() } }
     $envs.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content "$out\env.txt"
 
@@ -302,9 +304,10 @@ try {
     Get-Process larp -ErrorAction SilentlyContinue | Stop-Process -Force
     foreach ($pr in $procs) { try { if (-not $pr.HasExited) { $pr.Kill() } } catch {} }
     Start-Sleep 3
-    Copy-Item "$out\vimp.asi.before" $inst -Force
+    Remove-Item $inst -Force -ErrorAction SilentlyContinue
+    foreach ($f in $inst, $older) { $b = "$out\$(Split-Path $f -Leaf).before"; if (Test-Path $b) { Copy-Item $b $f -Force } }
     if ($hadIni) { Copy-Item "$out\vimp.ini.before" $ini -Force } else { Remove-Item $ini -ErrorAction SilentlyContinue }
-    Note ("Previous vimp.asi restored (" + (Get-FileHash $inst).Hash.Substring(0, 12) + ")")
+    Note 'The client that was in mods is back.'
     Copy-Item "$mods\$vlog" "$out\vimp.log" -ErrorAction SilentlyContinue
     Remove-Item $lock -ErrorAction SilentlyContinue
     Note "Lock released. Results in $out"

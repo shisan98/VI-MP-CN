@@ -1,4 +1,4 @@
-// ui.h: what VI:MP shows on screen while playing (not the F11 debug panel).
+﻿// ui.h: what VI:MP shows on screen while playing (not the F11 debug panel).
 //
 // - Name tags over each remote player: a dark plate with a slanted edge, the name, a health bar, and under it
 //   the state and the distance; it shrinks and fades with distance, the edge turns orange for an armed
@@ -53,6 +53,14 @@ void lookAtWindow(uint64_t now) {
 
 // ---- state ------------------------------------------------------------------------------------------
 bool g_listShown = true;
+inline uint64_t g_listToggleAt = 0;   // 防抖：回调与轮询两条路径都可能在同一次按键触发
+
+inline void toggleList(uint64_t now, const char* from) {
+    if (now - g_listToggleAt < 250) return;   // 同一次按下只算一次
+    g_listToggleAt = now;
+    g_listShown = !g_listShown;
+    logf("ui: list %d (from %s)", (int)g_listShown, from);
+}
 int g_maxHealth = 100;  // the largest health seen (ours or anyone's): the full bar
 // Every player in the server, us too (KIND_PLAYERS, roster.h). g_rosterOn false: no list from this server yet (an
 // older one never sends it), so the player list has the players in range only, as before.
@@ -100,7 +108,7 @@ std::string stateText(const Remote& rm, uint64_t now, uint32_t& colour) {
 float healthOf(const Remote& rm) {
     if (!rm.haveHealth) return -1;
     if (rm.dead) return 0;
-    return std::clamp(static_cast<float>(rm.health) / static_cast<float>(g_maxHealth), 0.0f, 1.0f);
+    return combat::fullness(rm.health, rm.maxHealth, g_maxHealth);
 }
 
 struct Cam {
@@ -125,7 +133,8 @@ Cam frameCamera() {
 
 // ---- name tags --------------------------------------------------------------------------------------
 void tag(uint16_t id, const Remote& rm, Vector3 mePos, const Cam& cam, uint64_t now) {
-    Vector3 pp = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+    if (unseensync::hidden(id)) return;  // a script hid that player (unseen.h)
+    Vector3 pp = entity_view::coords(rm.ped, FALSE);
     float dx = pp.x - mePos.x, dy = pp.y - mePos.y, dz = pp.z - mePos.z;
     float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
     if (dist > s.tagRange) return;
@@ -151,6 +160,7 @@ void tag(uint16_t id, const Remote& rm, Vector3 mePos, const Cam& cam, uint64_t 
     v.fade = std::clamp((s.tagRange - dist) / (s.tagRange * 0.4f), 0.0f, 1.0f);
     v.talking = g_voiceOn && g_voice.talking(id, now);
     v.typing = typingsync::typingNow(id, now);
+    v.stars = crimesync::starsOf(id);
     kit::tag(v);
 }
 
@@ -245,7 +255,7 @@ bool g_joinScreenDone = false;
 bool g_loadscreen = false;
 
 bool worldReady(Ped me, bool meValid) {
-    return meValid && !DLC::GET_IS_LOADING_SCREEN_ACTIVE() && CAM::IS_SCREEN_FADED_IN();
+    return meValid && !DLC::GET_IS_LOADING_SCREEN_ACTIVE() && vimp::gamehost::GameCamera::is_screen_faded_in();
 }
 
 bool joinScreenOpen(Ped me, bool meValid, uint64_t now) {
@@ -257,7 +267,7 @@ bool joinScreenOpen(Ped me, bool meValid, uint64_t now) {
     }
     if (g_myId >= 0) {
         if (g_joinScreenDone) return false;
-        if (g_cfg.scripts && scripts::joinBusy()) {
+        if (scripts::joinBusy()) {
             g_joinHideAfter = 0;
             return true;
         }
@@ -277,8 +287,7 @@ void drawJoinScreen(Ped me, bool meValid, uint64_t now) {
     kit::JoinScreenView j;
     j.server = g_cfg.server;
     j.player = g_cfg.name;
-    scripts::JoinProgress jp;
-    if (g_cfg.scripts) jp = scripts::joinProgress();
+    const scripts::JoinProgress jp = scripts::joinProgress();
     j.log = jp.log;
     j.resourceCount = jp.resourceCount;
 
@@ -288,7 +297,7 @@ void drawJoinScreen(Ped me, bool meValid, uint64_t now) {
         j.detail = g_refused;
     } else if (g_myId < 0) {
         if (j.log.empty()) {
-            j.log.push_back("Connecting to " + g_cfg.server);
+            j.log.push_back("正在连接 " + g_cfg.server);
             j.log.push_back("Sending handshake...");
         }
         if (!g_connecting.empty()) {
@@ -303,7 +312,7 @@ void drawJoinScreen(Ped me, bool meValid, uint64_t now) {
             j.detail = "Contacting the server and waiting for a slot...";
             j.progress = 0.1f + 0.06f * (0.5f + 0.5f * std::sin(static_cast<float>(now % 1800) / 1800.f * 3.14159f));
         }
-    } else if (g_cfg.scripts && scripts::joinBusy()) {
+    } else if (scripts::joinBusy()) {
         const size_t resN = std::max<size_t>(jp.resourceCount, 1);
         const float dl = std::min(1.0f, static_cast<float>(jp.fileCount) / static_cast<float>(resN * 3 + 1));
         const float st = static_cast<float>(jp.startedCount) / static_cast<float>(resN);
@@ -312,11 +321,11 @@ void drawJoinScreen(Ped me, bool meValid, uint64_t now) {
             j.phase = jp.fileCount > 0 ? 2 : 2;
             j.headline = jp.startedCount == 0 ? "DOWNLOADING RESOURCES" : "LOADING RESOURCES";
             if (!jp.current.empty()) j.detail = jp.current;
-            else j.detail = std::to_string(jp.fileCount) + " files from " + std::to_string(jp.resourceCount) + " resources";
+            else j.detail = std::to_string(jp.fileCount) + " 个文件，来自 " + std::to_string(jp.resourceCount) + " 个资源";
         } else {
             j.phase = 3;
             j.headline = "STARTING RESOURCES";
-            j.detail = std::to_string(jp.startedCount) + " / " + std::to_string(jp.resourceCount) + " resources";
+            j.detail = std::to_string(jp.startedCount) + " / " + std::to_string(jp.resourceCount) + " 个资源";
         }
         if (j.log.empty()) j.log.push_back("Requesting resources...");
     } else {
@@ -332,26 +341,26 @@ void drawJoinScreen(Ped me, bool meValid, uint64_t now) {
 // ---- connection badge (bottom left) -------------------------------------------------------------------
 // The game's minimap comes up bottom left for a few seconds with the down arrow, under the badge and the chat
 // (12-13 screenshot). Nothing a script calls tells it is shown (two trace counts, with and without it, differ only
-// in stats and traffic), so the key does: while it is held and map_show_s after, both go up by map_lift, gliding.
+// in stats and traffic), so the key does: while it is held and mapShowMs after, both go up by mapLift, gliding.
 extern bool g_typing, g_menuOpen;  // further down
 uint64_t g_mapUntil = 0;
 bool g_mapKeyDown = false;
 void liftOverMap(uint64_t now) {
-    if (g_cfg.mapKey && g_cfg.mapLift > 0) {
+    if (g_cfg.mapKey) {
         bool down = gameInFront() && !g_typing && !g_menuOpen && (GetAsyncKeyState(g_cfg.mapKey) & 0x8000);
         if (down) g_mapUntil = now + static_cast<uint64_t>(g_cfg.mapShowMs);
         if (down && !g_mapKeyDown) logf("hud: the minimap key, the badge and the chat go up for %d ms", g_cfg.mapShowMs);
         g_mapKeyDown = down;
     }
-    // map_lift_vehicle: in a vehicle the game shows its minimap the whole time (12-13 screenshot), so they stay up
+    // In a vehicle the game shows its minimap the whole time (12-13 screenshot), so they stay up
     // while we sit in one, and come down when we get out (the minimap goes with us).
-    // Higher than the key's lift (map_lift_vehicle, 250): the car's minimap has the status icons over its top edge
+    // Higher than the key's lift (mapLiftCar): the car's minimap has the status icons over its top edge
     // (12-13 screenshot of beta.5: the badge covered them at 200).
     bool inCar = false;
-    if (g_cfg.mapLiftVehicle && g_cfg.mapLiftCar > 0) {
+    {
         static bool was = false;
-        Ped me = PLAYER::PLAYER_PED_ID();
-        bool in = me.valid() && PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE);
+        Ped me = pedread::local_ped();
+        bool in = me.valid() && pedread::read(me, pedread::State::in_any_vehicle);
         inCar = in;
         if (in != was) logf("hud: %s a vehicle: the badge and the chat %s", in ? "in" : "out of", in ? "go up over its minimap" : "come back down");
         was = in;
@@ -370,7 +379,7 @@ void badge(uint64_t now) {
     liftOverMap(now);
     int link = g_lost.dropped ? 4 : !g_refused.empty() ? 3 : (g_myId < 0 ? 0 : (g_lastPong && now - g_lastPong > 6000 ? 2 : 1));
     if (link != g_link) {
-        if (link == 1 && g_link != 1) notice("", "Connected to " + g_cfg.server, kit::kOk);
+        if (link == 1 && g_link != 1) notice("", "已连接 " + g_cfg.server, kit::kOk);
         if (link == 2) notice("", "Lost the connection to the server", kit::kDanger);
         if (link == 3) notice("", "The server refused the connection", kit::kDanger);
         if (link == 4) notice("", "Disconnected: the server stopped answering", kit::kDanger);
@@ -407,7 +416,7 @@ void playerList(const std::vector<Row>& rows, bool meValid) {
         me.talking = g_voiceOn && g_voice.selfTalking(g_now);
         if (g_sentHealth != INT32_MIN) {
             bool dead = (g_sentHealth >> 16) & 1;
-            me.health = dead ? 0 : std::clamp(static_cast<float>(static_cast<int16_t>(g_sentHealth & 0xFFFF)) / static_cast<float>(g_maxHealth), 0.0f, 1.0f);
+            me.health = dead ? 0 : combat::fullness(static_cast<int16_t>(g_sentHealth & 0xFFFF), g_myMaxHealth, g_maxHealth);
         }
         out.push_back(me);
     }
@@ -587,7 +596,10 @@ std::string lineText(const kit::ChatLine& l) {
     return l.body;
 }
 
-void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
+void onKey(const vimp::gamehost::input::KeyEvent& event) {
+    const auto key = event.key;
+    const auto scan = event.scan;
+    const bool wasDown = event.wasDown, isUp = event.isUp;
     // In-game pages: a page holding the keyboard gets the keys, not us (the page window in front
     // used to keep them from the game's window).
     if (!isUp && nui::keyboardTaken()) return;
@@ -609,6 +621,10 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
         }
         return;
     }
+    // The player list key (players_key, F3): through this callback, because GetAsyncKeyState does not see it
+    // in this game's input (the settings menu key gets here the same way). A fresh press, not the key repeating,
+    // and not while the settings menu or the chat has the keyboard.
+    if (!isUp && !wasDown && static_cast<int>(key) == s.listKey && !g_menuOpen && !g_typing) { toggleList(g_now, "key callback"); return; }
     if (isUp) {
         if (g_chatClosingKey && key == g_chatClosingKey) { g_chatClosingKey = 0; g_chatHoldFrames = 6; }
         if (key == g_chatOpenKey) g_chatOpenKey = 0;
@@ -628,7 +644,7 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
             g_lastEdit = nowMs();
             g_dead = 0;
             g_chatOpenKey = key;
-            blockGameInput(VH_BLOCK_KEYBOARD);  // from this frame on, not the next draw
+            vimp::gamehost::input::Active::blockForFrame(vimp::gamehost::input::FrameBlock::keyboard);  // from this frame on, not the next draw
         }
         return;
     }
@@ -672,7 +688,7 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
         if (clip.empty()) return;
         size_t n = g_line.insert(clip, kMaxChatChars);
         size_t all = chatedit::count(chatedit::clean(clip));
-        flash(n < all ? "PASTED " + std::to_string(n) + " OF " + std::to_string(all) : "PASTED");
+        flash(n < all ? "已粘贴 " + std::to_string(n) + " / " + std::to_string(all) : "PASTED");
     };
     switch (key) {
     case VK_LEFT: g_line.left(shift, ctrl); g_dead = 0; return;
@@ -747,7 +763,7 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
 void chatLoad() {
     std::string k = iniString("chat_key", "Enter");
     if (int vk = keyByName(k)) g_chatKey = vk;
-    keyboardHandlerRegister(onKey);  // always: the server may start its chat resource later
+    vimp::gamehost::input::Active::subscribe<onKey>();  // always: the server may start its chat resource later
     g_chatLines = std::clamp(std::atoi(iniString("chat_lines", "7").c_str()), 1, 30);
     g_chatLinesTyping = std::clamp(std::atoi(iniString("chat_lines_typing", "12").c_str()), 1, 40);
     logf("ui: chat key %s, %d lines (%d typing)", k.c_str(), g_chatLines, g_chatLinesTyping);
@@ -835,7 +851,7 @@ void onChat(const std::vector<uint8_t>& b) {
 
 // ---- every frame ---------------------------------------------------------------------------------------
 // Draws the tags, the list and the badge; returns how many players are near (shown as peds).
-// pause_hide_hud: the game's pause menu (Escape) is up (pausekeep.h): our interface goes with the game's, as in GTA
+// The game's pause menu (Escape) is up (pausekeep.h): our interface goes with the game's, as in GTA
 // Online, but for the connection-lost box and the join screen (12-13: the chat, the list and the badge stayed over
 // the menu). Set by tick before draw.
 bool g_pauseHud = false;
@@ -850,10 +866,10 @@ void prepareFrame(uint64_t now) {
 }
 
 int draw(Ped me, bool meValid, uint64_t now) {
-    if ((GetAsyncKeyState(s.listKey) & 1) && !g_menuOpen) g_listShown = !g_listShown;
+    if ((GetAsyncKeyState(s.listKey) & 1) && !g_menuOpen && !g_typing) toggleList(now, "poll");
     if (g_sentHealth != INT32_MIN) g_maxHealth = std::max<int>(g_maxHealth, static_cast<int16_t>(g_sentHealth & 0xFFFF));
 
-    Vector3 mePos = meValid ? ENTITY::GET_ENTITY_COORDS(me, FALSE) : vec(0, 0, 0);
+    Vector3 mePos = meValid ? entity_view::coords(me, FALSE) : vec(0, 0, 0);
     // The players in our range (the game knows them), then the rest of the server's list as far ones.
     std::vector<roster::Entry> inRange;
     std::map<uint16_t, const Remote*> byId;
@@ -862,7 +878,7 @@ int draw(Ped me, bool meValid, uint64_t now) {
         if (rm.haveHealth) g_maxHealth = std::max<int>(g_maxHealth, rm.health);
         float dist = -1;
         if (rm.spawned && meValid) {
-            Vector3 pp = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+            Vector3 pp = entity_view::coords(rm.ped, FALSE);
             float dx = pp.x - mePos.x, dy = pp.y - mePos.y, dz = pp.z - mePos.z;
             dist = std::sqrt(dx * dx + dy * dy + dz * dz);
         }
@@ -882,7 +898,7 @@ int draw(Ped me, bool meValid, uint64_t now) {
     for (auto& [id, rm] : g_remotes) {
         if (!rm.spawned || rm.kind != ENTITY_PLAYER) continue;
         if (id != kMirrorId) ++shown;
-        Vector3 pp = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+        Vector3 pp = entity_view::coords(rm.ped, FALSE);
         float dx = pp.x - mePos.x, dy = pp.y - mePos.y;
         order.push_back({dx * dx + dy * dy, id});
     }
@@ -903,10 +919,10 @@ int draw(Ped me, bool meValid, uint64_t now) {
         if (!chatOn()) g_typing = false;
         // Closed when we leave the server or the world; the game gets no keys while it is open.
         if (g_myId < 0 || !meValid) g_typing = false;
-        else blockGameInput(VH_BLOCK_KEYBOARD);
+        else vimp::gamehost::input::Active::blockForFrame(vimp::gamehost::input::FrameBlock::keyboard);
     } else if (g_chatClosingKey || g_chatHoldFrames > 0) {
         // The Enter that sent (or the Esc that closed) is still down, or just went up: the game must not see it.
-        blockGameInput(VH_BLOCK_KEYBOARD);
+        vimp::gamehost::input::Active::blockForFrame(vimp::gamehost::input::FrameBlock::keyboard);
         // Missed the release (the window lost focus): let go once the key is up.
         if (g_chatClosingKey && !(GetAsyncKeyState(static_cast<int>(g_chatClosingKey)) & 0x8000) && !(GetKeyState(static_cast<int>(g_chatClosingKey)) & 0x8000)) {
             g_chatClosingKey = 0;
@@ -928,6 +944,7 @@ int draw(Ped me, bool meValid, uint64_t now) {
         kit::LostView lv;
         lv.server = g_cfg.server;
         lv.dropped = g_lost.dropped;
+        lv.chosen = g_leftByChoice;
         lv.left = g_lost.left(now, count);
         lv.frac = g_lost.frac(now, count);
         kit::lostBox(lv);

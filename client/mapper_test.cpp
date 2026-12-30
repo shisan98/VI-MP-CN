@@ -77,12 +77,19 @@ int main() {
     if (m.items.size() == 3) {
         check(m.items[0].model == 7093332492623251408ull && m.items[0].pos[0] == 10 && m.items[0].rot[2] == 90, "rmp: A line");
         check(m.items[1].model == 456 && !m.items[1].collision && m.items[1].lod == 80, "rmp: P line settings");
+        check(!m.items[0].exactPivot && m.items[1].exactPivot && !m.items[2].exactPivot, "rmp v3: only P uses the exact pivot");
         check(m.items[2].model == name64("prop_bench_01a") && m.items[2].rot[2] == 180, "rmp: R with 0 puts the same model");
     }
     if (m.hides.size() == 2) {
         check(m.hides[0].model == name64("prop_bin_01a") && m.hides[0].radius == 0.5f, "rmp: H line");
     }
     check(parseRmp("hello\nA 1 1 0 0 0 0 0 x\n").items.empty(), "rmp: no header, nothing");
+    const char* deck = "P 1 456 10 -20 -0.5 180 0 mapper_deck 1 0 145\n";
+    const auto v2 = parseRmp(std::string("MAPLOADER_WORLD 2\n") + deck);
+    const auto v3 = parseRmp(std::string("MAPLOADER_WORLD 3\n") + deck);
+    check(v2.items.size() == 1 && !v2.items[0].exactPivot, "rmp v2: keep the original spawn offset");
+    check(v3.items.size() == 1 && v3.items[0].exactPivot && v3.items[0].pos[2] == -0.5f,
+          "rmp v3: keep the exact pivot below water for a solid deck");
 
     // IMZ XML.
     const char* imz =
@@ -94,6 +101,7 @@ int main() {
     Map x = parse("maps/a.xml", imz);
     check(x.items.size() == 1 && x.vehicles == 1 && x.hides.size() == 1, "imz: one prop, one vehicle out, one hide");
     if (x.items.size() == 1) {
+        check(!x.items[0].exactPivot, "imz: keep the original spawn offset");
         check(x.items[0].model == 0x1F && x.items[0].rot[0] == 10 && x.items[0].rot[2] == 270, "imz: key and angles");
         check(!x.items[0].frozen && !x.items[0].invincible && x.items[0].collision, "imz: flags");
     }

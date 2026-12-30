@@ -254,8 +254,82 @@ void intervalTests() {
     CHECK(jitter::senderInterval(t.data(), t.size()) == 50);
 }
 
+// A sender whose game runs at `fps` (each frame up to `wobble` longer or shorter), sending as vimp.cpp does: every 33 ms,
+// at most one a frame. The share of our frames drawn past its newest pose, on a line of `oneWayMs` each way.
+// medianOf100: with the interval as it was taken before (the median gap, 100 ms at most).
+static double slowSenderStarved(double fps, double wobble, int oneWayMs, bool medianOf100, float* meanDelay) {
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> frame(1 - wobble, 1 + wobble);
+    std::uniform_int_distribution<int> jit(0, 20);
+    std::vector<std::pair<uint64_t, uint32_t>> sent;  // (arrives at, pose time)
+    double nextPose = 0;
+    for (double t = 0; t < 60000; t += 1000.0 / fps * frame(rng)) {
+        if (t < nextPose) continue;
+        nextPose = std::max(nextPose + 100.0 / 3, t + 100.0 / 6);
+        const uint64_t at = static_cast<uint64_t>(t);
+        sent.push_back({at + 2 * oneWayMs + jit(rng), static_cast<uint32_t>(at)});
+    }
+    Params k;
+    k.minMs = 70;
+    Lateness late;
+    Delay d;
+    std::vector<uint32_t> times;
+    size_t got = 0;
+    int frames = 0, starved = 0;
+    double delaySum = 0;
+    for (uint64_t now = 0; now < 60000; now += 16) {
+        while (got < sent.size() && sent[got].first <= now) {
+            if (times.empty() || sent[got].second > times.back()) {
+                times.push_back(sent[got].second);
+                late.add(static_cast<int32_t>(now - sent[got].second), now, k.window);
+            }
+            ++got;
+        }
+        if (now < 5000) continue;
+        const size_t n = std::min<size_t>(times.size(), 24);
+        const uint32_t* last = times.data() + times.size() - n;
+        k.intervalMs = jitter::senderInterval(last, n);
+        if (medianOf100) {
+            std::vector<int> gaps;
+            for (size_t i = n - 20; i < n; ++i) gaps.push_back(static_cast<int>(last[i] - last[i - 1]));
+            std::sort(gaps.begin(), gaps.end());
+            k.intervalMs = std::min(gaps[gaps.size() / 2], 100);
+        }
+        const float ms = d.step(static_cast<float>(late.target(k)), now, k);
+        ++frames;
+        delaySum += ms;
+        if (static_cast<double>(now) - ms > times.back()) ++starved;
+    }
+    *meanDelay = static_cast<float>(delaySum / frames);
+    return static_cast<double>(starved) / frames;
+}
+
+static void slowSenderTests() {
+    struct Sender { double fps, wobble; } senders[] = {{60, 0.05}, {35, 0.1}, {20, 0.3}, {15, 0.4}, {9, 0.3}, {6, 0.2}};
+    for (const Sender& s : senders) {
+        for (int oneWay : {10, 45}) {
+            float was = 0, is = 0;
+            const double before = slowSenderStarved(s.fps, s.wobble, oneWay, true, &was);
+            const double after = slowSenderStarved(s.fps, s.wobble, oneWay, false, &is);
+            std::printf("a sender at %.0f fps, %d ms each way: median %.1f %% past the newest pose (delay %.0f ms), now %.1f %% (%.0f ms)\n",
+                        s.fps, oneWay, before * 100, was, after * 100, is);
+            CHECK(after <= before);
+            CHECK(after < 0.01);
+            if (s.fps >= 60) CHECK(is < was + 5.f);  // a good sender is drawn where it was
+        }
+    }
+    float ms = 0;
+    CHECK(slowSenderStarved(6, 0.2, 10, true, &ms) > 0.1);  // what it was
+    // One pose lost in ten doubles a gap: the interval stays the sender's own.
+    std::vector<uint32_t> t;
+    for (uint32_t i = 0; i < 33; ++i)
+        if (i % 10 != 5) t.push_back(1000 + i * 33);
+    CHECK(jitter::senderInterval(t.data(), t.size()) == 33);
+}
+
 // jitter::Interval: the sender's pose interval from the gaps between its poses, and the delay it needs over a player's.
 static void gapTests() {
+    slowSenderTests();
     jitter::Params k;
     jitter::Interval player, person;
     for (int i = 0; i < 20; ++i) player.add(i % 2 ? 44 : 56);  // 20 Hz from a game at 45 fps
@@ -275,6 +349,22 @@ static void gapTests() {
     CHECK(slow.extraMs(k) == 200);  // capped
 }
 
+// Every sender of a crowded snapshot is measured, and one with several poses in it only once.
+static void newestTests() {
+    Newest n;
+    for (uint16_t net = 1; net <= 60; ++net) {
+        n.add(net);
+        n.add(net);
+    }
+    CHECK(n.ids.size() == 60 && n.ids.front() == 1 && n.ids.back() == 60);
+    n.add(33);
+    CHECK(n.ids.size() == 60);
+    n.clear();
+    CHECK(n.ids.empty());
+    n.add(33);
+    CHECK(n.ids.size() == 1 && n.ids[0] == 33);
+}
+
 int main() {
     intervalTests();
     gapTests();
@@ -283,6 +373,7 @@ int main() {
     sharedLatenessTests();
     delayTests();
     slewTests();
+    newestTests();
     networkTests();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;

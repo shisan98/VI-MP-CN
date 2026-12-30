@@ -15,16 +15,20 @@ What you need
 What is in this zip
 -------------------
   vimp.exe          the VI:MP window and command line (installs the client, hosts, starts the game connected)
-  vimp.asi          the VI:MP client, a ViceHook plugin loaded by the game
-  ViceHook.dll      ViceHook (MIT, https://github.com/ACDevkit/vicehook, branch larp-support), needed by vimp.asi
-  loader\           ViceHook's loader (xinput1_4.dll), only for game layers that load no mods by themselves,
+  vimp.dll          the VI:MP client, loaded into the game: the only file VI:MP puts in the mods folder
+  vimp.asi, ViceHook.dll   only for older VI:MP launchers and the macOS app, which ask for files of these names
+                    (vimp.asi is the same file as vimp.dll). This launcher does not use them
+  loader\           VI:MP's loader (xinput1_4.dll), only for game layers that load no mods by themselves,
                     such as VIctory forks (Raptor); vimp.exe puts it beside that layer's program
-  vimp.ini.example  client settings; copied to larp\mods\vimp.ini on the first install
+  nui-cef\          shows servers' pages with Chromium; VI:MP downloads the rest of it (190 MB) once, when it opens
+  vimp.ini.example  client settings; copied to %APPDATA%\ViMP\client\vimp.ini on the first install
   vimp-server.exe   the server (the window's "Host server" runs it for you)
   server.cfg.example  every server setting with its default, commented: copy it to server.cfg
   vimp-bot.exe      test players for a server
   server\           an example server.cfg with the default resources (player blips, admin commands, hardcap...)
-                    and two optional ones, off in server.cfg (a speedometer, and hello, an example)
+                    and three optional ones, off in server.cfg (a speedometer, hello, an example, and synctest);
+                    sync-test.cfg is a private server for checking with bots how other players look:
+                    https://github.com/VI-MP/VI-MP/blob/develop/docs/SYNC-TESTING.md
   licenses\, LICENSE, THIRD_PARTY.md   licences
 
 Play (join a friend's server)
@@ -34,9 +38,9 @@ Play (join a friend's server)
 3. The first time, a quick setup asks which build you play with (larp, VIctory or Darner), its folder,
    the game exe if the build does not know it, and your player name, with a tick on each one it finds.
    (Later: Settings > Run quick setup, or set the same fields in Settings and Save.)
-   The window then copies ViceHook.dll and vimp.asi into larp\mods by itself (and vimp.ini the first time),
-   and updates them when this zip has newer ones. The footer shows their state. Close the game first
-   if it is open, or it cannot replace them.
+   The window then copies vimp.dll into larp\mods by itself, and updates it when
+   this zip has a newer one. The footer shows its state. Close the game first
+   if it is open, or it cannot replace it.
 4. Type the host's address (IP:7788, or just the IP) in "Direct connect" and press Enter, or select the
    server in the list. If the server is locked, type its password in the box that appears. Press Connect.
 
@@ -46,19 +50,21 @@ Same from a terminal:
     vimp play 203.0.113.10:7788      (add --password P for a locked server)
 
 By default you start in online freeroam from a new game with its prologue ended: no story, the same
-for everyone, at the server's spawn point (the prologue locks the pause map, though). VI:MP uses a data
+for everyone, at the server's spawn point (M opens the full map). VI:MP uses a data
 folder of its own (larp\vimp\<name>\data, or %LOCALAPPDATA%\ViMP\<layer>\<name>\data for VIctory,
 Darner and a layer built from its source), cleared of saves before each start: your story save is not
 touched. Use --save for freeroam from your own save (past the prologue the map opens, but the story's
 texts and objectives come with it), --story to play your story.
-The world has only players by default (no ambient people or traffic, which each game would make on
-its own): players_only=0 in vimp.ini brings them back.
+The world has only players by default. A server brings the game's own people and traffic with
+vimp_npc_dense and vimp_traffic_dense (0 to 100) in its server.cfg, and makes them the same for every
+player with vimp_worldsync "on".
 
 Admin commands (the example server.cfg has the lines that give them to you, commented out):
   /players, /tp <id or name>, /bring <id or name>, /announce <text>, /kick, /ban, /unban, /banlist
 
 In game:
-  F2   settings menu (interface, chat, voice; changes are saved to vimp.ini at once)
+  F2   the launcher, inside the game: servers, resources, settings (Esc or F2 closes it)
+  Shift+F2  quick settings menu (interface, chat, voice; changes are saved to vimp.ini at once)
   F3   show/hide the player list
   Enter  text chat (Enter sends, Esc closes)
   N    hold to talk (voice chat; or "Open microphone" in F2). Bottom right shows TALKING, your mic level
@@ -67,7 +73,7 @@ In game:
   G    get in a car as a passenger
   F8   the console
   F11  show/hide the debug panel, once "Debug panel" is turned on in F2 (off by default)
-Client settings: larp\mods\vimp.ini (also in the window's Settings, which a running game picks up).
+Client settings: %APPDATA%\ViMP\client\vimp.ini, with the client's logs beside it (also in the window's Settings, which a running game picks up).
 To take the client out of larp:  vimp remove
 
 Updates

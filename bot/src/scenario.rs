@@ -79,7 +79,7 @@ impl Net {
     }
 }
 
-fn find(cl: &Client, target: &str) -> Option<(u16, Pose)> {
+pub(crate) fn find(cl: &Client, target: &str) -> Option<(u16, Pose)> {
     cl.remotes.iter().find_map(|(&id, r)| {
         let name = r.nodes.get(&NODE_IDENTITY).map(|(_, d)| String::from_utf8_lossy(d).to_string())?;
         if name != target {

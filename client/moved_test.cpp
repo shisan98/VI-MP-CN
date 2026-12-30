@@ -28,6 +28,21 @@ struct Obj {
 };
 
 int main() {
+    {  // W4: a rocket breaks 40 things at once; all are told, and never more than the server takes (8 a second, 16 at once)
+        Pace p;
+        int left = 40;
+        float server = 16;
+        for (uint64_t now = 1000; now < 9000 && left; now += 500) {
+            if (now > 1000) server = std::fmin(16.f, server + 4.f);
+            while (left && p.take(now)) {
+                --left;
+                CHECK(server >= 1.f);
+                server -= 1.f;
+            }
+            if (now == 1000) CHECK(left == 28);
+        }
+        CHECK(left == 0);
+    }
     Msg m;
     m.model = 0x01020304;
     m.home[0] = 1, m.pos[1] = -2, m.rot[2] = 0.5f;
@@ -102,6 +117,19 @@ int main() {
     }
     const Params k;
     CHECK(ourDoing(k, true, 6, 20) && !ourDoing(k, true, 6, 5) && !ourDoing(k, false, 6, 20) && ourDoing(k, false, 1, 1e9f));
+
+    {  // Whose explosion or shot moves it
+        Causes c;
+        const float mine[3] = {0, 0, 0}, his[3] = {30, 0, 0}, near[3] = {5, 0, 0}, between[3] = {21, 0, 0}, far[3] = {12, 0, 0};
+        CHECK(c.of(near, 1000) == Whose::Nobodys);
+        c.add(mine, kBlastM, kBlastMs, true, 1000);
+        c.add(his, kBlastM, kBlastMs, false, 1000);
+        CHECK(c.of(near, 1000) == Whose::Ours && c.of(between, 1000) == Whose::Theirs && c.of(far, 1000) == Whose::Nobodys);
+        c.add(near, kShotM, kShotMs, false, 1200);  // his bullet, right at it
+        CHECK(c.of(near, 1300) == Whose::Theirs && c.of(near, 1900) == Whose::Ours && c.of(near, 2500) == Whose::Nobodys);
+        for (int i = 0; i < 200; ++i) c.add(mine, kShotM, kShotMs, true, 3000);
+        CHECK(c.all.size() == 64);
+    }
 
     std::printf("moved_test: %d checks, %d failed\n", checks, failed);
     return failed != 0;

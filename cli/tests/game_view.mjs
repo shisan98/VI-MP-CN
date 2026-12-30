@@ -236,3 +236,43 @@ test('a throwing frame callback releases the buffer and stops capture exactly on
     assert.ok(view.texture.deleted);
     assert.equal(f.sent.length, 1);
 });
+
+test('a CEF page pulls from its own origin with the browser\'s own fetch, and asks again after an empty reply', async () => {
+    const f = fixture();
+    const asked = [], replies = [
+        { status: 204 },
+        { status: 200, headers: new Map([['X-Vimp-View', '2x1']]), arrayBuffer: async () => new ArrayBuffer(8) },
+        { status: 503, text: async () => 'no renderer' },
+    ];
+    const window = Object.assign(new EventTarget(), {
+        location: { origin: 'https://cfx-nui-phone' },
+        async fetch(url, options) { asked.push([url, options.method]); return replies.shift(); },
+    });
+    let timer;
+    runInNewContext(source, {
+        window, console, crypto, performance: { now: () => 0 },
+        setTimeout(fn) { timer = fn; return 1; }, clearTimeout() { timer = null; },
+    });
+    window.fetch = () => assert.fail('a page replaced fetch');
+    let frames = 0, message;
+    const view = window.Vimp.createGameTexture(f.gl, { onFrame: () => frames++, onError: e => { message = e.message; } });
+    for (const wanted of [0, 1, 1]) {
+        timer();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(frames, wanted);
+    }
+    assert.equal(message, 'no renderer');
+    assert.ok(view.texture.deleted);
+    assert.equal(asked.length, 3);
+    for (const [url, method] of asked) {
+        assert.match(url, /^\/__vimp\/view\?vimp:view:[a-f0-9]{32}:30$/);
+        assert.equal(method, 'POST');
+    }
+});
+
+test('a page with neither browser behind it says so', () => {
+    const f = fixture();
+    const window = Object.assign(new EventTarget(), { location: { origin: 'http://personal.localhost' }, fetch() {} });
+    runInNewContext(source, { window, console });
+    assert.throws(() => window.Vimp.createGameTexture(f.gl), /unavailable/);
+});

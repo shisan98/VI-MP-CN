@@ -28,6 +28,9 @@ namespace pagetex {
 constexpr uint32_t kMinSide = 16, kMaxSide = 4096;
 // Rectangles at once, each with textures of its own size (a phone, an ATM, the televisions near the player).
 constexpr int kSlots = 4;
+// After those, one for each DUI (CreateDui, dui_surface.h): its picture comes from a browser of its own with feed(), so
+// nothing is left out of the pages over the screen, and SetVimpPageTexture's slots stay free.
+constexpr int kDuiSlots = 8, kAllSlots = kSlots + kDuiSlots;
 
 // What a script asked for: a rectangle in fractions of the page, and the size of the textures that get it.
 struct Ask {
@@ -63,7 +66,7 @@ void scale(const uint8_t* page, size_t stride, const nuisurf::Rect& src, uint32_
 
 // ---- the running part (page_texture.cpp) ----------------------------------------------------------------------
 // On the script thread. False and `why` when the game's lists cannot be hooked, or another slot has textures of that
-// size. `slot` is 0 to kSlots - 1; without it, slot 0.
+// size. `slot` is 0 to kAllSlots - 1; without it, slot 0.
 bool set(int slot, const Ask& a, std::string& why);
 bool set(const Ask& a, std::string& why);
 // Copies a second into a texture the game only reads (default 30; tuning while this is tried in the game).
@@ -71,12 +74,12 @@ void setRate(int slot, uint32_t perSecond);
 void setRate(uint32_t perSecond);
 // The texture is forgotten here (and its reference dropped): the script frees it after this.
 void clear(int slot);
-void clear();  // every slot
+void clear();  // every slot of the pages
 // Paused: the rectangle is drawn over the screen again and no new picture goes into the texture, which stays known,
 // so resuming needs no new render of it. For a screen that is always on (a television) while another page of the
 // resource is in front, where the left-out rectangle would cut a hole in that page.
 void pause(int slot, bool paused);
-void pause(bool paused);  // every slot
+void pause(bool paused);  // every slot of the pages
 // Textures written since set() (a script can tell that its screen shows the page).
 uint32_t copies(int slot);
 uint32_t copies();  // slot 0
@@ -90,8 +93,15 @@ uint32_t epoch();
 int holes(uint32_t w, uint32_t h, nuisurf::Rect* out);
 bool hole(uint32_t w, uint32_t h, nuisurf::Rect& out);
 void picture(const uint8_t* page, uint32_t w, uint32_t h, const nuisurf::Rect& dirty);
+// A new picture of a DUI's slot (BGRA, w x h, rows one after another), from any one thread. A slot that is off takes
+// nothing: after set(), the picture is to be given again.
+void feed(int slot, const uint8_t* bits, uint32_t w, uint32_t h);
 
-// vimp.asi is being unloaded: every method of ours is taken out of the tables again.
+// vimp.dll is being unloaded: every method of ours is taken out of the tables again.
 void stop();
+
+#ifdef VIMP_NUI_TEST
+uint32_t pixelForTest(int slot, uint32_t x, uint32_t y);  // of the picture waiting for the textures; 0 without one
+#endif
 
 }  // namespace pagetex

@@ -14,6 +14,8 @@ namespace script_guard {
 
 constexpr size_t kMaxResourceName = 64;
 constexpr size_t kMaxFilePath = 260;
+// The page VI:MP itself shows presentCard's cards in (joincard.h): no resource of a server may take its name.
+constexpr std::string_view kJoinCardPage = "vimp-join-card";
 
 // A name Windows keeps for a device (CON, NUL, COM1...), alone or before an extension ("nul.txt").
 inline bool isReservedDeviceName(std::string_view s) {
@@ -35,12 +37,17 @@ inline bool isReservedDeviceName(std::string_view s) {
     return false;
 }
 
-// A resource name: 1 to 64 of [A-Za-z0-9_-], and not a device name.
+// A resource name: 1 to 64 of [A-Za-z0-9_-], not a device name, and not our own page's.
 inline bool validResourceName(std::string_view s) {
     if (s.empty() || s.size() > kMaxResourceName) return false;
     for (char c : s) {
         bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
         if (!ok) return false;
+    }
+    if (s.size() == kJoinCardPage.size()) {
+        bool ours = true;
+        for (size_t i = 0; i < s.size(); ++i) ours = ours && tolower(static_cast<unsigned char>(s[i])) == kJoinCardPage[i];
+        if (ours) return false;
     }
     return !isReservedDeviceName(s);
 }
@@ -96,13 +103,12 @@ inline bool pathInside(const std::filesystem::path& base, const std::filesystem:
     return *rel.begin() != "..";
 }
 
-// The blob kinds the script host handles (proto/src/blob.rs): FILE, EVENT, START, STOP, STATE, CONVAR.
+// The blob kinds the script host handles (proto/src/blob.rs): FILE, EVENT, START, STOP, STATE, CONVAR,
+// HELLO_LATENT and LATENT (scripts.cpp puts a latent event's pieces back together), FILE_REF, FILE_KEY,
+// HELLO_SEAL..FILE_SEALED.
 inline bool isScriptBlob(uint8_t kind) {
-    return (kind >= 2 && kind <= 7) || kind == 33 || kind == 35 || (kind >= 61 && kind <= 63);  // FILE_REF, FILE_KEY, HELLO_SEAL..FILE_SEALED
+    return (kind >= 2 && kind <= 7) || kind == 14 || kind == 15 || kind == 33 || kind == 35 || (kind >= 61 && kind <= 63);
 }
-
-// Whether the script host takes a blob: never while scripts are off (scripts=0 in vimp.ini).
-inline bool acceptBlob(uint8_t kind, bool scriptsEnabled) { return scriptsEnabled && isScriptBlob(kind); }
 
 // ---- how much of the server's files the client keeps (KIND_FILE) ----
 // One file is at most a blob (4 MB, proto/src/blob.rs). Without these a server could send files, under

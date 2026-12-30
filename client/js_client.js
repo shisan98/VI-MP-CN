@@ -145,6 +145,7 @@
 		utf8,
 		text,
 		bytes: (b) => b.slice(),
+		builtins: (g) => ({ Array: g.Array, Object: g.Object, Promise: g.Promise, Error: g.Error }),
 		globals(res, g) {
 			res.timers = new Map();
 			const add = (fn, ms, args, every) => {

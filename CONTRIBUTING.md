@@ -17,7 +17,8 @@ rules, plus the technical ones in [AGENTS.md](AGENTS.md).
 
 | You want to... | Do this |
 |---|---|
-| Report a bug | Open an [issue](https://github.com/VI-MP/VI-MP/issues/new/choose) with your VI:MP version, your game layer and `vimp.log` |
+| Report a bug | Open an [issue](https://github.com/VI-MP/VI-MP/issues/new/choose) with your VI:MP version, your game layer and the log lines around it, without private data |
+| Test how other players look in the game | No code needed: [docs/SYNC-TESTING.md](docs/SYNC-TESTING.md) has rounds with bots on your own PC, and how to send what you saw without private data. One round is already useful |
 | Suggest something | Open an issue, or talk it over on [Discord](https://discord.gg/PAAVfqVw6M) first |
 | Report a security problem | **Not** in a public issue: follow [docs/SECURITY.md](docs/SECURITY.md) |
 | Translate the launcher | One JSON file: [docs/TRANSLATING.md](docs/TRANSLATING.md) |
@@ -86,6 +87,12 @@ The submodule (`server-data`) comes first: the server's tests read it and fail w
 request runs the Linux tests and the launcher's on Windows by itself; nothing runs the game, so write in the pull
 request what you tested there.
 
+A change to the sync is also checked with bots ([docs/SYNC-TESTING.md](docs/SYNC-TESTING.md)):
+
+- **Without the game:** `vimp-bot --synctest --check` against a private `vimp-server --max 64` must pass every lane.
+- **In the game:** watch the rounds of the IDs you changed, before and after the change, and say in the pull request
+  what you saw and how many times. If you cannot, say so: someone else can run the same rounds.
+
 ## New options and switches
 
 Everything new goes in **on by default**, even while it is still a test, with **no switch** to turn it on or
@@ -123,7 +130,7 @@ AI-written pull requests are welcome and held to the same bar as any other. If y
 - You are the author. Read the diff before you open the pull request, and be ready to explain it.
 - Say what was really tested. "It compiles" and "I played it for ten minutes with a friend" are both fine answers;
   a claim that was never checked is not.
-- Game natives, hashes and addresses are never guessed: they are checked against ViceHook's `natives.h` or
+- Game natives, hashes and addresses are never guessed: they are checked against `client/host/natives.h` or
   [docs/ENGINE-ADDRESSES.md](docs/ENGINE-ADDRESSES.md).
 - To turn what a script of yours found out about natives into notes on vimp.app/natives, use the `/vimp` skill from
   [VI-MP/natives](https://github.com/VI-MP/natives#contribute-what-you-found) (other agents follow its `SKILL.md`).

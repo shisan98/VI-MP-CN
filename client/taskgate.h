@@ -24,4 +24,23 @@ const char* block(Ask ask, bool fallOk = false) {
     return nullptr;
 }
 
+// A fighting copy may start to get up with nothing that put it down: at one same place in 3 of 4 runs, 3 s after it was let
+// go of from a hold (its reaction 0xE99AA567), and then for 3.1 to 4.3 s. Its player ran 2 m off meanwhile, and the next
+// blow was not seen (2026-12-23). Its player is on its feet, so it is cut, but only for something to do: its player goes, or
+// a blow of theirs is due. The get-ups of our own player, after a ragdoll, took 1.5 s (3.3 at most) and are not looked at.
+struct UpCut {
+    static constexpr unsigned long long kMs = 300;     // half of those with nothing before them last 120 ms
+    static constexpr unsigned long long kAgainMs = 1000;
+    static constexpr float kGoesMps = 1.0f;
+    unsigned long long since = 0, seenAt = 0, cutAt = 0;
+    // Every frame it is getting up. `upright`: it fights and its player is on its feet.
+    bool due(bool upright, float playerMps, bool blowDue, unsigned long long now) {
+        if (!since || now - seenAt > 100) since = now;
+        seenAt = now;
+        if (!upright || now - since < kMs || (cutAt && now - cutAt < kAgainMs) || !(blowDue || playerMps >= kGoesMps)) return false;
+        cutAt = now;
+        return true;
+    }
+};
+
 }  // namespace taskgate

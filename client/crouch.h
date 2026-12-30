@@ -1,7 +1,7 @@
 // Crouching told by the crouch button (Toggle) and checked by how far the head is below where it stands (Head), with no
 // game: the game side (the button's taps, reading the head bone) is vimp.cpp's duckWatch; crouch_test.exe checks this.
 //
-// Why: the two natives ViceHook's table names for it do not tell it in this build, and rage.tools names both
+// Why: the two natives the NativeDB's table names for it do not tell it in this build, and rage.tools names both
 // otherwise. Read from the exe (2026-12-16, again 2026-12-18): GET_PED_CROUCH_MOVEMENT (0x294D59B6750719B8) takes the
 // ped as its SECOND argument and returns an index, -1 when the ped is in none; rage.tools reads it as
 // _GET_PED_CURRENT_FORMATION_INDEX (the ped's slot in the first argument's group). IS_PED_DUCKING
@@ -18,7 +18,7 @@
 
 namespace crouch {
 
-constexpr float kDropOn = 0.28f;    // m below standing: crouched (duck_drop_m)
+constexpr float kDropOn = 0.28f;    // m below standing: crouched
 constexpr float kDropOff = 0.15f;   // m below standing: up again
 constexpr uint64_t kHoldMs = 150;   // held this long before it counts (a stumble, a landing)
 constexpr float kMinOff = 0.15f;    // an offset outside these is a bad read (no head bone, a ragdoll)
@@ -26,6 +26,7 @@ constexpr float kMaxOff = 1.6f;
 constexpr float kSettle = 0.002f;   // how fast the standing height comes down a frame while standing
 constexpr float kRiseCap = 0.10f;
 constexpr uint64_t kRiseMs = 3000;
+constexpr int kTaskTries = 3;  // the crouch task is given up for a body once this many tries did not lower its head
 
 enum class Evidence { pending, lowered, unchanged };
 
@@ -49,6 +50,51 @@ struct Verify {
     }
 };
 
+// A crouched copy the game stood up by itself (its aiming code did, 2-3 s into shooting: animsync.h). Asked every frame
+// while the copy should be crouched; true when the crouch has to be given again: two readings in a row, kHoldEveryMs
+// apart, with the head back within 0.10 m of its standing height. A head it cannot read, or one in between (a crouched
+// aim lifts it some), never asks for it, and it is not asked twice within kHoldAgainMs.
+constexpr uint64_t kHoldEveryMs = 250;
+constexpr uint64_t kHoldAgainMs = 1500;
+
+struct Hold {
+    Verify reads;
+    uint64_t next = 0;
+
+    // The crouch was just given: it gets kHoldAgainMs to go down.
+    void given(uint64_t now) {
+        reads = {};
+        next = now + kHoldAgainMs;
+    }
+    bool due(uint64_t now) const { return next && now >= next; }
+    // stand: the head's height before the crouch, 0 unknown.
+    bool step(bool known, float stand, float head, uint64_t now) {
+        next = now + kHoldEveryMs;
+        if (reads.step(known, stand, head) != Evidence::unchanged) return false;
+        given(now);
+        return true;
+    }
+};
+
+// A crouched copy with an aim. Seen in the game (24-12, config flag 123 on all along): each time an aim order takes the
+// place of another, or ends, the game stands the copy up about 0.3 s later, and it took 1 to 2 s until Hold saw it and it
+// was down again. Given again every 100 ms, the crouch held: its head stayed within 0.28 m of the ped, 0.63 before. So
+// that is done while it aims and for a second after.
+constexpr uint64_t kKeepEveryMs = 100;
+constexpr uint64_t kKeepAfterMs = 1000;
+
+struct Keep {
+    uint64_t next = 0, until = 0;
+
+    // Every frame while the copy should be crouched; true: give the crouch again.
+    bool due(bool aims, uint64_t now) {
+        if (aims) until = now + kKeepAfterMs;
+        if (now >= until || now < next) return false;
+        next = now + kKeepEveryMs;
+        return true;
+    }
+};
+
 struct Head {
     float stand = 0;      // the head's height over the ped's position, standing
     bool have = false;    // stand is known
@@ -62,7 +108,7 @@ struct Head {
     void reset() { *this = Head{}; }
 
     // offset: the head bone's height over the ped's position this frame; onFoot: walking, standing or running (not in a
-    // vehicle, jumping, falling, climbing, swimming or ragdoll). dropOn: duck_drop_m. Returns whether it crouches.
+    // vehicle, jumping, falling, climbing, swimming or ragdoll). dropOn: how far below counts. Returns whether it crouches.
     bool step(float offset, bool onFoot, uint64_t now, float dropOn = kDropOn) {
         upright = false;
         if (!onFoot || offset < kMinOff || offset > kMaxOff) {

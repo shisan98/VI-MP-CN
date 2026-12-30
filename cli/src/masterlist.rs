@@ -36,6 +36,8 @@ pub struct Listed {
 #[derive(Default, Clone)]
 pub struct Public {
     pub servers: Vec<Listed>,
+    /// How many people have VI:MP open, when the last list said so.
+    pub online: Option<u32>,
     /// When the last try ended (None: not tried yet).
     pub at: Option<Instant>,
     /// Why the last try failed (the list above is then the one before, if any).
@@ -47,8 +49,8 @@ pub fn url(configured: Option<String>) -> String {
     configured.map(|u| u.trim().to_string()).filter(|u| !u.is_empty()).unwrap_or_else(|| URL.to_string())
 }
 
-/// Downloads and reads the list (6 s at most).
-pub fn fetch(url: &str) -> Result<Vec<Listed>, String> {
+/// Downloads and reads the list (6 s at most), and how many people are online when it says so.
+pub fn fetch(url: &str) -> Result<(Vec<Listed>, Option<u32>), String> {
     let out = update::tool("curl")
         .args(["-fsSL", "--proto", "=https,file", "--max-time", "12", "--retry", "1", "--retry-delay", "1", "-A"])
         .arg(format!("VI-MP-launcher/{}", update::current()))
@@ -59,7 +61,14 @@ pub fn fetch(url: &str) -> Result<Vec<Listed>, String> {
         let err = String::from_utf8_lossy(&out.stderr).trim().trim_start_matches("curl: ").to_string();
         return Err(if err.is_empty() { "no answer".into() } else { err });
     }
-    parse(&String::from_utf8_lossy(&out.stdout))
+    let text = String::from_utf8_lossy(&out.stdout);
+    Ok((parse(&text)?, online(&text)))
+}
+
+/// `"online"` beside the servers: how many people have VI:MP open (online.rs). None when the list does not say.
+fn online(text: &str) -> Option<u32> {
+    let n = Json::parse(text.trim_start_matches('\u{feff}'))?.num("online")?;
+    (n.is_finite() && n >= 0.0 && n.fract() == 0.0).then_some(n.min(u32::MAX as f64) as u32)
 }
 
 /// `{"servers":[...]}` (or a bare array) into the servers it lists.
@@ -131,6 +140,15 @@ mod tests {
         assert_eq!((l[1].addr.as_str(), l[1].name.as_str(), l[1].max, l[1].locked), ("198.51.100.2:30120", "198.51.100.2:30120", 0, false));
         assert!(parse("<html>").is_err());
         assert!(parse(r#"{"error":"down"}"#).is_err());
+    }
+
+    #[test]
+    fn reads_who_is_online() {
+        assert_eq!(online(r#"{"servers":[],"online":1234}"#), Some(1234));
+        // An older list, one that does not know yet, and nonsense.
+        for t in [r#"{"servers":[]}"#, r#"{"servers":[],"online":null}"#, r#"{"online":-1}"#, r#"{"online":1.5}"#, "[]", "<html>"] {
+            assert_eq!(online(t), None, "{t}");
+        }
     }
 
     #[test]

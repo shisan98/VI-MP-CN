@@ -107,7 +107,7 @@ available, Lua line and client/server side, not source text, command/export lite
   Exports with the same name in different resources and commands on different sides are not collisions.
 - **Error:** ambiguous case in package paths (e.g. two files differing only by case), invalid/outside package
   paths, a missing script in a resolved server-side include, or a client-side `@resource/file` include that
-  the current runtime will not package. Errors fail the check; advisories do not.
+  the other resource does not send to players. Errors fail the check; advisories do not.
 
 This is a conservative scan of simple Lua literals and manifest metadata, not a Luacheck replacement or a
 compatibility verdict. Dynamic names and expressions remain unknown. Non-Lua, external, oversized
@@ -212,11 +212,14 @@ The settings most servers touch (all of them, with defaults, are in
 | `sets gametype` | none | The mode the launcher shows, when it is not one of those three: shown as written (for example `Survival`). A server that says neither is listed as freeroam |
 | `sets mapname` | none | Map name for server panels. Server resources can update this and the mode with [browser label natives](RESOURCES.md#server-browser-labels) |
 | `vimp_pvp` | `on` | `on`, `opt-in` (`/pvp`), `teams` (`/team N`) or `off` |
-| `vimp_world_mode` | `empty` | `empty`: players only; `local`: each game keeps its own people and traffic |
+| `vimp_worldsync` | `off` | The game's own people, traffic, parked cars and trains. `on`: shared, every player sees the same ones; `off`: each player has their own, which the others do not see |
+| `vimp_npc_dense` | `0`; `50` with `vimp_worldsync` on | How many people: 0 none, 100 the game's usual number |
+| `vimp_traffic_dense` | `0`; `50` with `vimp_worldsync` on | The same for traffic: moving and parked cars |
 | `vimp_spawn` | the game's start | Where players start: `x,y,z[,heading]` |
-| `vimp_big_map_key` | none | The key that opens the game's full map for every player, also in freeroam with no save (`M`). Game 1.0.2.1 only; a key a player set in `vimp.ini` stays theirs |
-| `vimp_map_reveal` | not set: each player's own `map_reveal` | `on` lifts the fog over the whole map for every player; `off` keeps it for every player, even one who lifted it in `vimp.ini`. Game 1.0.2.1 only |
+| `vimp_big_map_key` | not set: `M` | The key that opens and closes the game's full map in freeroam. `none` leaves M to your resources. Game 1.0.2.1 only; a key other than M that a player chose stays theirs |
+| `vimp_map_reveal` | not set: lifted in a new game | `on` lifts the fog over the whole map for every player, also over their own save; `off` keeps it for every player. Game 1.0.2.1 only |
 | `vimp_range` | `300` | Metres within which players see each other (50 to 1000) |
+| `vimp_aircraft_range` | `1500` | Metres within which a plane or a helicopter with a pilot is seen, with everyone in it (50 to 2400; never less than `vimp_range`) |
 | `vimp_tick_hz` | `20` | Snapshots a second (10 to 128) |
 | `setr vimp_pose_hz` | `20` | Only for clients before 0.3.3: poses a second they send. Newer clients always send 30 |
 | `setr vimp_error_blend_ms` | `200` | A late pose's step is eased out over this many ms instead of being followed at once; `0` follows it at once, as before ([sync rates](SERVER-API.md#sync-rates)) |
@@ -228,8 +231,6 @@ The settings most servers touch (all of them, with defaults, are in
 | `vimp_db` | `vimp.db` | Where resources keep their data (SQLite; for MariaDB or MySQL see [RESOURCES.md](RESOURCES.md)) |
 | `vimp_db_strict` | `1` | Keeps a resource's SQL inside the database: no other files (`ATTACH`, `VACUUM`), no `load_extension`, no `vimp_kvp`. Resources still share all their tables. `0` only for a resource that needs it |
 | `vimp_server_keys` | `1` | Players with per-server keys keep their license and cannot be impersonated with a key taken elsewhere ([SERVER-KEYS.md](SERVER-KEYS.md)) |
-| `vimp_js` | `0` | `1` runs the resources' server JavaScript, in the Node.js of the `node` folder beside `vimp-server` ([JAVASCRIPT.md](JAVASCRIPT.md)) |
-| `vimp_csharp` | `0` | `1` runs the resources' server C#, in the .NET of the `dotnet` folder beside `vimp-server`, with the C# host of its `cs` folder ([CSHARP.md](CSHARP.md)) |
 
 VI:MP itself gives players no commands to make cars or teleport, and the `empty` world has no traffic: a freeroam
 server that wants them adds a resource (`CreateVehicle`, `SetEntityCoords`), for example the trainer, `vimp-trainer`.
@@ -292,38 +293,56 @@ who changed PC: see [SERVER-KEYS.md](SERVER-KEYS.md).
 `rateLimiter_netEventFlood_*`, `rateLimiter_netEventSize_*`). Raise them only if one of your resources really sends
 that much: see [SERVER-API.md](SERVER-API.md#networking-transport-rate-limits--logging).
 
-**Modified games.** For now the server puts nobody out for their game files: it writes to its log what it would
-refuse (`integrity: <player> would be refused: ...`) and the player stays. The check of 0.3.3 put out players
-whose game was clean, so it only watches until every game build is known to pass. What follows is what it checks
-and what the lists do to that log line.
-
-The server checks the program files of every player's game: VI:MP's own files must be the
-ones of the release the player has, no other `.asi`, `.dll` or `.exe` may be in the game's mods folder, and no
-unsigned DLL may be loaded into the game from outside the folders of its game layer (larp, VODKA...). A player who fails is put out with a text that
-names the files, and the server's log has an `integrity:` line for every player. There is nothing to turn on. Two
-lists tune it:
+**Modified games.** The server checks the program files of every player's game: VI:MP's own files must be the ones of
+the release the player has, no other `.asi`, `.dll` or `.exe` may be in the game's mods folder, no other `.asi` may
+be loaded from the folders of its game layer (larp, VODKA...), and no unsigned DLL may be loaded into the game from
+outside those folders. A player who fails is put out, with a text that names
+the files. That is the default; to change it:
 
 ```
+# true: mods and trainers are allowed. The player stays, and the server's log names the files. Default: false.
+set vimp_allow_mods true
 # Files this server takes besides VI:MP's own: SHA-256 hashes (64 hex digits) or file names.
 set vimp_allowed_files "mymenu.asi 3f5a...e1"
 # Files this server never takes, wherever they are loaded from.
 set vimp_blocked_files "trainer.asi"
 ```
 
-A name is easy to fake by renaming a file; a hash is not. To let in a build of VI:MP of your own (not a published
-release), allow its three files: `set vimp_allowed_files "vimp.asi ViceHook.dll xinput1_4.dll"`, or better their
-hashes. The server asks GitHub once for each release's `SHA256SUMS.txt`; a server without a way out can have
-that file as `client-hashes/<version>.txt` beside server.cfg. Players on the server's own machine are never put
-out (the log says what would have been refused).
+Every player gets an `integrity:` line in the server's log, in both cases (`refused`, or `would be refused` where
+mods are allowed). A player's overlay or graphics mod that is not signed is refused too: `vimp_allowed_files` is where
+you let that one file in and keep the rest out. A name is easy to fake by renaming a file; a hash is
+not (the log shows its first 12 digits; `Get-FileHash <file>` in PowerShell gives all of it). The `ok` lines also name
+the unsigned files of the game layer's own folders, which are not judged, in case you want to block one.
+
+Before it starts the game, the launcher asks the server what it allows (`allowMods` and `allowedFiles` in
+`/info.json`) and sets the rest of the player's `mods` aside until the game closes. With `vimp_allow_mods true` the mods
+stay. With `vimp_allowed_files` the files named there stay, with the settings beside them (`mymenu.ini` for
+`mymenu.asi`), and folders go aside. A server that does not answer, or is older than this, is taken as one that allows
+none. Another multiplayer's client (AmericasM, SixM) and another mod's `ViceHook.dll` always go aside: they cannot
+share a game with VI:MP, so a mod that needs `ViceHook.dll` does not work with it even where mods are allowed. Both
+settings are public: anyone who asks the server can read them.
+
+While mods are not allowed:
+
+- A game that sends no report within 2 minutes is put out, whatever version it says it is. So are test bots
+  (`vimp-bot`) that join from another machine.
+- A trainer put in mods or loaded in the middle of a session is found within a few seconds (about 30 with clients up
+  to 0.3.10-beta.2).
+- Players on the server's own machine are never put out (the log says what would have been refused). Behind a tunnel
+  that hands every player over from the server's own machine, that is everyone: nobody is put out there.
+
+VI:MP's own files are known from the `SHA256SUMS.txt` of the player's release, asked once of GitHub (or of
+updates.vimp.app when GitHub does not have it). A server without a way out can have that file as
+`client-hashes/<version>.txt` beside server.cfg. While it cannot be had, VI:MP's own files go unchecked, the rest is
+checked, and the server asks again every 2 minutes. To let in a build of VI:MP of your own (not a published release),
+put its hashes in `client-hashes/<version>.txt`, or allow its files with `vimp_allowed_files`.
 
 The client of 0.3.3 cannot tell its layer's own DLLs (larp and VODKA load the game itself as DLLs from their cache)
-from one loaded from elsewhere, so the server only writes that client's unsigned DLLs to the log (`not judged`)
-instead of putting the player out, as the server of 0.3.3 did. That client only gets in when
-`vimp_min_client_version` was lowered.
+from one loaded from elsewhere, so that client's unsigned DLLs are only written to the log (`not judged`). It only
+gets in when `vimp_min_client_version` was lowered.
 
-Keep `vimp_min_client_version` at its default (`server`): a game older than this check cannot report its files and
-is let in without it, so a server that lowers the minimum lets players skip the check by joining with an old
-version.
+Keep `vimp_min_client_version` at its default (`server`): a game older than this check cannot report its files. It
+is put out after 2 minutes; where mods are allowed it stays, without a line in the log.
 
 This catches players who drop a trainer into the game or run a changed client without more effort. It cannot
 catch someone who changes the client to lie about its files, so keep the rules that matter on the server: ACE for
@@ -386,22 +405,19 @@ scripts: keep secrets in server scripts, which never leave your machine.
 ### JavaScript and C# resources
 
 Most resources are Lua, which needs nothing. A resource can also have JavaScript or C# (see
-[RESOURCES.md](RESOURCES.md#lua-javascript-and-c)); both are off until you turn them on:
+[RESOURCES.md](RESOURCES.md#lua-javascript-and-c)). The server runs them as soon as it has their runtimes:
 
 1. **Get the runtimes.** Download `VI-MP-runtimes-v<version>-x64.zip` from the same release page as VI:MP and
    extract it into the server's VI:MP folder, so `node`, `dotnet` and `v8` sit beside `vimp-server`. Updates keep
    them; take the zip again only when a release's notes say the runtimes changed. (Or install Node.js 18+ or the
    .NET 10 runtime yourself and point `vimp_js_node` / `vimp_dotnet` at them.)
-2. **Turn them on** in `server.cfg`, before the `ensure` lines: `set vimp_js 1` for server JavaScript,
-   `set vimp_csharp 1` for server C#. The console then says `[js] Node.js ... runs the resources' server JavaScript`
-   (or `[cs] .NET ...`). Without them, a resource's JS or C# is skipped and its Lua still runs.
+2. **Start the resource** as any other. The console says `[js] Node.js ... runs the resources' server JavaScript`
+   (or `[cs] .NET ...`). Without the runtime, a line says what is missing and only the resource's Lua runs.
 3. **Tell your players** if your resources have client JavaScript or C#: each player needs the runtimes zip too, and
-   `js=1` in `vimp.ini`; client C# also needs your server's address in their `cs=`. A player without them still
-   joins, and gets only the Lua part.
+   client JavaScript also needs `js=1` in `vimp.ini`. A player without them still joins, and gets only the Lua part.
 
 Server JavaScript and C# run with the server's rights on your machine (files, network), as a Lua resource with
-`io` would: install them only from authors you trust. Client C# is not sandboxed in the players' games, which is why
-each player has to name your server before it runs there.
+`io` would: install them only from authors you trust.
 
 ## 7. Versions and updates
 

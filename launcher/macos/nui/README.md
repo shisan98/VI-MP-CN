@@ -84,7 +84,7 @@ sound and video in a page.
   shortcuts that WebKit handles itself (copy, paste) are not there.
 - The mouse wheel and the right and middle buttons arrive as page events, not as real WebKit input.
 - VI:MP's own interface (chat, player list, name tags) is not part of this: it is drawn by
-  `ViceHook.dll` with Direct2D, which is a separate problem under Wine.
+  `vimp.asi` with Direct2D, which is a separate problem under Wine.
 
 ## Test without the game
 

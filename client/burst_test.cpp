@@ -1,5 +1,6 @@
 // burst_test: automatic fire at its real rate (burst.h), no game.
 #include "burst.h"
+#include "vehgun.h"
 
 #include <cstdio>
 
@@ -105,6 +106,37 @@ int main() {
         float bad[3] = {NAN, 0, 0};
         shotTarget(shoot, true, bad, out);
         check(out[0] == 10, "a bad aim point: the SHOOT's point");
+    }
+    {
+        using namespace vehgun;
+        std::vector<uint8_t> d(13, 7);
+        put(d, Shot{});
+        check(d.size() == 13 && take(d).weapon == 0, "a shot from the hand: the message as it was");
+        Shot s;
+        s.weapon = 0x12345678;
+        const float right[3] = {100, 100, 0}, near_[3] = {0, 0.2f, 0};
+        check(!wayTo(near_, s.dir) && wayTo(right, s.dir), "a way needs a point off the vehicle");
+        put(d, s);
+        const Shot back = take(d);
+        check(d.size() == kSize && d[12] == 7 && back.weapon == s.weapon && std::fabs(back.dir[0] - 0.7071f) < 1e-3f &&
+                  std::fabs(back.dir[1] - 0.7071f) < 1e-3f && std::fabs(back.dir[2]) < 1e-3f,
+              "a vehicle's weapon and its way go after the count, and back");
+        d.pop_back();
+        check(take(d).weapon == 0, "a cut one: a shot from the hand");
+        d.assign(kSize, 0);
+        d[kAt] = 1;
+        check(take(d).weapon == 0, "no way: a shot from the hand");
+        check(barrel(0, 5) == -1, "no gun bone");
+        check(barrel(0b0011, 0) == 0 && barrel(0b0011, 1) == 1 && barrel(0b0011, 2) == 0, "two guns: one after the other");
+        check(barrel(0b0101, 1) == 2, "the ones it has, whatever their letters");
+        check(barrel(0x00F0, 5) == 5 && barrel(0x0013, 9) == 1, "the first set it has any of");
+        Rounds r;
+        const float from[3] = {0, 0, 100}, to[3] = {0, 200, 100}, hit[3] = {2, 150, 101}, off[3] = {30, 150, 100};
+        r.fired(from, to, 0xAB, 1000);
+        check(r.made(off, 1100) == 0 && !r.explosive(0xAB), "an explosion off its way is not a round's");
+        check(r.made(hit, 2600) == 0, "nor one long after");
+        check(r.made(hit, 1200) == 0xAB && r.explosive(0xAB) && !r.explosive(0xAC), "one on its way is, and its weapon is known from then on");
+        check(r.made(hit, 1200) == 0xAB && r.known == 1, "known once");
     }
     std::printf("burst_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;

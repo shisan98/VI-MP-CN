@@ -16,3 +16,5 @@ admin
 oxmysql
 mysql-async
 vimp-speedometer
+# Only started by server/sync-test.cfg (docs/SYNC-TESTING.md).
+synctest

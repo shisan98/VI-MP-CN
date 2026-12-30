@@ -9,10 +9,10 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use crate::ramtest::Bot;
-use vimp_proto::blob::{self, ObjMoved};
+use vimp_proto::blob::{self, Door, ObjMoved};
 use vimp_proto::{appearance, Pose, NODE_APPEARANCE};
 
-const KNOWS: u8 = blob::OBJECTS_TRUE_BROKEN | blob::OBJECTS_MOVES;
+const KNOWS: u8 = blob::OBJECTS_TRUE_BROKEN | blob::OBJECTS_MOVES | blob::OBJECTS_DOORS;
 const WAY_M: f32 = 10.0;
 const WAY_MS: u64 = 2_000;
 
@@ -79,6 +79,11 @@ impl Group {
         Ok(())
     }
 
+    /// The door as bot `b` was told last.
+    fn door(&self, b: usize) -> Option<Door> {
+        self.bots[b].cl.blobs.iter().rev().find(|x| x.0 == blob::KIND_DOOR).and_then(|x| blob::read_door(&x.1))
+    }
+
     fn cone(&self, dx: f32, rest: bool) -> ObjMoved {
         let home = [3.0, self.y + 3.0, 20.0];
         ObjMoved { model: 0xC0E, home, rest, pos: [home[0] + dx, home[1], home[2]], rot: [0.0, 0.1 * dx, 0.0] }
@@ -125,9 +130,20 @@ fn round(i: usize, ping: u64, server: SocketAddr, ped: u64) -> Result<(f32, u64,
     let end = g.cone(WAY_M, true);
     g.bots[0].cl.send_blob(blob::KIND_OBJ_MOVED, &blob::obj_moved(&end));
     let rest = g.until("its rest at the one near", |g| g.has(1) == Some(end))?;
+    // W7: a door it leaves open; the one who comes later finds it so, and hears of it when it is shut.
+    if !g.bots[0].cl.blobs.iter().any(|b| b.0 == blob::KIND_HELLO_OBJECTS && b.1.first().is_some_and(|f| f & blob::OBJECTS_DOORS != 0)) {
+        return Err("the server does not pass on doors".into());
+    }
+    let mut door = Door { id: 0xD00_0000 + i as u64, pos: end.home, rest: true, ratio: 0.7 };
+    g.bots[0].cl.send_blob(blob::KIND_DOOR, &blob::door(&door));
+    g.until("the open door at the one near", |g| g.door(1) == Some(door))?;
     g.add(&format!("obj{i}late"), server, ping, KNOWS)?;
+    g.until("the open door at the one who came later", |g| g.door(3) == Some(door))?;
+    door.ratio = 0.0;
+    g.bots[0].cl.send_blob(blob::KIND_DOOR, &blob::door(&door));
+    g.until("the shut door at both", |g| g.door(1) == Some(door) && g.door(3) == Some(door))?;
     let late = g.until("its place at the one who came later", |g| g.has(3) == Some(end))?;
-    if g.bots[2].cl.blobs.iter().any(|b| b.0 == blob::KIND_OBJ_MOVED) {
+    if g.bots[2].cl.blobs.iter().any(|b| b.0 == blob::KIND_OBJ_MOVED || b.0 == blob::KIND_DOOR) {
         return Err("the older game was sent a message it does not know".into());
     }
     for b in &mut g.bots {

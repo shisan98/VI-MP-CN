@@ -7,8 +7,8 @@
 // - phone_key=T (a comma list: letters, digits, F1-F24, UP DOWN LEFT RIGHT; none): the game never sees those keys
 //   held, with the chat open or not. The layer reads the keyboard with GetAsyncKeyState (larp: gameinput.rs); every
 //   module of the game and the layer that imports it is pointed at keyfilter::hook below, which answers "up" for
-//   those keys and asks the real one (ViceHook's hook included, so blockGameInput still works) for every other. Our
-//   chat still gets them: ViceHook reads the keyboard through its own copy of the original. UP is not in the
+//   those keys and asks the real one (the host's hook included, so blockGameInput still works) for every other. Our
+//   chat still gets them: the host reads the keyboard through its own copy of the original. UP is not in the
 //   default: it is also the menus' up.
 // - disable_phone=2 also puts the phone away the moment our ped takes it out (IS_PED_RUNNING_MOBILE_PHONE_TASK), with
 //   CLEAR_PED_SECONDARY_TASK: the phone is a secondary task in V, which leaves the main one alone. Untested.
@@ -23,12 +23,13 @@
 #include <intrin.h>
 #include <psapi.h>
 
+#include "importhook.h"
 #include "mouseblock.h"
 
 namespace keyfilter {
 
 using KeyFn = SHORT(WINAPI*)(int);
-KeyFn g_real = nullptr;           // user32's GetAsyncKeyState (through ViceHook's hook, when it has one)
+KeyFn g_real = nullptr;           // user32's GetAsyncKeyState (through the host's hook, when it has one)
 std::atomic<bool> g_hide[256];    // keys the game must not see
 std::atomic<bool> g_any{false};
 std::atomic<long> g_kept{0};      // times we answered "up" for it while it was down
@@ -56,8 +57,9 @@ SHORT WINAPI hook(int vk) {
     return r;
 }
 
-// Points every import of GetAsyncKeyState in m at hook. Returns the entries changed.
-int patch(HMODULE m) {
+// Points every import of GetAsyncKeyState in m at hook, also one an older vimp.asi took (importhook.h). Returns the
+// entries changed.
+int patch(HMODULE m, HMODULE self) {
     __try {
         auto base = reinterpret_cast<uint8_t*>(m);
         auto dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
@@ -69,7 +71,7 @@ int patch(HMODULE m) {
         int n = 0;
         for (auto d = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress); d->Name; ++d) {
             for (auto t = reinterpret_cast<IMAGE_THUNK_DATA*>(base + d->FirstThunk); t->u1.Function; ++t) {
-                if (t->u1.Function != reinterpret_cast<ULONG_PTR>(g_real)) continue;
+                if (!importhook::takes(base, *d, t, reinterpret_cast<ULONG_PTR>(g_real), "GetAsyncKeyState", self)) continue;
                 DWORD old = 0;
                 if (!VirtualProtect(&t->u1.Function, sizeof(ULONG_PTR), PAGE_READWRITE, &old)) continue;
                 t->u1.Function = reinterpret_cast<ULONG_PTR>(&hook);
@@ -81,7 +83,7 @@ int patch(HMODULE m) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
-// vimp.asi is unloaded while the game goes on (`reload` in ViceHook's console): every import pointed at hook goes back to the real
+// vimp.dll is unloaded while the game goes on (`reload` in the host's console): every import pointed at hook goes back to the real
 // one, or the game would call into a module that is gone (or, kept, into the old copy's state).
 void restore() {
     if (!g_real) return;
@@ -106,11 +108,11 @@ void restore() {
     }
 }
 
-// Looks at the process's modules: the layer and the game, not Windows' own, not ViceHook, not us.
+// Looks at the process's modules: the layer and the game, not Windows' own, not the host, not us.
 void look() {
     if (!g_real) g_real = reinterpret_cast<KeyFn>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetAsyncKeyState"));
     if (!g_real) return;
-    HMODULE self = nullptr, vh = GetModuleHandleW(L"ViceHook.dll");
+    HMODULE self = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                        reinterpret_cast<LPCWSTR>(&hook), &self);
     wchar_t win[MAX_PATH] = {};
@@ -120,13 +122,14 @@ void look() {
     if (!K32EnumProcessModules(GetCurrentProcess(), mods, sizeof mods, &bytes)) return;
     for (DWORD i = 0; i < bytes / sizeof(HMODULE); ++i) {
         HMODULE m = mods[i];
-        if (m == self || m == vh) continue;
+        if (m == self) continue;
         if (std::find(g_done.begin(), g_done.end(), m) != g_done.end()) continue;
         g_done.push_back(m);
         wchar_t path[MAX_PATH] = {};
         GetModuleFileNameW(m, path, MAX_PATH);
         if (wl && _wcsnicmp(path, win, wl) == 0) continue;
-        int n = patch(m);
+        if (importhook::isClientName(path)) continue;  // an older copy of ours
+        int n = patch(m, self);
         if (!n) continue;
         g_entries += n;
         const wchar_t* name = wcsrchr(path, L'\\');
@@ -241,7 +244,7 @@ bool guardedPutAway(Ped me) {
 }
 bool guardedSpeed(Ped me, float& out) {
     __try {
-        out = ENTITY::GET_ENTITY_SPEED(me);
+        out = entity_view::speed(me);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }

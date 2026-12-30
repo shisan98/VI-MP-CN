@@ -39,6 +39,7 @@ inline const char* routeName(int r) {
 // What was held back from the game while the mouse was the page's.
 struct Held {
     uint64_t reports[R_COUNT] = {};  // raw mouse reports emptied (data, buffer); button polls answered "up" (poll)
+    int dx = 0, dy = 0;              // the relative motion taken out, signed
     uint64_t motion = 0;             // |dx| + |dy| of the relative motion taken out, in mouse counts
     uint64_t buttons = 0;            // button downs and ups taken out of raw reports
     uint64_t wheel = 0;              // wheel notches taken out of raw reports (vertical and horizontal)
@@ -49,6 +50,8 @@ struct Held {
     }
     void add(const Held& o) {
         for (int r = 0; r < R_COUNT; ++r) reports[r] += o.reports[r];
+        dx += o.dx;
+        dy += o.dy;
         motion += o.motion;
         buttons += o.buttons;
         wheel += o.wheel;
@@ -74,7 +77,11 @@ inline int buttonChanges(USHORT flags) {
 inline bool scrub(RAWINPUT& ri, Held& held, int route) {
     if (ri.header.dwType != RIM_TYPEMOUSE) return false;
     RAWMOUSE& m = ri.data.mouse;
-    if (!(m.usFlags & MOUSE_MOVE_ABSOLUTE)) held.motion += std::labs(m.lLastX) + std::labs(m.lLastY);
+    if (!(m.usFlags & MOUSE_MOVE_ABSOLUTE)) {
+        held.dx += m.lLastX;
+        held.dy += m.lLastY;
+        held.motion += std::labs(m.lLastX) + std::labs(m.lLastY);
+    }
     held.buttons += buttonChanges(m.usButtonFlags);
     if (m.usButtonFlags & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL)) {
         const int notches = std::abs(static_cast<SHORT>(m.usButtonData)) / WHEEL_DELTA;
@@ -154,7 +161,7 @@ inline std::string reason(bool pageHasCursor, const std::string& blockedBy) {
 }
 
 // What a hook calls in place of an import entry of GetRawInputData or GetRawInputBuffer that holds `held`: user32's
-// own function `real` when the entry holds it, or holds an older vimp.asi's hook (`olderClient`, importhook.h: its
+// own function `real` when the entry holds it, or holds an older client's hook (`olderClient`, importhook.h: its
 // state is nobody's now); else what another mod put there before us (Kerosene points VODKA's GetRawInputData at a stub
 // of its own), so that mod goes on seeing the reads. 0: the entry is left alone (empty, or ours already).
 inline uintptr_t nextFor(uintptr_t held, uintptr_t real, uintptr_t hook, bool olderClient) {
@@ -178,6 +185,9 @@ inline uintptr_t nextOf(const Chain* chains, int n, uintptr_t caller, uintptr_t 
 // ---- mouseblock.cpp: the hooks ---------------------------------------------------------------------------------
 // True only while the game's raw mouse reader is filtered.
 bool filteringMouse();
+// The motion kept from the game since the last call: moves the F8 console's cursor while the game hides or holds
+// Windows' own.
+void takeMotion(int& dx, int& dy);
 // The log (vimp.cpp's), once at start.
 void init(void (*log)(const char*));
 // Every frame, on the game's thread: whether the mouse is the page's now (`pageHasCursor`: a page holds the cursor
@@ -187,7 +197,7 @@ void step(bool pageHasCursor, const std::string& blockedBy, uint64_t now);
 // GetAsyncKeyState for the game, from keyfilter::hook (phone.h): whether a mouse button the game asked about must read
 // "up". `caller` is the game's return address, for the log's first line about this route.
 bool hideButton(int vk, SHORT real, void* caller);
-// vimp.asi unloads while the game goes on: every import pointed at the hooks goes back to what it held (user32's, or
+// vimp.dll unloads while the game goes on: every import pointed at the hooks goes back to what it held (user32's, or
 // another mod's hook).
 void restore();
 

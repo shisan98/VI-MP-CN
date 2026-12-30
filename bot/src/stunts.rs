@@ -85,6 +85,8 @@ pub struct Ride {
 /// Something said once, at its moment.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cue {
+    /// NODE_HELD: a script attaches it to its partner, or lets it go.
+    Hold(bool),
     /// One shot at the point aimed at.
     Shoot,
     /// EVENT_MELEE: the fight starts or goes on (a move) or ends.
@@ -96,6 +98,72 @@ pub enum Cue {
     Boom,
     /// It is somewhere else at once.
     Teleport,
+    /// NODE_EMOTE: this clip starts, for `ms` (0: until it is stopped), `upper`: on the upper body only.
+    Emote { clip: Clip, ms: u32, upper: bool },
+    /// ... and it is over.
+    EmoteEnd,
+    /// NODE_ACTIVITY: its hands go up, or down.
+    Hands(bool),
+}
+
+/// An animation of the game, as TaskPlayAnim is given one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clip {
+    pub dict: &'static str,
+    pub name: &'static str,
+    /// How long it is.
+    pub ms: u32,
+}
+
+const fn clip(dict: &'static str, name: &'static str, ms: u32) -> Clip {
+    Clip { dict, name, ms }
+}
+
+/// emote: clips a resource plays for a while: each once, the last one three times over.
+pub const EMOTES: [Clip; 5] = [
+    clip("gameplay@gestures@amb@male@common@silent@standing", "m_pos_point_frontmid_r_001", 2_967),
+    clip("gameplay@locomotion@male_generic@glances@greeting@oneshots@stance_neutral@var_b", "fwd_0", 3_133),
+    clip("ambient@scenarios@stand@cheer@male_a@average@idles@idle_lo", "idle_b", 5_467),
+    clip("ambient@scenarios@stand@dance@hiphop@med@male_a@average@idles@idle_lo", "idle_a", 5_867),
+    clip("ambient@scenarios@stand@dance@hiphop@med@male_a@average@base", "base", 3_833),
+];
+/// pose: clips a resource plays until the player stops: all shorter than POSE_MS.
+pub const POSES: [Clip; 6] = [
+    clip("ambient@scenarios@stand@dance@latin@low@male_a@average@base", "base", 2_500),
+    clip("ambient@scenarios@sit@ground@male_a@average@base", "base", 4_667),
+    clip("ambient@scenarios@lean@wall@back@male_a@average@base", "base", 4_000),
+    clip("ambient@scenarios@stand@cellphone@male_a@average@base", "base", 4_000),
+    clip("gameplay@locomotion@male_type@arrest@handsup@unarmed@normal", "loop", 5_000),
+    clip("ambient@scenarios@kneel@pushups@ground@male_a@average@base", "base", 4_800),
+];
+pub const POSE_MS: u32 = 7_000;
+/// wave: a greeting, again and again on the upper body, while it walks down its lane and back.
+pub const WAVE_MS: u32 = 11_000;
+/// carried: where on the one that carries it (right, ahead, up; m).
+pub const CARRIED_AT: [f32; 3] = [0.25, 0.1, 0.6];
+const CARRY_M: f32 = 6.0;
+const WAVE_M: f32 = 6.0;
+/// A player's game says an animation is over this long after it ended (client/emote.h, kGoneMs); then it stands a while.
+const EMOTE_GONE_MS: u64 = 300;
+const EMOTE_REST_MS: u64 = 1_500;
+
+/// emote, pose: (when it starts in the round, the clip, how long it is told to last, when it ends).
+pub fn emotes(k: Kind) -> Vec<(u64, Clip, u32, u64)> {
+    let mut at = 1_000;
+    let mut one = |c: Clip, told: u32, lasts: u32| {
+        let (from, to) = (at, at + u64::from(lasts) + EMOTE_GONE_MS);
+        at = to + EMOTE_REST_MS;
+        (from, c, told, to)
+    };
+    match k {
+        Kind::Emote => EMOTES.iter().enumerate().map(|(i, c)| {
+            let ms = if i + 1 == EMOTES.len() { 3 * c.ms } else { c.ms };
+            one(*c, ms, ms)
+        }).collect(),
+        Kind::Pose => POSES.iter().map(|c| one(*c, 0, POSE_MS)).collect(),
+        Kind::Wave => vec![one(EMOTES[1], 0, WAVE_MS)],
+        _ => Vec::new(),
+    }
 }
 
 /// How long one round takes; after it the script starts over from the same place.
@@ -107,9 +175,10 @@ pub fn round_ms(k: Kind) -> u64 {
         Kind::Duel | Kind::Victim => 12_000,
         Kind::Brawl | Kind::Rival => 10_000,
         Kind::Grab | Kind::Held => 12_000,
+        Kind::Carry | Kind::Carried => 16_000,
         Kind::Throw => 5_000,
         Kind::Fall => 6_000,
-        Kind::Ragdoll => 10_000,
+        Kind::Ragdoll => 13_000,
         Kind::Climb => 9_000,
         Kind::Cover => 10_000,
         Kind::Swim => 24_000,
@@ -117,6 +186,8 @@ pub fn round_ms(k: Kind) -> u64 {
         Kind::Drift => 16_000,
         Kind::DriveBy | Kind::Gunner => 20_000,
         Kind::JumpOut => 24_000,
+        Kind::Emote | Kind::Pose | Kind::Wave => emotes(k).last().map_or(1_000, |e| e.3 + EMOTE_REST_MS),
+        Kind::Hands => 30_000,
         _ => 1_000,
     }
 }
@@ -135,6 +206,11 @@ fn ease(t: u64, a: u64, b: u64) -> f32 {
 /// There and back: 0 until `a`, 1 from `b` to `c`, 0 again from `d`.
 fn there_and_back(t: u64, [a, b, c, d]: [u64; 4]) -> f32 {
     ease(t, a, b) - ease(t, c, d)
+}
+
+/// carry: how far down its lane it is.
+fn carry_way(t: u64) -> f32 {
+    CARRY_M * there_and_back(t, [3_000, 8_000, 9_000, 13_000])
 }
 
 const DRIFT_RADIUS: f32 = 8.0;
@@ -277,11 +353,12 @@ pub fn act(k: Kind, elapsed: u64, length: f32, gap: f32) -> Act {
         Kind::Ragdoll => {
             // Runs, is knocked down and slides, lies there, gets up and walks back.
             let run = (length * 0.6).min(8.0);
-            a.along = run * ease(t, 500, 3_000) * 0.8 + run * 0.2 * ease(t, 2_600, 3_800) - run * ease(t, 6_000, 9_500);
+            a.along = run * ease(t, 500, 3_000) * 0.8 + run * 0.2 * ease(t, 2_600, 3_800) - run * ease(t, 9_000, 12_500);
             match t {
                 500..2_600 => (a.flags, a.motion) = (2, MOTION_RUN),
                 2_600..5_000 => a.motion = MOTION_RAGDOLL,
-                6_000..9_500 => {
+                // The game takes up to 4 s to get up, on the spot.
+                9_000..12_500 => {
                     walk(&mut a);
                     a.yaw = PI;
                 }
@@ -444,6 +521,34 @@ pub fn act(k: Kind, elapsed: u64, length: f32, gap: f32) -> Act {
             }
             a.car = Some(c);
         }
+        Kind::Carry => {
+            a.along = carry_way(t);
+            if a.along > 0.0 && !(8_000..9_000).contains(&t) {
+                walk(&mut a);
+            }
+            a.yaw = if t < 8_500 { 0.0 } else { PI };
+        }
+        Kind::Carried => {
+            // Where it is held, as its own game has it: on the one that carries it.
+            a.side = -gap * there_and_back(t, [500, 2_500, 13_500, 15_500]);
+            a.along = carry_way(t);
+            a.yaw = if t < 2_500 { FRAC_PI_2 } else if t < 8_500 { 0.0 } else if t < 13_500 { PI } else { -FRAC_PI_2 };
+            if (500..2_500).contains(&t) || (13_500..15_500).contains(&t) {
+                walk(&mut a);
+            } else if a.along > 0.0 {
+                a.up = CARRIED_AT[2];
+            }
+        }
+        // On its spot, facing the player.
+        Kind::Emote | Kind::Pose | Kind::Hands => a.yaw = PI,
+        // Walks off waving, turns, comes back: the wave begins and ends while it stands.
+        Kind::Wave => {
+            a.along = WAVE_M.min(length) * there_and_back(t, [2_000, 6_500, 7_000, 11_500]);
+            if (2_000..6_500).contains(&t) || (7_000..11_500).contains(&t) {
+                walk(&mut a);
+            }
+            a.yaw = if t < 6_750 { 0.0 } else { PI };
+        }
         _ => {}
     }
     a
@@ -524,8 +629,15 @@ pub fn cues(k: Kind) -> Vec<(u64, Cue)> {
         Kind::Throw => vec![(2_000, Cue::Throw), (3_500, Cue::Boom)],
         Kind::Fall | Kind::Chute => vec![(1_000, Cue::Teleport)],
         Kind::Cover => shots(4_700, 3, 400).collect(),
+        Kind::Carried => vec![(2_600, Cue::Hold(true)), (13_200, Cue::Hold(false))],
         Kind::DriveBy => shots(3_200, 23, 600).collect(),
         Kind::Gunner => shots(4_100, 24, 500).collect(),
+        // Longer than the 20 s the game gives a TASK_HANDS_UP.
+        Kind::Hands => vec![(1_000, Cue::Hands(true)), (26_000, Cue::Hands(false))],
+        Kind::Emote | Kind::Pose | Kind::Wave => {
+            let upper = k == Kind::Wave;
+            emotes(k).into_iter().flat_map(|(from, clip, ms, to)| [(from, Cue::Emote { clip, ms, upper }), (to, Cue::EmoteEnd)]).collect()
+        }
         _ => Vec::new(),
     }
 }

@@ -19,7 +19,7 @@ Follow these steps in order:
    - Enforce reach limits, rate limits (`combat::Bucket`), and bounded map sizes to prevent memory growth.
    - Add unit tests in the module and an end-to-end simulation test in `server/tests/sim.rs`.
 3. **Client logic (`client/`):**
-   - Verify every GTA VI native hash and signature in `C:\Projects\vicehook\sdk\inc\natives.h`.
+   - Verify every GTA VI native hash and signature in `client\host\natives.h`.
    - Wrap all native calls in POD-only `__try`/`__except` SEH helpers.
    - On by default with no on/off flag; it runs once the server answered its `HELLO_<FEATURE>`.
    - A real tuning number only: a `g_cfg.*` value in `client/vimp.cpp` and `client/vimp.ini.example`, settable in the launcher (no loose `vimp.ini` keys): `GAME_SETTINGS` in `cli/src/window.rs`, `ADVANCED()` in `launcher/app.js`, and its `game.<key>` label in `launcher/locales/en.json`.

@@ -1,4 +1,4 @@
-// signtext.h over a made-up item list laid out as the game's: no game, no ViceHook.
+// signtext.h over a made-up item list laid out as the game's: no game.
 #include <windows.h>
 
 #include <algorithm>
@@ -11,6 +11,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "gamehost/runtime.h"
 
 namespace {
 void check(bool ok, const char* what) {
@@ -29,8 +31,9 @@ std::map<uint32_t, uint32_t> slotOf;
 std::vector<std::string> calls;
 unsigned version = 1794606036u;
 uintptr_t gameBase = 0;
-void* getGameBase() { return reinterpret_cast<void*>(gameBase); }
-unsigned getGameVersion() { return version; }
+}
+namespace vimp::host { uint8_t* gameBase() { return reinterpret_cast<uint8_t*>(::gameBase); } }
+namespace {
 void logf(const char*, ...) {}
 bool plausiblePtr(uint64_t v) { return v > 0x10000 && (v & 7) == 0; }
 bool readBytes(uintptr_t a, void* out, size_t n) {
@@ -55,7 +58,7 @@ namespace ENTITY {
 bool DOES_ENTITY_EXIST(Vehicle v) { return cars.count(v.id) != 0; }
 bool IS_ENTITY_A_VEHICLE(Vehicle v) { return v.id != 9; }
 }
-namespace vh {
+namespace gta {
 template <class R>
 R invoke(uint64_t native, Vehicle v, uint64_t arg) {
     const uint32_t a = static_cast<uint32_t>(arg);
@@ -148,6 +151,12 @@ std::string get(int car) {
     return signtext::script({car}, {}, actual) ? actual : "nil";
 }
 }  // namespace
+
+// The game build the header asks GameHost for.
+const vimp::gamehost::RuntimeInfo& vimp::gamehost::runtime_info() noexcept {
+    static const RuntimeInfo info{[]() -> std::uint32_t { return version; }};
+    return info;
+}
 
 int main() {
     Fake f;

@@ -1,11 +1,11 @@
 //! A resource iframe pulls the newest game frame. Only the helper sees the writable slot.
-//! Each delivered frame is an immutable WebView2 buffer, never reused for subsequent pixels.
-use super::{parse_cfx_url, send, FROM_GAME_VIEW};
+//! WebView2 gets each frame as an immutable shared buffer, never reused for subsequent pixels; CEF
+//! gets it as the body of a request to the page's own origin (`serve`).
+use super::{cef, parse_cfx_url, send, CFX_HOST_PREFIX, FROM_GAME_VIEW};
 use crate::nui_surface::Shm;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::net::TcpStream;
-use std::rc::Rc;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -30,12 +30,46 @@ const REQUESTED: usize = 28;
 const CAPTURED: usize = 32;
 const HEADER: usize = 64;
 const BYTES: usize = HEADER + 1280 * 720 * 4;
+// game_view.js has the same.
+const PULL_PATH: &str = "/__vimp/view";
 
 #[derive(Default)]
 pub(super) struct Views {
     enabled: bool,
     pages: HashMap<String, String>,
     slot: Option<Shm>,
+    // CEF only: the last pull of each resource. WebView2 keeps this with each frame.
+    pulls: HashMap<String, Session>,
+}
+
+/// One for the helper's life, whichever browser shows the pages: the game opens the slot once.
+pub(super) type Shared = Arc<Mutex<Views>>;
+
+pub(super) fn shared(enabled: bool) -> Shared {
+    Arc::new(Mutex::new(Views {
+        enabled,
+        ..Default::default()
+    }))
+}
+
+// The view a page is pulling for, and what it has seen.
+#[derive(Default)]
+struct Session {
+    pull: Cell<Option<(u128, Instant)>>,
+    last: Cell<Option<Cursor>>,
+}
+
+impl Session {
+    /// After a long gap (e.g. a 1 fps view) or for a new view, wait for a fresh capture.
+    fn begin(&self, id: &str) {
+        let token = u128::from_str_radix(id, 16).unwrap();
+        let previous = self.pull.replace(Some((token, Instant::now())));
+        if !previous
+            .is_some_and(|(key, at)| key == token && at.elapsed() < Duration::from_millis(90))
+        {
+            self.last.set(None);
+        }
+    }
 }
 
 impl Views {
@@ -45,6 +79,7 @@ impl Views {
 
     pub(super) fn drop_page(&mut self, res: &str) {
         self.pages.remove(&res.to_ascii_lowercase());
+        self.pulls.remove(&res.to_ascii_lowercase());
     }
 
     pub(super) fn disable(&mut self) {
@@ -79,7 +114,7 @@ fn request(s: &str) -> Option<(&str, u32)> {
         .then_some((id, fps))
 }
 
-// The helper's UI thread is the sole writer of REQUESTED. A submitted GPU copy
+// Whoever holds the Views lock is the sole writer of REQUESTED. A submitted GPU copy
 // carries that ticket through publication, even if a new page opens in between.
 // Other active pages may still use the same picture once it arrives.
 #[derive(Clone, Copy)]
@@ -155,16 +190,43 @@ fn snapshot(
     }
 }
 
-pub(super) fn install(
-    webview: &wry::WebView,
-    writer: Arc<Mutex<TcpStream>>,
-    enabled: bool,
-) -> Rc<RefCell<Views>> {
-    let views = Rc::new(RefCell::new(Views {
-        enabled,
-        ..Default::default()
-    }));
-    let state = views.clone();
+/// CEF has no buffers to share with one frame: the page posts to its own origin and the reply's body is the
+/// picture. The browser writes `Origin`, so no page gets another resource's reply. None for any other request.
+pub(super) fn serve(
+    views: &Mutex<Views>,
+    writer: &Arc<Mutex<TcpStream>>,
+    asked: &cef::Request<'_>,
+) -> Option<cef::Response> {
+    let (page, query) = asked.url.split_once('?')?;
+    let origin = page.strip_suffix(PULL_PATH)?;
+    let res = origin.strip_prefix("https://")?.strip_prefix(CFX_HOST_PREFIX)?;
+    let reply = |status, reason: &str, size: Option<String>, body| {
+        let mut headers = vec![("Cache-Control".into(), "no-store".into())];
+        headers.extend(size.map(|s| ("X-Vimp-View".into(), s)));
+        Some(cef::Response { status, reason: reason.into(), headers, body })
+    };
+    let mut views = views.lock().unwrap();
+    if asked.method != "POST" || asked.origin != Some(origin) || !views.pages.contains_key(res) {
+        return reply(403, "Forbidden", None, cef::Body::Empty);
+    }
+    let Some((id, fps)) = request(query) else {
+        return reply(400, "Bad Request", None, cef::Body::Empty);
+    };
+    let session = views.pulls.remove(res).unwrap_or_default();
+    session.begin(id);
+    let result = views.connect(writer).and_then(|slot| {
+        latest(slot, &session.last, fps, |w, h, pixels| Ok((pixels.to_vec(), w, h)))
+    });
+    views.pulls.insert(res.into(), session);
+    match result {
+        Ok(Some((pixels, w, h))) => reply(200, "OK", Some(format!("{w}x{h}")), cef::Body::Owned(pixels)),
+        Ok(None) => reply(204, "No Content", None, cef::Body::Empty),
+        Err(error) => reply(503, "Service Unavailable", None, cef::Body::Owned(error.into())),
+    }
+}
+
+/// On each WebView2 page the helper makes, the one that replaces CEF included.
+pub(super) fn install(webview: &wry::WebView, writer: Arc<Mutex<TcpStream>>, state: Shared) {
     let result: windows_core::Result<()> = (|| unsafe {
         let core = webview.controller().CoreWebView2()?;
         let env = core
@@ -177,8 +239,7 @@ pub(super) fn install(
                 let Some(args) = args else { return Ok(()) };
                 let frame = args.Frame()?.cast::<ICoreWebView2Frame2>()?;
                 let (env, state, writer) = (env.clone(), state.clone(), writer.clone());
-                let last = Cell::new(None);
-                let session = Cell::new(None::<(u128, Instant)>);
+                let session = Session::default();
                 let mut cookie = 0;
                 frame.add_WebMessageReceived(
                     &FrameWebMessageReceivedEventHandler::create(Box::new(move |sender, args| {
@@ -199,20 +260,13 @@ pub(super) fn install(
                         // Use the browser-supplied source and reply to this exact frame only.
                         // Never accept a resource name supplied by script, or route pixels via ROOT.
                         let result = {
-                            let mut views = state.borrow_mut();
+                            let mut views = state.lock().unwrap();
                             if !views.allows(&source) {
                                 return Ok(());
                             }
-                            let token = u128::from_str_radix(id, 16).unwrap();
-                            // After a long gap (e.g. a 1 fps view), wait for a fresh capture.
-                            let previous = session.replace(Some((token, Instant::now())));
-                            if !previous.is_some_and(|(key, at)| {
-                                key == token && at.elapsed() < Duration::from_millis(90)
-                            }) {
-                                last.set(None);
-                            }
+                            session.begin(id);
                             views.connect(&writer).and_then(|slot| {
-                                latest(slot, &last, fps, |w, h, pixels| {
+                                latest(slot, &session.last, fps, |w, h, pixels| {
                                     snapshot(&env, pixels)
                                         .map(|buf| (buf, w, h))
                                         .map_err(|_| "Cannot share game view pixels")
@@ -244,7 +298,6 @@ pub(super) fn install(
     if let Err(e) = result {
         eprintln!("vimp nui: game view unavailable: {e}");
     }
-    views
 }
 
 #[cfg(test)]
@@ -277,6 +330,56 @@ mod tests {
             ))
             .is_none());
         }
+    }
+
+    #[test]
+    fn a_cef_page_pulls_only_from_its_own_origin() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let writer = Arc::new(Mutex::new(
+            TcpStream::connect(server.local_addr().unwrap()).unwrap(),
+        ));
+        let views = shared(true);
+        views.lock().unwrap().page("MyPhone", "ui/index.html");
+        let name = format!("Local\\vimp-test-cef-view-{}", std::process::id());
+        let slot = Shm::create_new(&name, BYTES).unwrap();
+        slot.u32_at(WIDTH).store(1, Relaxed);
+        slot.u32_at(HEIGHT).store(1, Relaxed);
+        views.lock().unwrap().slot = Some(slot);
+        let own = "https://cfx-nui-myphone";
+        let pull = |method, origin, url: &str| {
+            let asked = cef::Request { url, method, origin, range: None, body: &[], headers: "" };
+            serve(&views, &writer, &asked)
+        };
+        let url = format!("{own}{PULL_PATH}?vimp:view:0123456789abcdef0123456789abcdef:30");
+        assert_eq!(pull("POST", Some(own), &url).unwrap().status, 204);
+        {
+            let views = views.lock().unwrap();
+            let slot = views.slot.as_ref().unwrap();
+            slot.u32_at(CAPTURED).store(1, Relaxed);
+            slot.u32_at(SEQUENCE).store(1, Release);
+        }
+        for (method, origin) in [
+            ("GET", Some(own)),
+            ("POST", None),
+            ("POST", Some("null")),
+            ("POST", Some("https://cfx-nui-other")),
+            ("POST", Some("http://personal.localhost")),
+        ] {
+            assert_eq!(pull(method, origin, &url).unwrap().status, 403);
+        }
+        let other = url.replace("myphone", "other");
+        assert_eq!(pull("POST", Some("https://cfx-nui-other"), &other).unwrap().status, 403);
+        assert_eq!(pull("POST", Some(own), &url.replace(":30", ":31")).unwrap().status, 400);
+        assert!(pull("POST", Some(own), "https://cfx-nui-myphone/callback?x").is_none());
+        let frame = pull("POST", Some(own), &url).unwrap();
+        assert_eq!(frame.status, 200);
+        assert!(frame.headers.contains(&("X-Vimp-View".into(), "1x1".into())));
+        assert!(matches!(frame.body, cef::Body::Owned(pixels) if pixels.len() == 4));
+        assert_eq!(pull("POST", Some(own), &url).unwrap().status, 204);
+        views.lock().unwrap().disable();
+        assert_eq!(pull("POST", Some(own), &url).unwrap().status, 503);
+        views.lock().unwrap().drop_page("MyPhone");
+        assert_eq!(pull("POST", Some(own), &url).unwrap().status, 403);
     }
 
     #[test]

@@ -56,8 +56,9 @@ actor ClientUpdater {
     }
 
     private static let api = "https://api.github.com/repos/VI-MP/VI-MP/releases"
-    private static let binaryNames = ["ViceHook.dll", "vimp.asi", "vimp.exe"]
-    private static let optionalNames = ["vimp_stream.dll"]
+    private static let binaryNames = ["vimp.asi", "vimp.exe"]
+    /// ViceHook.dll: clients up to 0.3.x need it, and an older one can still be picked.
+    private static let optionalNames = ["ViceHook.dll", "vimp_stream.dll"]
     private static let maxZip: Int64 = 512 * 1024 * 1024
     private static let maxSums: Int64 = 16 * 1024 * 1024
     private static let maxAPI: Int64 = 8 * 1024 * 1024

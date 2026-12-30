@@ -17,8 +17,8 @@ const char* nameOf(uint32_t app) { return app == kSettingsApp ? "settings screen
 bool ready() {
     if (g.ready < 0) {
         g.ready = 0;
-        if (getGameVersion() != mapreveal::kBuild)
-            logf("pause: this game build (%u) is not 1.0.2.1: ActivateFrontendMenu opens nothing", getGameVersion());
+        if (::vimp::gamehost::runtime_info().game_build_stamp() != mapreveal::kBuild)
+            logf("pause: this game build (%u) is not 1.0.2.1: ActivateFrontendMenu opens nothing", ::vimp::gamehost::runtime_info().game_build_stamp());
         else if (const char* bad = mapreveal::badSite(mapreveal::base()))
             logf("pause: %s is not what build 1.0.2.1 has there: ActivateFrontendMenu opens nothing", bad);
         else

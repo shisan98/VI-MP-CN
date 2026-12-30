@@ -20,8 +20,8 @@ constexpr GameFn kRestoreChecks[] = {
 // Do not advertise support or allocate a game record on an unknown build.
 bool available() {
     static const bool verified = [] {
-        const auto base = reinterpret_cast<uintptr_t>(getGameBase());
-        if (!base || getGameVersion() != kBuild) {
+        const auto base = reinterpret_cast<uintptr_t>(vimp::host::gameBase());
+        if (!base || ::vimp::gamehost::runtime_info().game_build_stamp() != kBuild) {
             logf("deformation: unsupported game build");
             return false;
         }
@@ -48,13 +48,13 @@ uint64_t vehicleModel(Entity v, uintptr_t& object, uint32_t& id) {
 }
 
 uint32_t takeRecord(Entity v) {
-    __try { return vh::invoke<uint32_t>(0x22F74E670A7452D6ull, v); }
+    __try { return gta::invoke<uint32_t>(0x22F74E670A7452D6ull, v); }
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
 bool releaseRecord(uint32_t id) {
     __try {
-        vh::invoke<void>(0x18E5C2204FFA7A1Full, id);
+        gta::invoke<void>(0x18E5C2204FFA7A1Full, id);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -165,7 +165,7 @@ const char* applyGeometry(uintptr_t base, uintptr_t object, uint32_t id, Shape& 
 
 const char* restore(Entity v, const char* bytes, size_t size) {
     if (!available()) return "unverified game build";
-    const auto base = reinterpret_cast<uintptr_t>(getGameBase());
+    const auto base = reinterpret_cast<uintptr_t>(vimp::host::gameBase());
     uintptr_t object = 0;
     uint32_t id = 0;
     const uint64_t model = vehicleModel(v, object, id);

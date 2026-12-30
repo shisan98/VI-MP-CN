@@ -39,7 +39,7 @@ int main() {
     current.begin(43);
     check(!current.useFallback(), "network id reuse does not inherit timeouts");
 
-    Models models;
+    Models<4> models;
     std::vector<uint64_t> requests;
     auto request = [&requests](uint64_t m) { requests.push_back(m); };
     for (uint64_t i = 1; i <= 4; ++i)
@@ -58,6 +58,17 @@ int main() {
     check(models.poll(7, false, 15101, request) == Load::queued && requests.size() == 7,
           "abandoned pending request expires");
     check(models.poll(2, true, 15102, request) == Load::ready, "timeout does not prevent later readiness");
+
+    const float me[3] = {0, 0, 0}, still[3] = {0, 0, 0}, fast[3] = {27.8f, 0, 0}, away[3] = {-27.8f, 0, 0};
+    const float ahead[3] = {80, 0, 0}, behind[3] = {-40, 0, 0}, beside[3] = {0, 5, 0};
+    check(givesWay(150.0f * 150.0f, 100.0f * 100.0f), "the game's cars are full: a far copy goes for a nearer car");
+    check(!givesWay(110.0f * 110.0f, 100.0f * 100.0f) && !givesWay(50.0f * 50.0f, 100.0f * 100.0f), "not for one as far, or farther");
+    check(leadDist2(me, still, behind, still) < leadDist2(me, still, ahead, still), "standing: the nearest first");
+    check(leadDist2(me, fast, ahead, still) < leadDist2(me, fast, behind, still), "at 100 km/h: what is ahead first");
+    check(leadDist2(me, fast, beside, fast) == 25.0f, "a car driving with us is as near as it looks");
+    check(leadDist2(me, still, ahead, away) < leadDist2(me, still, ahead, still), "one coming at us before one standing");
+    check(mayTakeSlot(1, true) && !mayTakeSlot(1, false) && mayTakeSlot(2, false) && !mayTakeSlot(0, true),
+          "the last slot is a player's");
 
     std::puts("player_spawn_test: lifecycle and bounded streaming passed");
 }

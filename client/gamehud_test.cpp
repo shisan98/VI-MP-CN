@@ -92,6 +92,41 @@ int main() {
         check(!h.apply(g_block, 0x1F) && !h.any() && std::memcmp(copy, g_block, sizeof copy) == 0,
               "a value the settings never have: nothing is written");
     }
+    {
+        playerDefaults();
+        g_block[0x334] = 2;
+        uint8_t copy[kSettingsSize];
+        std::memcpy(copy, g_block, sizeof copy);
+        const uint8_t packs = bit(Pack::Controls) | bit(Pack::Navigation);
+        Hold h;
+        Own own;
+        check(h.apply(g_block, packs), "a server turns two packs off");
+        own.follow(g_block, h);
+        const std::string file = own.text();
+        check(own.any() && file.find("3F1 1\n") != std::string::npos && file.find("330 1\n") != std::string::npos, "the player's own values are written down");
+        check(file.find("334") == std::string::npos, "one the player had off is not");
+
+        // The game saved the block as it was held, and starts again with it.
+        Own again;
+        again.read(file);
+        check(again.text() == file, "the file reads back as written");
+        check(again.giveBack(g_block) > 0 && std::memcmp(copy, g_block, sizeof copy) == 0, "saved as off: the next start gives them back");
+        Hold h2;
+        check(h2.apply(g_block, 0), "no server");
+        again.follow(g_block, h2);
+        check(again.text() == file, "kept until a start finds them saved");
+        g_block[0x3F1] = 0;
+        again.follow(g_block, h2);
+        check(again.text().find("3F1") == std::string::npos && again.any(), "the player turns one off: that one is forgotten");
+
+        std::memcpy(g_block, copy, sizeof copy);
+        Own saved;
+        saved.read(file);
+        check(saved.giveBack(g_block) == 0 && !saved.any() && std::memcmp(copy, g_block, sizeof copy) == 0, "saved as the player's own: nothing to do, forgotten");
+        Own bad;
+        bad.read("junk\n3F1 9\n999 1\n3F1 0\n\n3F0 1");
+        check(bad.text() == "3F0 1\n", "lines that are no setting are skipped");
+    }
     std::printf(g_fail ? "gamehud_test: %d failed\n" : "gamehud_test: all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

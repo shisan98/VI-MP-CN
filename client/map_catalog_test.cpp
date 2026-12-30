@@ -165,12 +165,12 @@ void navigation() {
     check(nav.focus == 3 && !nav.enter(data), "skip section forward, cannot enter a marker");
     nav.move(2);
     check(nav.focus == 1 && nav.enter(data) && nav.current() == clubs, "skip backward, enter group");
-    check(rows(nav.items, {{Kind::Heading,'C'}, {Kind::Section,'O'}, {Kind::Marker,10}, {Kind::Marker,11}}),
-          "group heading and deduplicated markers");
-    check(nav.focus == 2 && !nav.enter(data), "skip both group headers");
-    nav.move(1);
+    check(rows(nav.items, {{Kind::Section,'O'}, {Kind::Marker,10}, {Kind::Marker,11}}),
+          "deduplicated markers");
+    check(nav.focus == 1 && !nav.enter(data), "skip the leading heading");
+    nav.move(0);
     nav.move(999);
-    check(nav.focus == 3, "wrap past leading headings, ignore invalid focus");
+    check(nav.focus == 2, "wrap past leading headings, ignore invalid focus");
     check(nav.back(data) && nav.focus == 1 && nav.current() == tab && !nav.back(data), "restore focus");
 
     const Catalog snapshot = data;
@@ -181,11 +181,11 @@ void navigation() {
     check(data.list(tab).empty() && snapshot.list(tab).size() == 4, "hide tab on next opening");
     expect(data, {Action::Visibility, a, "city"});
     expect(data, {Action::Assign, a, {}, "city", {}, 0, 10});
-    check(rows(data.list(clubs), {{Kind::Heading,'C'}, {Kind::Section,'O'}, {Kind::Marker,11}}),
+    check(rows(data.list(clubs), {{Kind::Section,'O'}, {Kind::Marker,11}}),
           "move a blip out of its group");
     expect(data, {Action::Assign, a, {}, {}, {}, 0, 10});
     data.forget(b, 11);
-    check(data.list(clubs).size() == 3 && data.list(tab).size() == 4, "unassign and isolate forget");
+    check(data.list(clubs).size() == 2 && data.list(tab).size() == 4, "unassign and isolate forget");
     data.forget(a, 11);
     check(data.list(tab).size() == 2, "last blip removed hides group");
     expect(data, {Action::Remove, a, "clubs"});
@@ -193,7 +193,7 @@ void navigation() {
     expect(data, {Action::Remove, a, "city"});
     check(!data.find(a, "clubs") && data.find(b, "city") == other, "remove descendants only");
     data.release(b);
-    check(data.nodes.empty() && snapshot.list(clubs).size() == 4, "release preserves open snapshot");
+    check(data.nodes.empty() && snapshot.list(clubs).size() == 3, "release preserves open snapshot");
 }
 
 void limits() {

@@ -7,8 +7,6 @@
 
 namespace fuelsync {
 
-constexpr uint64_t kGet = 0x9D3825FF88C2ACF0ull, kSet = 0x27AF2B2CB362AC7Bull;
-
 struct Shared {
     fuel::Tank tank;
     uint16_t version = 0;  // counted per vehicle, as CONTROLS and TOW: a new owner's is newer than the last one's
@@ -22,7 +20,7 @@ int g_lines = 0;
 bool level(Vehicle v, float& full, bool& ok) {
     __try {
         float cap = -1.0f, in = -1.0f;
-        vh::invoke<void>(kGet, v, &cap, &in);
+        vimp::gamehost::vehicle_petrol({v.a, v.b}, cap, in);
         ok = true;
         if (!(cap > 0.0f && cap < 100000.0f && in >= 0.0f)) return false;
         full = in < cap ? in / cap : 1.0f;
@@ -31,7 +29,7 @@ bool level(Vehicle v, float& full, bool& ok) {
 }
 bool fill(Vehicle v, float full) {
     __try {
-        vh::invoke<void>(kSet, v, full);
+        vimp::gamehost::set_vehicle_petrol({v.a, v.b}, full);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }

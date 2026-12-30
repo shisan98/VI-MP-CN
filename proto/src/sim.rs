@@ -1,5 +1,8 @@
 //! A simulated network for tests: datagrams between numbered nodes that may be lost, delayed,
-//! reordered (by jitter) or duplicated, all from a seeded generator so a failure repeats.
+//! reordered (by jitter), duplicated or held back and handed over in a burst, all from a seeded generator so a
+//! failure repeats.
+
+use std::collections::BTreeMap;
 
 /// xorshift64*: small, no dependencies, the same sequence on every machine.
 #[derive(Debug, Clone)]
@@ -56,6 +59,12 @@ struct InFlight {
 #[derive(Debug)]
 pub struct SimNet {
     pub cond: Conditions,
+    /// A node's own line, in place of `cond`, for what it sends and what it is sent. (Between two nodes that both
+    /// have one, the sender's.)
+    pub own: BTreeMap<usize, Conditions>,
+    /// Stalls: (every, long). At every `every` ms the network stops for `long` ms; what would have come meanwhile
+    /// comes all at once when it goes on.
+    pub stall: Option<(u64, u64)>,
     rng: Rng,
     flight: Vec<InFlight>,
     order: u64,
@@ -65,20 +74,28 @@ pub struct SimNet {
 
 impl SimNet {
     pub fn new(cond: Conditions, seed: u64) -> SimNet {
-        SimNet { cond, rng: Rng::new(seed), flight: Vec::new(), order: 0, sent: 0, lost: 0 }
+        SimNet { cond, own: BTreeMap::new(), stall: None, rng: Rng::new(seed), flight: Vec::new(), order: 0, sent: 0, lost: 0 }
     }
 
     pub fn send(&mut self, now: u64, from: usize, to: usize, bytes: Vec<u8>) {
+        let cond = self.own.get(&from).or_else(|| self.own.get(&to)).copied().unwrap_or(self.cond);
         self.sent += 1;
-        if self.rng.chance(self.cond.loss) {
+        if self.rng.chance(cond.loss) {
             self.lost += 1;
             return;
         }
-        let copies = if self.rng.chance(self.cond.duplicate) { 2 } else { 1 };
+        let copies = if self.rng.chance(cond.duplicate) { 2 } else { 1 };
         for _ in 0..copies {
-            let jitter = if self.cond.jitter_ms > 0 { self.rng.next_u64() % (self.cond.jitter_ms + 1) } else { 0 };
+            let jitter = if cond.jitter_ms > 0 { self.rng.next_u64() % (cond.jitter_ms + 1) } else { 0 };
+            let mut at = now + cond.delay_ms + jitter;
+            if let Some((every, long)) = self.stall {
+                let into = at % every.max(1);
+                if into < long {
+                    at += long - into;
+                }
+            }
             self.order += 1;
-            self.flight.push(InFlight { at: now + self.cond.delay_ms + jitter, order: self.order, from, to, bytes: bytes.clone() });
+            self.flight.push(InFlight { at, order: self.order, from, to, bytes: bytes.clone() });
         }
     }
 
@@ -102,6 +119,25 @@ impl SimNet {
 mod tests {
     use super::*;
     use crate::{Item, Msg, RelRecv, RelSend};
+
+    /// A node with a line of its own is alone on it, and what a stall holds back comes at its end, in order.
+    #[test]
+    fn a_line_of_its_own_and_a_stall() {
+        let mut net = SimNet::new(Conditions::PERFECT, 1);
+        net.own.insert(2, Conditions { loss: 1.0, ..Conditions::PERFECT });
+        net.stall = Some((1_000, 300));
+        for now in [990, 1_010, 1_200] {
+            for to in [1, 2] {
+                net.send(now, 0, to, vec![(now / 10) as u8]);
+            }
+            net.send(now, 2, 0, vec![0]);
+        }
+        let got = |net: &mut SimNet, now| net.deliver(now).into_iter().map(|(f, t, b)| (f, t, b[0])).collect::<Vec<_>>();
+        assert_eq!(got(&mut net, 990), [(0, 1, 99)]);
+        assert_eq!(got(&mut net, 1_299), []);
+        assert_eq!(got(&mut net, 1_300), [(0, 1, 101), (0, 1, 120)]);
+        assert_eq!((net.sent, net.lost), (9, 6));
+    }
 
     /// One reliable channel, node 0 to node 1, over a bad network: every item arrives exactly
     /// once and in order, and the acks (over the same bad network) let the sender forget them.

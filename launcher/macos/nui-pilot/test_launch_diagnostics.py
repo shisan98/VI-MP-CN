@@ -14,7 +14,7 @@ class LaunchDiagnostics(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
-        self.write("mods/ViceHook.log", "[23:59:58.000] plugin vimp.asi loaded\n")
+        self.write("mods/vimp-host.log", "[23:59:58.000] game image at\n")
 
     def test_hook_loaded_without_a_tick(self):
         self.write("pilot.log", "\x1b[2m2026-12-19T02:59:58.100000Z\x1b[0m boot\n"
@@ -30,8 +30,8 @@ class LaunchDiagnostics(unittest.TestCase):
         self.assertTrue(result["permission_error_logged"])
 
     def test_success_crossing_midnight_with_other_page_rendered(self):
-        self.write("mods/ViceHook.log", "[23:59:58.000] plugin vimp.asi loaded\n"
-                   "[00:02:45.200] plugin scripts run in game script thread 8\n")
+        self.write("mods/vimp-host.log", "[23:59:58.000] game image at\n"
+                   "[00:02:45.200] scripts run in game script thread 8\n")
         self.write("mods/vimp-lab.log", "[00:02:45.230] VI:MP client up (fixture)\n"
                    "[00:02:45.500] nui: page of vimp-derby: html/index.html\n")
         self.write("pilot.log", "MetalSharp: vimp-nui-dispatch.exe was started by the game\n"

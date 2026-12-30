@@ -155,9 +155,33 @@ int main() {
         check(takeRaw(false, kb) && !takeRaw(false, kbKeep) && !takeRaw(false, cursor), "raw keyboard: only with the keyboard");
     }
     {
+        const LPARAM first = 1, again = 1 | (1 << 30);
+        ConsoleKeys k;
+        check(k.take(WM_KEYDOWN, VK_F8, first, VK_F8, false) && k.take(WM_KEYDOWN, VK_F8, again, VK_F8, true) &&
+                  k.take(WM_KEYUP, VK_F8, first, VK_F8, true) && !k.take(WM_KEYUP, VK_F8, first, VK_F8, true),
+              "the console's key: its down, repeats and up are kept from the game, closed or open");
+        check(!k.take(WM_KEYDOWN, VK_F5, first, VK_F8, false) && !k.take(WM_KEYUP, VK_F5, first, VK_F8, false),
+              "console closed: other keys are the game's");
+        check(!k.take(WM_KEYDOWN, VK_F8, first, 0, false), "no console key: F8 is the game's");
+        check(k.take(WM_KEYDOWN, VK_OEM_4, first, VK_F8, true) && k.take(WM_KEYUP, VK_OEM_4, first, VK_F8, false),
+              "typed in the console: kept, and its up after the console closed");
+        check(!k.take(WM_KEYDOWN, 'W', first, VK_F8, false) && k.take(WM_KEYDOWN, 'W', again, VK_F8, true) &&
+                  !k.take(WM_KEYUP, 'W', first, VK_F8, true),
+              "held since before the console opened: the game gets its up");
+        check(k.take(WM_SYSKEYDOWN, VK_F10, first, VK_F10, false), "F10 as the console's key comes as a system key");
+        check(!k.take(WM_SYSKEYDOWN, VK_F4, first, VK_F4, true) && !k.take(WM_SYSKEYDOWN, VK_TAB, first, VK_F8, true),
+              "Alt+F4 and other system keys stay the window's");
+        check(!k.take(WM_CHAR, 'a', first, VK_F8, true), "only key messages");
+    }
+    {
         // WM_KEYDOWN's lParam: repeat count 1, scan 0x1E, extended, previous state down.
         const LPARAM lp = 1 | (0x1E << 16) | (1 << 24) | (1 << 30);
         check(keyBits('A', lp) == (0x41u | 0x1Eu << 8 | 1u << 16 | 1u << 17), "vk, scan, extended and repeat");
+        check(!keyLost(true, true) && keyLost(true, false) && !keyLost(false, false), "a key held for the page is let go when the game is left");
+        check(!buttonLost(true, true, false, true), "a button released over the game: its message comes");
+        check(buttonLost(true, true, false, false) && !buttonLost(true, true, true, false), "a drag out of the window ends with the release");
+        check(buttonLost(true, false, false, true) && !buttonLost(true, false, true, true) && !buttonLost(false, false, false, false),
+              "a button released in another program");
         check(buttonOf(WM_RBUTTONDBLCLK, 0) == 1 && buttonOf(WM_MBUTTONUP, 0) == 2, "right and middle");
         check(buttonOf(WM_XBUTTONDOWN, MAKEWPARAM(0, XBUTTON2)) == 4 && buttonOf(WM_XBUTTONDOWN, MAKEWPARAM(0, XBUTTON1)) == 3,
               "back and forward");
@@ -228,6 +252,25 @@ int main() {
         check(odd.pitch == 5632 && odd.bytes == 5464, "upload: 1366 wide pads to 5632");
         check(uploadFor(Rect{5, 5, 5, 9}, 64).empty() && uploadFor(Rect{}, 64).empty(), "upload: nothing for an empty rectangle");
         check(alignUp(0, 512) == 0 && alignUp(1, 512) == 512 && alignUp(512, 512) == 512 && alignUp(513, 512) == 1024, "alignUp");
+
+        // Waiting for the GPU: the event may still be signalled for an older wait that ran out.
+        {
+            uint64_t clock = 1000, finished = 1008;
+            int waits = 0;
+            bool stale = true;
+            const auto done = [&] { return clock >= finished; };
+            const auto now = [&] { return clock; };
+            const auto wait = [&](uint32_t left) {
+                ++waits;
+                if (stale) stale = false;  // returns at once
+                else clock = std::min(clock + left, finished);
+            };
+            check(waitDone(100, done, wait, now) && waits == 2, "a stale signal does not end the wait");
+            check(waitDone(100, done, wait, now) && waits == 2, "no wait when it is done already");
+            finished = 5000;
+            check(!waitDone(100, done, wait, now) && clock == 1108, "a wait that runs out takes its whole time, once");
+            check(!waitDone(0, done, wait, now) && waits == 3, "no time: only a look");
+        }
 
         // copyRows: only the rectangle, at the pitch.
         const uint32_t W = 70, H = 9, stride = W * 4;
@@ -448,6 +491,34 @@ int main() {
             ok &= !consumeRaw(true,gameplay,false);
         }
         check(ok && dispatched==100000, "100k mixed motion and button reports routed, game input suppressed only during UI");
+    }
+    {
+        // The interface's picture: only the bands that changed are uploaded (nui_frame.h).
+        const int w = 200, h = 150;
+        std::vector<uint8_t> a(w * h * 4), b(w * h * 4);
+        nuiframe::Bands bands;
+        std::vector<nuisurf::Rect> out;
+        bands.reset(w, h, true);
+        bands.take(out);
+        check(out.size() == 1 && out[0].left == 0 && out[0].top == 0 && out[0].right == w && out[0].bottom == h, "a new picture is one rectangle");
+        bands.take(out);
+        check(out.empty(), "taken once");
+        const nuisurf::Rect all{0, 0, w, h};
+        nuiframe::copyChanged(a.data(), b.data(), all, bands);
+        bands.take(out);
+        check(out.empty(), "nothing differs: nothing to upload");
+        b[(10 * w + 5) * 4] = 9;       // top left
+        b[(140 * w + 199) * 4] = 7;    // bottom right
+        nuiframe::copyChanged(a.data(), b.data(), all, bands);
+        bands.take(out);
+        check(out.size() == 2 && out[0].left == 0 && out[0].right == 64 && out[0].top == 0 && out[0].bottom == 64 && out[1].left == 192 &&
+                  out[1].right == w && out[1].top == 128 && out[1].bottom == h, "two far corners are two small rectangles");
+        check(a == b, "and the copy has them");
+        b[(70 * w + 100) * 4] = 1;
+        b[(20 * w + 100) * 4] = 1;
+        nuiframe::copyChanged(a.data(), b.data(), nuisurf::Rect{90, 60, 110, 80}, bands);
+        bands.take(out);
+        check(out.size() == 1 && out[0].top == 64 && a[(20 * w + 100) * 4] == 0, "only inside the part said to have changed");
     }
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;

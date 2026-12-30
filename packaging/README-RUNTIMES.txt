@@ -1,14 +1,14 @@
 VI:MP @VERSION@ - runtimes for JavaScript and C# resources
 ==========================================================
 
-You only need this if you turn on JavaScript or C# for resources. Lua needs none of it, and both are off
-by default.
+You need this on a server whose resources have JavaScript or C#, and in the game to play their C# (or their
+JavaScript, if you turn it on). Lua needs none of it.
 
 What is inside
 --------------
 - v8\       V8 13.0, for client JavaScript in the game (js=1 in vimp.ini).
-- node\     Node.js, for server JavaScript (set vimp_js 1 in server.cfg).
-- dotnet\   the .NET 10 runtime, for C# on the server (set vimp_csharp 1) and in the game (cs= in vimp.ini).
+- node\     Node.js, for server JavaScript.
+- dotnet\   the .NET 10 runtime, for C# on the server and in the game.
 - licenses\ their licences.
 
 How to install

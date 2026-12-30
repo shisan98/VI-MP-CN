@@ -21,3 +21,5 @@ vimp.db-*
 resources.key
 
 testdata/cs/resources/csclient/csclient.net.*
+# Output of client/trace_test.cpp when run from client/
+client/trace_test_out/

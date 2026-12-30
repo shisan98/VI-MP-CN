@@ -2,6 +2,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <string>
 
 namespace gamehud {
 
@@ -98,6 +100,80 @@ struct Hold {
             }
         }
         return true;
+    }
+};
+
+// The player's own values, kept in a file from the moment a server turns a setting off. The game may save its profile
+// while we hold them (it does when it closes on such a server), and then the next start reads Off as the player's own.
+// A value is dropped once a start finds the setting not Off, or once the player changes it while no server holds it.
+struct Own {
+    bool has[kCount] = {};
+    uint8_t value[kCount] = {};
+
+    bool any() const {
+        for (bool h : has)
+            if (h) return true;
+        return false;
+    }
+
+    // One "<offset> <value>" line each, in hex.
+    std::string text() const {
+        std::string out;
+        char line[16];
+        for (size_t i = 0; i < kCount; ++i) {
+            if (!has[i]) continue;
+            std::snprintf(line, sizeof line, "%03X %X\n", static_cast<unsigned>(kSettings[i].at), static_cast<unsigned>(value[i]));
+            out += line;
+        }
+        return out;
+    }
+
+    // Lines that are not a setting of ours, or whose value it cannot have, are skipped.
+    void read(const std::string& from) {
+        *this = Own{};
+        for (size_t p = 0; p < from.size();) {
+            size_t e = from.find('\n', p);
+            if (e == std::string::npos) e = from.size();
+            const std::string line = from.substr(p, e - p);
+            p = e + 1;
+            unsigned at = 0, v = 0;
+            if (std::sscanf(line.c_str(), "%x %x", &at, &v) != 2 || v > kMaxValue) continue;
+            for (size_t i = 0; i < kCount; ++i)
+                if (kSettings[i].at == at && v != kSettings[i].off) {
+                    has[i] = true;
+                    value[i] = static_cast<uint8_t>(v);
+                }
+        }
+    }
+
+    // Once, before the first Hold::apply of a game: a setting saved as Off gets the player's value again. How many did.
+    size_t giveBack(uint8_t* settings) {
+        size_t n = 0;
+        for (const Setting& s : kSettings)
+            if (settings[s.at] > kMaxValue) return 0;
+        for (size_t i = 0; i < kCount; ++i) {
+            if (!has[i]) continue;
+            uint8_t& v = settings[kSettings[i].at];
+            if (v == kSettings[i].off) {
+                v = value[i];
+                ++n;
+            } else {
+                has[i] = false;  // the game did not save ours
+            }
+        }
+        return n;
+    }
+
+    // After every Hold::apply.
+    void follow(const uint8_t* settings, const Hold& hold) {
+        for (size_t i = 0; i < kCount; ++i) {
+            if (hold.held[i]) {
+                has[i] = hold.before[i] != kSettings[i].off;
+                value[i] = has[i] ? hold.before[i] : 0;
+            } else if (has[i] && settings[kSettings[i].at] != value[i]) {
+                has[i] = false;  // changed by the player
+            }
+        }
     }
 };
 

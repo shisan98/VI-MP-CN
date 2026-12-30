@@ -122,6 +122,8 @@ pub struct EntityView {
     pub death: Option<(u16, u64)>,
     pub state: Option<vimp_proto::VehState>,
     pub plate: Option<vimp_proto::Plate>,
+    /// A player's wanted stars, as their own game shows them.
+    pub stars: u8,
 }
 
 /// Distance rates (always on, vehicles too): the least time between two poses of one entity that go
@@ -157,14 +159,6 @@ pub fn entity_type_label(kind: u8) -> &'static str {
         ENTITY_PLAYER => "ped",
         ENTITY_VEHICLE => "vehicle",
         _ => "object",
-    }
-}
-
-/// Maps `vimp_world_mode` to replicated client convars (`players_only`, `empty_world`).
-pub fn world_mode_convars(mode: &str) -> (&'static str, &'static str) {
-    match mode.trim().to_ascii_lowercase().as_str() {
-        "local" => ("0", "0"),
-        _ => ("1", "1"), // `empty` and anything else: players only, empty world sphere
     }
 }
 
@@ -379,11 +373,5 @@ mod tests {
         near(thinned(100, 50, 0), 30);
         near(thinned(50, 200, 0), 15);
         near(thinned(50, 100, u32::MAX - 1000), 30);
-    }
-
-    #[test]
-    fn world_mode_maps() {
-        assert_eq!(world_mode_convars("empty"), ("1", "1"));
-        assert_eq!(world_mode_convars("local"), ("0", "0"));
     }
 }

@@ -53,7 +53,7 @@ bool resolve() {
     return true;
 }
 
-// Points a module's imports of the functions at the hooks, also those an older vimp.asi took (importhook.h), or
+// Points a module's imports of the functions at the hooks, also those an older client took (importhook.h), or
 // (`back`) at user32 again. Returns the imports changed.
 int repoint(HMODULE m, const Entry* list, size_t n, bool back, HMODULE self) {
     __try {
@@ -83,10 +83,10 @@ int repoint(HMODULE m, const Entry* list, size_t n, bool back, HMODULE self) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
-// The layer's and the game's modules: not Windows' own, not ViceHook's, not ours (as mouseblock.cpp).
+// The layer's and the game's modules: not Windows' own, not the host's, not ours (as mouseblock.cpp).
 void look() {
     if (!resolve()) return;
-    HMODULE self = nullptr, vh = GetModuleHandleW(L"ViceHook.dll");
+    HMODULE self = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                        reinterpret_cast<LPCWSTR>(&hookSetCursor), &self);
     wchar_t win[MAX_PATH] = {};
@@ -97,7 +97,7 @@ void look() {
     const std::vector<Entry> list = entries();
     for (DWORD i = 0; i < bytes / sizeof(HMODULE) && i < 1024; ++i) {
         HMODULE m = mods[i];
-        if (m == self || m == vh || std::find(g_done.begin(), g_done.end(), m) != g_done.end()) continue;
+        if (m == self || std::find(g_done.begin(), g_done.end(), m) != g_done.end()) continue;
         g_done.push_back(m);
         wchar_t path[MAX_PATH] = {};
         GetModuleFileNameW(m, path, MAX_PATH);

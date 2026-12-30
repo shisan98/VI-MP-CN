@@ -78,7 +78,7 @@ struct Movement {
 };
 
 inline Motion motion(Motion message, bool previous, bool mapped, bool physical) {
-    // ViceHook can still report all keys up for one frame after a page closes.
+    // The host can still report all keys up for one frame after a page closes.
     // Only a new, non-repeating down in the game can start motion in that gap.
     const bool held = mapped || message.held || (physical && previous);
     return {held, held ? 0u : message.tapMs};

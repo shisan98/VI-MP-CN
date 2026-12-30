@@ -3,6 +3,7 @@
 #include "wire.h"
 #include "tuning_replica.h"
 #include "tuning_pace.h"
+#include "gamehost/runtime.h"
 #include <cstdio>
 
 using namespace wire;
@@ -61,8 +62,19 @@ void invalidate(uint16_t net, uint64_t) { if (net == kNet) ++game.dents; }
 }
 
 int kObjectFromRef = 1;
-void* getGameBase() { return &game; }
-uint32_t getGameVersion() { return 1794606036u; }
+} // namespace
+
+namespace vimp::host {
+void* gameBase() { return &game; }
+} // namespace vimp::host
+namespace vimp::gamehost {
+const RuntimeInfo& runtime_info() noexcept {
+    static constexpr RuntimeInfo mock{+[]() -> std::uint32_t { return 1794606036u; }};
+    return mock;
+}
+} // namespace vimp::gamehost
+
+namespace {
 bool headMatches(uintptr_t, int signature) { return signature != 0; }
 uint16_t sharedVehicleNet(Vehicle v, bool& shared) { shared = v == kCar; return shared ? kNet : 0; }
 
@@ -127,7 +139,7 @@ struct Shop {
     }
 };
 tuning::Pace<Vehicle> pace;
-uint32_t slotOf(uint32_t item) { return item && item < 5 ? 10 : item == 0xE0000001u ? 11 : 0; }
+uint32_t slotOf(uint32_t item) { return (item && item < 5) || item == 77 ? 10 : item == 0xE0000001u ? 11 : 0; }
 const char* fit(Vehicle vehicle, const tuning::Change& change) {
     Shop shop{vehicle};
     if (auto error = shop.open()) return error;
@@ -286,22 +298,97 @@ int main() {
     advance(2000);
     CHECK(state.applied == 1 && tuning::sameEquipment(game.equipment, preset));
 
-    // Reject a foreign part and an attempt to strip non-shop factory equipment
-    // without touching the target. A corrected revision must still apply.
+    // A part this game's shop does not offer is never fitted, and factory equipment it does not offer is never
+    // taken out by us, but neither costs the car the rest of its parts. A corrected revision still completes it.
     connect(false);
     accept();
     auto foreign = tuned;
     foreign.installed.push_back(0xBAD);
     deliver(1, foreign);
+    advance(2000);
+    CHECK(game.writes == 1 && tuning::sameEquipment(game.equipment, tuned));
+    CHECK(state.applied == 1 && !state.errors && !blocked(kNet, game.now) && game.dents == 1);
+    CHECK(!equipped(kNet)); // not all of it: the ordinary vehicle state still looks after the paint
+    const unsigned asked = game.queries;
+    advance(30000);
+    CHECK(game.writes == 1 && game.queries == asked && game.dents == 1 && game.uploads.empty()); // settled, no more tries
+    game.equipment = factory; // drifted: put right once more
+    advance(8000);
+    CHECK(game.writes == 2 && tuning::sameEquipment(game.equipment, tuned));
+    // Who takes such a car over does not report their own lack of the part, only what changes later.
+    g_netOwner[kNet] = g_myId;
+    g_myVehicles[1] = {kNet, kCar};
+    g_remotes.clear();
+    handover(kNet, 1, game.now);
+    advance(5000);
+    leaving(kNet, game.now);
+    CHECK(game.uploads.empty() && !blocked(kNet, game.now));
+    game.equipment = factory;
     advance(1000);
-    CHECK(!game.writes && !equipped(kNet) && state.errors == 1);
+    CHECK(game.uploads.size() == 1 && game.uploads[0] == vehicleTuning(kNet, 1, 2, factory));
+    receive(KIND_TUNING, game.uploads[0]);
+    game.equipment = tuned; // back to what they took over: that is a change too now
+    advance(1000);
+    CHECK(game.uploads.size() == 2 && game.uploads[1] == vehicleTuning(kNet, 1, 3, tuned));
+
+    connect(false);
+    accept();
     foreign.installed = {3};
-    deliver(2, foreign);
-    advance(1000);
-    CHECK(!game.writes && !game.plates && !game.dents && state.errors == 2);
-    deliver(3, tuned);
+    deliver(1, foreign);
+    advance(2000);
+    CHECK(game.writes == 1 && state.applied == 1 && !state.errors);
+    CHECK(tuning::sameEquipment(game.equipment, {kModel, 2, 0, {99, 3}}));
+    deliver(2, tuned);
     advance(1500);
-    CHECK(state.applied == 1 && game.writes == 1);
+    CHECK(state.applied == 2 && game.writes == 2 && equipped(kNet) && tuning::sameEquipment(game.equipment, tuned));
+
+    // The part it has stays where the owner's own is not offered: 77 belongs in slot 10, nobody here knows 0xBAD.
+    for (const uint32_t missing : {77u, 0xBADu}) {
+        connect(false);
+        accept();
+        foreign.installed = {99, 0xE0000001u, missing};
+        deliver(1, foreign);
+        advance(3000);
+        CHECK(tuning::sameEquipment(game.equipment, {kModel, 2, 0, {99, 1, 0xE0000001u}}));
+        CHECK(game.writes == 1 && state.applied == 1 && !state.errors && !equipped(kNet));
+    }
+    // A slot the owner emptied is emptied, also when a part of another slot is missing.
+    connect(false);
+    accept();
+    game.equipment = tuned;
+    foreign.installed = {99, 77};
+    deliver(1, foreign);
+    advance(3000);
+    CHECK(tuning::sameEquipment(game.equipment, {kModel, 2, 0, {99, 3}}));
+
+    // Once it has every part after all, it counts as complete, and losing one again is a change.
+    connect(false);
+    accept();
+    foreign.installed = {99, 3, 0xE0000001u, 0xBAD};
+    deliver(1, foreign);
+    advance(2000);
+    CHECK(!equipped(kNet));
+    game.equipment = foreign;
+    advance(6000);
+    CHECK(equipped(kNet) && game.uploads.empty());
+    g_netOwner[kNet] = g_myId;
+    g_myVehicles[1] = {kNet, kCar};
+    g_remotes.clear();
+    handover(kNet, 1, game.now);
+    advance(3000);
+    CHECK(game.uploads.empty());
+    game.equipment = tuned;
+    advance(1000);
+    CHECK(game.uploads.size() == 1 && game.uploads[0] == vehicleTuning(kNet, 1, 2, tuned));
+
+    // Another kit is still refused as a whole.
+    connect(false);
+    accept();
+    auto kit = tuned;
+    kit.kit = 9;
+    deliver(1, kit);
+    advance(15000);
+    CHECK(!game.writes && !state.applied && state.errors == 1 && !equipped(kNet));
 
     // The game can refuse a valid fit or keep the queue busy. Release damage
     // processing on bounded failure, never spin and never publish a partial state.

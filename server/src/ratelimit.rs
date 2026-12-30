@@ -175,7 +175,7 @@ pub struct FloodConfig {
 impl Default for FloodConfig {
     fn default() -> Self {
         FloodConfig {
-            move_rate: 1000.0,
+            move_rate: 2000.0,
             move_entity_rate: 150.0,
             node_rate: 600.0,
             node_key_rate: 30.0,

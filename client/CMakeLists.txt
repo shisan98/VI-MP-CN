@@ -1,5 +1,5 @@
-# vimp.asi: build against a built ViceHook (larp-support branch of ACDevkit/vicehook).
-#   cmake -S client -B build/client -A x64 -DVICEHOOK_DIR=C:/vicehook
+# vimp.dll: the client, with VI:MP's own base in the game (host/) inside it.
+#   cmake -S client -B build/client -A x64
 #   cmake --build build/client --config Release
 cmake_minimum_required(VERSION 3.21)
 project(vimp C CXX RC)
@@ -8,7 +8,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
-# The commit this vimp.asi comes from, for its log's first lines (taken when cmake configures).
+# The commit this vimp.dll comes from, for its log's first lines (taken when cmake configures).
 execute_process(COMMAND git rev-parse --short HEAD WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
                 OUTPUT_VARIABLE VIMP_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 execute_process(COMMAND git status --porcelain --untracked-files=no WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
@@ -30,7 +30,7 @@ endif()
 # Isolated two-client QA only. Not set in release.yml; does not change protocol support.
 option(VIMP_EXPERIMENTAL_HANDHELD_PHONE "Test remote handheld phone rendering on the supported game build" OFF)
 
-# vimp.asi's version resource (version.rc.in), from cli/Cargo.toml's version: the one the release is tagged with.
+# vimp.dll's version resource (version.rc.in), from cli/Cargo.toml's version: the one the release is tagged with.
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../cli/Cargo.toml" VIMP_VERSION_LINE REGEX "^version *= *\"[^\"]+\"" LIMIT_COUNT 1)
 string(REGEX REPLACE "^version *= *\"([^\"]+)\".*" "\\1" VIMP_VERSION "${VIMP_VERSION_LINE}")
 if(NOT VIMP_VERSION MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)")
@@ -44,11 +44,46 @@ else()
 endif()
 configure_file(version.rc.in "${CMAKE_CURRENT_BINARY_DIR}/gen/version.rc" @ONLY)
 
-set(VICEHOOK_DIR "" CACHE PATH "ViceHook source folder (with sdk/inc and build/Release/ViceHook.lib)")
-if(NOT EXISTS "${VICEHOOK_DIR}/sdk/inc/main.h")
-  message(FATAL_ERROR "set -DVICEHOOK_DIR to the ViceHook source folder")
+# The base that joins the client to the game (host/): the game image, its natives, the script thread, input, overlay and
+# spawning. MinHook puts its hooks in; the client's own hooks use the same copy.
+include(FetchContent)
+FetchContent_Declare(minhook
+  GIT_REPOSITORY https://github.com/TsudaKageyu/minhook.git
+  GIT_TAG 9fbd087432700d73fc571118d6a9697a36443d88)  # v1.3.3
+FetchContent_GetProperties(minhook)
+if(NOT minhook_POPULATED)
+  FetchContent_Populate(minhook)  # v1.3.3 has no CMake build of its own
 endif()
-find_library(VICEHOOK_LIB ViceHook PATHS "${VICEHOOK_DIR}/build/Release" "${VICEHOOK_DIR}/build" NO_DEFAULT_PATH REQUIRED)
+add_library(minhook STATIC
+  "${minhook_SOURCE_DIR}/src/buffer.c" "${minhook_SOURCE_DIR}/src/hook.c" "${minhook_SOURCE_DIR}/src/trampoline.c"
+  "${minhook_SOURCE_DIR}/src/hde/hde64.c")
+target_include_directories(minhook PUBLIC "${minhook_SOURCE_DIR}/include")
+set(HOST_PARTS host/overlay.cpp host/console.cpp host/trace.cpp host/input.cpp host/spawn.cpp)
+add_library(vimp_host STATIC host/core.cpp ${HOST_PARTS})
+target_link_libraries(vimp_host PUBLIC minhook psapi)
+target_compile_options(vimp_host PRIVATE /W4 /EHa /utf-8)  # /EHa: it guards the game's faults with __try
+
+# xinput1_4.dll, for a layer that loads no mods by itself (host/loader.cpp), and the ViceHook.dll that only VI:MP's
+# older launchers and macOS app still ask for (host/compat_vicehook.cpp). In folders of their own: a test beside an
+# xinput1_4.dll would load it in place of Windows'.
+add_library(vimp_loader SHARED host/loader.cpp host/xinput1_4.def)
+set_target_properties(vimp_loader PROPERTIES OUTPUT_NAME xinput1_4
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/loader")
+add_library(vimp_compat SHARED host/compat_vicehook.cpp)
+set_target_properties(vimp_compat PROPERTIES OUTPUT_NAME ViceHook
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/compat")
+target_compile_options(vimp_loader PRIVATE /W4 /utf-8)
+target_compile_options(vimp_compat PRIVATE /W4 /utf-8)
+
+# The host without the game (host/tests). host_selftest also takes the game's exe, to check the native scan against it.
+add_executable(host_selftest host/tests/selftest.cpp ${HOST_PARTS})
+target_link_libraries(host_selftest PRIVATE minhook psapi)
+add_executable(host_overlay_test host/tests/overlaytest.cpp)
+add_executable(host_nativelock_test host/tests/nativelocktest.cpp)
+add_executable(host_doorlist_test host/tests/doorlisttest.cpp)
+foreach(host_test IN ITEMS host_selftest host_overlay_test host_nativelock_test host_doorlist_test)
+  target_compile_options(${host_test} PRIVATE /EHa /utf-8)
+endforeach()
 
 # The resources' client scripts run on CfxLua (MIT): Lua 5.4 with FiveM's syntax and vectors, the
 # `luaglm-548` branch of citizenfx/lua, built with FiveM's options (as third_party/mlua-sys/build does
@@ -93,8 +128,9 @@ embed_text("${CMAKE_CURRENT_SOURCE_DIR}/../server/src/prelude_runtimes.lua" prel
 embed_text("${CMAKE_CURRENT_SOURCE_DIR}/../server/src/profiler.html" profiler_html kProfilerHtml)
 embed_text("${CMAKE_CURRENT_SOURCE_DIR}/../server/src/js_api.js" js_api_js kJsApi)
 embed_text("${CMAKE_CURRENT_SOURCE_DIR}/js_client.js" js_client_js kJsClient)
+embed_text("${CMAKE_CURRENT_SOURCE_DIR}/joincard.html" joincard_html kJoinCardHtml)
 
-option(VIMP_JS "Build vimp.asi with JavaScript for client scripts (V8)" OFF)
+option(VIMP_JS "Build vimp.dll with JavaScript for client scripts (V8)" OFF)
 set(V8_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/v8" CACHE PATH "V8 13.0 folder (tools/fetch-v8.ps1)")
 if(VIMP_JS)
   if(NOT EXISTS "${V8_DIR}/include/v8.h")
@@ -104,8 +140,15 @@ if(VIMP_JS)
     COMPILE_DEFINITIONS "V8_COMPRESS_POINTERS;V8_31BIT_SMIS_ON_64BIT_ARCH;V8_ENABLE_SANDBOX")
   file(GLOB V8_FILES "${V8_DIR}/bin/*")
 endif()
-option(VIMP_CSHARP "Build vimp.asi with C# for client scripts (.NET)" OFF)
+option(VIMP_CSHARP "Build vimp.dll with C# for client scripts (.NET)" OFF)
 find_program(DOTNET_EXE dotnet)
+if(VIMP_CSHARP)
+  # vimp-cs.exe: the process client C# runs in, which cs.cpp starts and locks up.
+  add_executable(vimp_cs WIN32 cs_host.cpp)
+  target_compile_options(vimp_cs PRIVATE /W4 /EHsc /utf-8)
+  target_link_options(vimp_cs PRIVATE /ENTRY:wmainCRTStartup)
+  set_target_properties(vimp_cs PROPERTIES OUTPUT_NAME vimp-cs RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/cs")
+endif()
 function(vimp_use_cs TARGET)
   if(NOT VIMP_CSHARP)
     return()
@@ -113,13 +156,14 @@ function(vimp_use_cs TARGET)
   target_sources(${TARGET} PRIVATE cs.cpp)
   target_compile_definitions(${TARGET} PRIVATE VIMP_CSHARP)
   set_source_files_properties(cs.cpp PROPERTIES COMPILE_OPTIONS "/std:c++20")
+  add_dependencies(${TARGET} vimp_cs)
   if(DOTNET_EXE)
     add_custom_command(TARGET ${TARGET} POST_BUILD
       COMMAND "${DOTNET_EXE}" build "${CMAKE_CURRENT_SOURCE_DIR}/../dotnet/CitizenFX.Core.Client" -c Release -nologo -v q
               -o "$<TARGET_FILE_DIR:${TARGET}>/cs"
       VERBATIM)
   else()
-    message(WARNING "VIMP_CSHARP: dotnet not found; build dotnet/CitizenFX.Core.Client into a cs folder beside vimp.asi")
+    message(WARNING "VIMP_CSHARP: dotnet not found; build dotnet/CitizenFX.Core.Client into a cs folder beside vimp.dll")
   endif()
 endfunction()
 
@@ -152,31 +196,54 @@ set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 set(OPUS_STATIC_RUNTIME ON CACHE BOOL "" FORCE)
 add_subdirectory("${OPUS_DIR}" opus EXCLUDE_FROM_ALL)
 
+# The pause menu's layout builder, from modsdk (MIT, third_party/modsdk).
+set(MODSDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/modsdk")
+set(MODSDK_MENU "${MODSDK_DIR}/rbf.cpp" "${MODSDK_DIR}/pause_menu.cpp")
+
 set(FRAME_CAPTURE_SOURCES frame_capture.cpp shot_jpeg.cpp)
-add_library(vimp SHARED vimp.cpp trace.cpp scripts.cpp script_sandbox.cpp nui.cpp nui_surface.cpp nui_frame.cpp page_texture.cpp ${FRAME_CAPTURE_SOURCES} mouseblock.cpp syscursor.cpp native_prompts.cpp native_blip_names.cpp native_interactions.cpp voice.cpp ui_fonts.rc
+add_library(vimp SHARED vimp.cpp trace.cpp scripts.cpp script_sandbox.cpp script_watch.cpp nui.cpp launcherpage.cpp nui_surface.cpp nui_frame.cpp page_texture.cpp dui_surface.cpp ${FRAME_CAPTURE_SOURCES} sysperf.cpp mouseblock.cpp syscursor.cpp native_prompts.cpp native_blip_names.cpp native_interactions.cpp voice.cpp pausemenu.cpp ${MODSDK_MENU} ui_fonts.rc
             "${CMAKE_CURRENT_BINARY_DIR}/gen/version.rc")
-target_include_directories(vimp PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
-# Reuse ViceHook's MinHook dependency.
-find_library(POSE_MINHOOK minhook PATHS "${VICEHOOK_DIR}/build/Release" "${VICEHOOK_DIR}/build" NO_DEFAULT_PATH REQUIRED)
-target_include_directories(vimp PRIVATE "${VICEHOOK_DIR}/build/_deps/minhook-src/include")
-target_link_libraries(vimp PRIVATE "${POSE_MINHOOK}")
+target_sources(vimp PRIVATE gamehost/host.cpp gamehost/lifecycle.cpp gamehost/natives.cpp gamehost/renderer.cpp
+  gamehost/runtime.cpp gamehost/spawn.cpp gamehost/script_cells.cpp gamehost/vehicle.cpp gamehost/entities.cpp gamehost/effects.cpp gamehost/doors.cpp
+  gamehost/ped.cpp gamehost/camera.cpp)
+target_include_directories(vimp PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/gen")
 add_executable(bonepreview_test bonepreview_test.cpp)
-target_link_libraries(vimp PRIVATE "${VICEHOOK_LIB}" ws2_32 lua54 opus winmm shcore windowscodecs ole32)
-target_compile_options(vimp PRIVATE /W4 /EHsc /utf-8)
+add_executable(gamehost_contract_test gamehost_contract_test.cpp gamehost/host.cpp)
+target_compile_options(gamehost_contract_test PRIVATE /W4 /EHsc /utf-8)
+foreach(gamehost_test IN ITEMS gamehost_gamepad_test gamehost_runtime_test gamehost_presentation_test)
+  add_executable(${gamehost_test} ${gamehost_test}.cpp)
+  target_compile_options(${gamehost_test} PRIVATE /W4 /EHsc /utf-8)
+endforeach()
+# Exercise the production adapters against the actual SDK declarations with recording stubs, not a running game.
+add_executable(gamehost_adapter_test gamehost_adapter_test.cpp
+  gamehost/lifecycle.cpp gamehost/renderer.cpp gamehost/natives.cpp
+  gamehost/spawn.cpp gamehost/runtime.cpp)
+target_compile_options(gamehost_adapter_test PRIVATE /W4 /EHsc /utf-8)
+foreach(domain IN ITEMS camera ped)
+  if(domain STREQUAL "camera")
+    set(domain_test gamehost_camera_adapter_test)
+  else()
+    set(domain_test gamehost_ped_test)
+  endif()
+  add_executable(${domain_test} ${domain_test}.cpp gamehost/${domain}.cpp)
+  target_compile_options(${domain_test} PRIVATE /W4 /EHsc /utf-8)
+endforeach()
+target_link_libraries(vimp PRIVATE vimp_host ws2_32 lua54 opus winmm shcore windowscodecs ole32 pdh dxgi)
+target_compile_options(vimp PRIVATE /W4 /EHsc /utf-8 /bigobj)  # /bigobj: vimp.cpp has more sections than a plain object holds
 target_compile_definitions(vimp PRIVATE VIMP_VERSION_STR="${VIMP_VERSION}")
 if(VIMP_EXPERIMENTAL_HANDHELD_PHONE)
   target_compile_definitions(vimp PRIVATE VIMP_EXPERIMENTAL_HANDHELD_PHONE=1)
 endif()
 
-set_target_properties(vimp PROPERTIES SUFFIX ".asi")
 vimp_use_js(vimp)
 vimp_use_cs(vimp)
 
-# vimp_stream.dll: the server's streamed files (stream/ folders of resources), for the game layer's mods folder, which
-# loads it before the game reads its first file (vimp_stream.cpp). VISE's vise-vfs Layer 2, MIT: third_party/vise_vfs.
+# VISE's vise-vfs, MIT: its Layer 2 gives the game the server's streamed files (vimp_stream.cpp), and the map categories
+# use its hooks.
 set(VISE_VFS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/vise_vfs")
-add_library(map_categories STATIC map_categories.cpp map_heap.cpp map_hooks.cpp map_text.cpp map_tooltip.cpp map_tint.cpp
+add_library(map_categories STATIC map_categories.cpp map_heap.cpp map_hooks.cpp map_text.cpp map_tooltip.cpp map_tint.cpp map_picture.cpp
             third_party/vise_map/map_rows.cpp
+            map_layout.cpp third_party/modsdk/rbf.cpp
             "${VISE_VFS_DIR}/hook_memory.cpp" "${VISE_VFS_DIR}/thread_suspend.cpp")
 target_include_directories(map_categories PRIVATE "${VISE_VFS_DIR}" "${VISE_VFS_DIR}/include")
 target_compile_features(map_categories PRIVATE cxx_std_20)
@@ -185,12 +252,18 @@ target_link_libraries(vimp PRIVATE map_categories)
 add_executable(map_catalog_test map_catalog_test.cpp)
 target_compile_features(map_catalog_test PRIVATE cxx_std_20)
 target_compile_options(map_catalog_test PRIVATE /W4 /EHsc /utf-8)
-add_library(vimp_stream SHARED vimp_stream.cpp "${VISE_VFS_DIR}/stream_hook.cpp" "${VISE_VFS_DIR}/hook_memory.cpp"
-            "${VISE_VFS_DIR}/thread_suspend.cpp")
+# The server's streamed files (stream/ folders of resources), C++20 as VISE's code. hook_memory is in map_categories.
+add_library(vimp_stream STATIC vimp_stream.cpp "${VISE_VFS_DIR}/stream_hook.cpp")
+target_link_libraries(vimp_stream PRIVATE map_categories)
+target_link_libraries(vimp PRIVATE vimp_stream)
 target_include_directories(vimp_stream PRIVATE "${VISE_VFS_DIR}" "${VISE_VFS_DIR}/include")
 target_compile_definitions(vimp_stream PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_features(vimp_stream PRIVATE cxx_std_20)
 target_compile_options(vimp_stream PRIVATE /W4 /permissive- /EHsc /utf-8)
+
+# datadir_test: where the client keeps vimp.ini, its logs and the rest (datadir.h), no game.
+add_executable(datadir_test datadir_test.cpp)
+target_compile_options(datadir_test PRIVATE /W4 /EHsc /utf-8)
 
 # wire_test: the C++ protocol (wire.h) against a real vimp-server, no game (see wire_test.cpp).
 add_executable(wire_test wire_test.cpp)
@@ -200,7 +273,7 @@ add_executable(tuningsync_test tuningsync_test.cpp)
 target_compile_options(tuningsync_test PRIVATE /W4 /EHsc /utf-8)
 target_link_libraries(wire_test PRIVATE ws2_32)
 target_compile_options(wire_test PRIVATE /W4 /EHsc /utf-8)
-# The tests that join a real server say this version in their HELLO, as vimp.asi does: a server with
+# The tests that join a real server say this version in their HELLO, as vimp.dll does: a server with
 # vimp_min_client_version (its own version by default) turns one that says none or an older one away.
 target_compile_definitions(wire_test PRIVATE VIMP_VERSION_STR="${VIMP_VERSION}")
 
@@ -220,6 +293,10 @@ target_compile_options(propshare_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(interp_test interp_test.cpp)
 target_compile_options(interp_test PRIVATE /W4 /EHsc /utf-8)
 
+# smoothride_test: smoothride.h (the car we ride in as a passenger, without steps) on a made-up drive, no game.
+add_executable(smoothride_test smoothride_test.cpp)
+target_compile_options(smoothride_test PRIVATE /W4 /EHsc /utf-8)
+
 # netlost_test: netlost.h (the connection-lost box and its countdown), no game.
 add_executable(netlost_test netlost_test.cpp)
 target_compile_options(netlost_test PRIVATE /W4 /EHsc /utf-8)
@@ -228,9 +305,17 @@ target_compile_options(netlost_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(filecache_test filecache_test.cpp)
 target_compile_options(filecache_test PRIVATE /W4 /EHsc /utf-8)
 
+# playerorder_test: playerorder.h (what a server script tells a player's own game to do), no game.
+add_executable(playerorder_test playerorder_test.cpp)
+target_compile_options(playerorder_test PRIVATE /W4 /EHsc /utf-8)
+
 # loadscreen_test: loadscreen.h (the server's loading screen: the marker, the launcher's folder, when it closes), no game.
 add_executable(loadscreen_test loadscreen_test.cpp)
 target_compile_options(loadscreen_test PRIVATE /W4 /EHsc /utf-8)
+
+# joincard_test: joincard.h (the card of presentCard: its pieces, the answer, what comes late), no game.
+add_executable(joincard_test joincard_test.cpp)
+target_compile_options(joincard_test PRIVATE /W4 /EHsc /utf-8)
 
 # sessionseal_test: sessionseal.h (X25519, HMAC-SHA256, the session key and the wrapped file key), no game.
 add_executable(sessionseal_test sessionseal_test.cpp)
@@ -281,6 +366,23 @@ target_compile_options(personal_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(serverlist_test serverlist_test.cpp)
 target_compile_options(serverlist_test PRIVATE /W4 /EHsc /utf-8)
 
+# launcherpage_test: launcherline.h (what vimp.dll and the launcher's page in the game tell each other), no game.
+add_executable(launcherpage_test launcherpage_test.cpp)
+target_compile_options(launcherpage_test PRIVATE /W4 /EHsc /utf-8)
+
+# rbf_test, pause_menu_test: the pause menu's layout builder (third_party/modsdk), no game. VIMP_SAMPLE_PAUSE_MENU
+# may name the game's pause_menu_main layout, extracted from your own copy, for the full build test.
+add_executable(rbf_test rbf_test.cpp)
+target_compile_options(rbf_test PRIVATE /W4 /EHsc /utf-8)
+add_executable(pause_menu_test pause_menu_test.cpp)
+target_compile_options(pause_menu_test PRIVATE /W4 /EHsc /utf-8)
+# map_layout_test: the changes to the game's map screen (map_layout.h), no game.
+add_executable(map_layout_test map_layout_test.cpp)
+target_compile_options(map_layout_test PRIVATE /W4 /EHsc /utf-8)
+# pausemenu_lang_test: the entries' words in each language of the game, no game.
+add_executable(pausemenu_lang_test pausemenu_lang_test.cpp)
+target_compile_options(pausemenu_lang_test PRIVATE /W4 /EHsc /utf-8)
+
 # serverui_test: serverui.h (the parts of the built-in interface a server turns off), no game.
 add_executable(serverui_test serverui_test.cpp)
 target_compile_options(serverui_test PRIVATE /W4 /EHsc /utf-8)
@@ -293,9 +395,17 @@ target_compile_options(syncrates_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(anim_test anim_test.cpp)
 target_compile_options(anim_test PRIVATE /W4 /EHsc /utf-8)
 
+# settle_test: a copy that walks to where its player stands gets there and stays (settle.h), no game.
+add_executable(settle_test settle_test.cpp)
+target_compile_options(settle_test PRIVATE /W4 /EHsc /utf-8)
+
 # gait_test: the gait from the buttons and the speed, a running copy's order horizon (gait.h), no game.
 add_executable(gait_test gait_test.cpp)
 target_compile_options(gait_test PRIVATE /W4 /EHsc /utf-8)
+
+# seat_test: a copy stays in its seat for as long as its player does (seatkeep.h), no game.
+add_executable(seat_test seat_test.cpp)
+target_compile_options(seat_test PRIVATE /W4 /EHsc /utf-8)
 
 # taskgate_test: which remote copies are given no new order (taskgate.h), no game.
 add_executable(taskgate_test taskgate_test.cpp)
@@ -329,13 +439,25 @@ target_compile_options(look_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(grime_test grime_test.cpp)
 target_compile_options(grime_test PRIVATE /W4 /EHsc /utf-8)
 
+# speech_test: the lines peds say (speech.h), no game.
+add_executable(speech_test speech_test.cpp)
+target_compile_options(speech_test PRIVATE /W4 /EHsc /utf-8)
+
 # typing_test: the typing dots on name tags (typing.h), no game.
 add_executable(typing_test typing_test.cpp)
 target_compile_options(typing_test PRIVATE /W4 /EHsc /utf-8)
 
+# wanted_test: a player's wanted stars for the others (wanted.h), no game.
+add_executable(wanted_test wanted_test.cpp)
+target_compile_options(wanted_test PRIVATE /W4 /EHsc /utf-8)
+
 # ride_test: standing on something that moves (ride.h), no game.
 add_executable(ride_test ride_test.cpp)
 target_compile_options(ride_test PRIVATE /W4 /EHsc /utf-8)
+
+# heldby_test: a player a script attached to someone or something (heldby.h), no game.
+add_executable(heldby_test heldby_test.cpp)
+target_compile_options(heldby_test PRIVATE /W4 /EHsc /utf-8)
 
 # indoors_test: rooms and interiors (indoors.h), no game.
 add_executable(indoors_test indoors_test.cpp)
@@ -345,21 +467,53 @@ target_compile_options(indoors_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(moved_test moved_test.cpp)
 target_compile_options(moved_test PRIVATE /W4 /EHsc /utf-8)
 
+# doors_test: the doors players open and shut (doors.h), no game.
+add_executable(doors_test doors_test.cpp)
+target_compile_options(doors_test PRIVATE /W4 /EHsc /utf-8)
+
 # tow_test: towing a trailer (tow.h), no game.
 add_executable(tow_test tow_test.cpp)
 target_compile_options(tow_test PRIVATE /W4 /EHsc /utf-8)
+
+# trains_test: the game's trains, the same for everyone (trains.h), no game.
+add_executable(trains_test trains_test.cpp)
+target_compile_options(trains_test PRIVATE /W4 /EHsc /utf-8)
+
+# onecopy_test: a second VI:MP in the same game does nothing (onecopy.h), no game.
+add_executable(onecopy_test onecopy_test.cpp)
+target_compile_options(onecopy_test PRIVATE /W4 /EHsc /utf-8)
+
+# alarm_test: which car's alarm sounds (alarm.h), no game.
+add_executable(alarm_test alarm_test.cpp)
+target_compile_options(alarm_test PRIVATE /W4 /EHsc /utf-8)
 
 # fuel_test: the petrol in a shared vehicle (fuel.h), no game.
 add_executable(fuel_test fuel_test.cpp)
 target_compile_options(fuel_test PRIVATE /W4 /EHsc /utf-8)
 
+# drivetrain_test: a vehicle's engine and gearbox readings (drivetrain.h), no game.
+add_executable(drivetrain_test drivetrain_test.cpp)
+target_compile_options(drivetrain_test PRIVATE /W4 /EHsc /utf-8)
+
 # blast_test: an explosion that throws our ped (blast.h), no game.
 add_executable(blast_test blast_test.cpp)
 target_compile_options(blast_test PRIVATE /W4 /EHsc /utf-8)
 
+# unseen_test: a player a script hides or makes see-through (unseen.h), no game.
+add_executable(unseen_test unseen_test.cpp)
+target_compile_options(unseen_test PRIVATE /W4 /EHsc /utf-8)
+
 # emote_test: an animation a resource plays on its player (emote.h), no game.
 add_executable(emote_test emote_test.cpp)
 target_compile_options(emote_test PRIVATE /W4 /EHsc /utf-8)
+
+# effects_test: the particle effects a resource starts for everyone (effects.h), no game.
+add_executable(effects_test effects_test.cpp)
+target_compile_options(effects_test PRIVATE /W4 /EHsc /utf-8)
+
+# rawkeys_test: FiveM's IsRawKey* functions (rawkeys.h), no game.
+add_executable(rawkeys_test rawkeys_test.cpp)
+target_compile_options(rawkeys_test PRIVATE /W4 /EHsc /utf-8)
 
 # stun_test: the stun gun (stun.h), no game.
 add_executable(stun_test stun_test.cpp)
@@ -373,9 +527,21 @@ target_link_libraries(frame_capture_test PRIVATE d3d12 dxgi windowscodecs ole32 
 target_compile_options(shot_test PRIVATE /W4 /EHsc /utf-8)
 
 # game_view_test: synthetic D3D12 frames through the actual NUI helper. Pass the built vimp.exe as its argument.
-add_executable(game_view_test EXCLUDE_FROM_ALL game_view_test.cpp nui.cpp nui_surface.cpp nui_frame.cpp page_texture.cpp ${FRAME_CAPTURE_SOURCES} mouseblock.cpp syscursor.cpp)
+add_executable(game_view_test EXCLUDE_FROM_ALL game_view_test.cpp nui.cpp nui_surface.cpp nui_frame.cpp page_texture.cpp dui_surface.cpp ${FRAME_CAPTURE_SOURCES} mouseblock.cpp syscursor.cpp)
 target_compile_options(game_view_test PRIVATE /W4 /EHsc /utf-8)
 target_link_libraries(game_view_test PRIVATE ws2_32 shcore windowscodecs ole32 d3d12 dxgi)
+
+# dui_test: CreateDui's pages through the actual NUI helper. Pass the built vimp.exe as its argument.
+add_executable(dui_test EXCLUDE_FROM_ALL dui_test.cpp nui.cpp nui_surface.cpp nui_frame.cpp page_texture.cpp dui_surface.cpp ${FRAME_CAPTURE_SOURCES} mouseblock.cpp syscursor.cpp)
+target_compile_definitions(dui_test PRIVATE VIMP_NUI_TEST)
+target_compile_options(dui_test PRIVATE /W4 /EHsc /utf-8)
+target_link_libraries(dui_test PRIVATE ws2_32 shcore windowscodecs ole32 d3d12 dxgi)
+
+# nui_game_test: in-game pages in a program that stands in for the game (a window with a Direct3D 12 swap chain): the page
+# in its frame, and the mouse and keys a page gets. No game, no helper.
+add_executable(nui_game_test EXCLUDE_FROM_ALL nui_game_test.cpp nui_surface.cpp nui_frame.cpp page_texture.cpp ${FRAME_CAPTURE_SOURCES} mouseblock.cpp syscursor.cpp)
+target_compile_options(nui_game_test PRIVATE /W4 /EHsc /utf-8)
+target_link_libraries(nui_game_test PRIVATE shcore windowscodecs ole32 d3d12 dxgi user32 gdi32)
 
 # The example's Lua handlers with controlled delivery of client and server events.
 add_executable(game_view_calls_test game_view_calls_test.cpp)
@@ -393,6 +559,10 @@ target_compile_options(paxleave_test PRIVATE /W4 /EHsc /utf-8)
 # jitter_test: the adaptive playback delay and the clock slew (jitter.h) over a simulated network, no game.
 add_executable(jitter_test jitter_test.cpp)
 target_compile_options(jitter_test PRIVATE /W4 /EHsc /utf-8)
+
+# standin_test: what is said of our player while our game stands still (standin.h), no game.
+add_executable(standin_test standin_test.cpp)
+target_compile_options(standin_test PRIVATE /W4 /EHsc /utf-8)
 
 # pending_test: the game's pending vehicle table and reference pool as pending.h reads them, no game.
 add_executable(pending_test pending_test.cpp)
@@ -449,6 +619,18 @@ target_compile_options(nui_device_diag_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(mouseblock_test mouseblock_test.cpp)
 target_compile_options(mouseblock_test PRIVATE /W4 /EHsc /utf-8)
 
+# importhook_test: an import taken by an older vimp.asi that never unloaded is taken over (importhook.h), and the left
+# button read past user32 as the F8 console does. The older copy is a small DLL of that name.
+add_library(importhook_old SHARED importhook_old.cpp)
+set_target_properties(importhook_old PROPERTIES OUTPUT_NAME vimp SUFFIX .asi
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/importhook_old/$<CONFIG>"
+                      ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/importhook_old/$<CONFIG>")
+add_executable(importhook_test importhook_test.cpp)
+target_compile_definitions(importhook_test PRIVATE OLD_CLIENT="$<TARGET_FILE:importhook_old>")
+target_compile_options(importhook_test PRIVATE /W4 /EHsc /utf-8)
+target_link_libraries(importhook_test PRIVATE user32)
+add_dependencies(importhook_test importhook_old)
+
 # syscursor_test: Windows' cursor for a page while the game hides and pins it (syscursor.h: what the game asks of it
 # meanwhile is kept and given back). The test plays user32: the PC's own cursor does not move. No game.
 add_executable(syscursor_test syscursor_test.cpp)
@@ -487,6 +669,8 @@ target_compile_options(outfit_test PRIVATE /W4 /EHsc /utf-8)
 
 add_executable(keyheld_test keyheld_test.cpp)
 target_compile_options(keyheld_test PRIVATE /W4 /EHsc /utf-8)
+add_executable(mapkey_test mapkey_test.cpp)
+target_compile_options(mapkey_test PRIVATE /W4 /EHsc /utf-8)
 
 # aim_test: a copy that aims and fires like its player (aim.h: the weapon task's block, when it is given), no game.
 add_executable(aim_test aim_test.cpp)
@@ -494,6 +678,9 @@ target_compile_options(aim_test PRIVATE /W4 /EHsc /utf-8)
 
 # combat_test: PvP decisions with no game (combat.h: whose damage a copy's drop is, health that follows, HURTs).
 add_executable(combat_test combat_test.cpp)
+# gameevents_test: which losses become gameEventTriggered (gameevents.h), no game.
+add_executable(gameevents_test gameevents_test.cpp)
+target_compile_options(gameevents_test PRIVATE /W4 /EHsc /utf-8)
 target_compile_options(combat_test PRIVATE /W4 /EHsc /utf-8)
 
 # chatedit_test: the chat's entry line as a text field (chatedit.h: cursor, selection, words, paste, history), no game.
@@ -504,10 +691,17 @@ target_compile_options(chatedit_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(concore_test concore_test.cpp)
 target_compile_options(concore_test PRIVATE /W4 /EHsc /utf-8)
 
+# conbind_test: the console's bind, unbind, exec and connect without the game (conbind.h).
+add_executable(conbind_test conbind_test.cpp)
+target_compile_options(conbind_test PRIVATE /W4 /EHsc /utf-8)
+
 # profiler_test: the F8 console's profiler without the game (profiler.h: the recording, its file, its commands' words).
 add_executable(profiler_test profiler_test.cpp)
 target_compile_options(profiler_test PRIVATE /W4 /EHsc /utf-8)
 
+# nui_media_test: which page may use the microphone and the webcam (nui_media.h), no window, no game.
+add_executable(nui_media_test nui_media_test.cpp)
+target_compile_options(nui_media_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(nui_profile_test nui_profile_test.cpp)
 target_compile_options(nui_profile_test PRIVATE /W4 /EHsc /utf-8)
 
@@ -521,10 +715,15 @@ target_compile_options(chatcmd_test PRIVATE /W4 /EHsc /utf-8)
 # ui_preview: the in-game interface (ui_kit.h) drawn on a picture, no game (see ui_preview.cpp).
 add_executable(ui_preview ui_preview.cpp ui_fonts.rc)
 target_compile_options(ui_preview PRIVATE /W4 /EHsc /utf-8)
+# sysperf_test: the PC's readings for the performance overlays (sysperf.h), printed; no game.
+add_executable(sysperf_test sysperf_test.cpp sysperf.cpp)
+target_compile_options(sysperf_test PRIVATE /W4 /EHsc /utf-8)
+target_link_libraries(sysperf_test PRIVATE dxgi pdh d3d11)
 # scripts_test: the client scripts (scripts.cpp) against a real vimp-server, natives stubbed, no game.
-add_executable(scripts_test scripts_test.cpp scripts.cpp script_sandbox.cpp nui.cpp nui_surface.cpp nui_frame.cpp page_texture.cpp ${FRAME_CAPTURE_SOURCES} mouseblock.cpp syscursor.cpp native_prompts.cpp native_blip_names.cpp native_interactions.cpp voice.cpp)
-target_compile_definitions(scripts_test PRIVATE VICEHOOK_BUILDING VIMP_VERSION_STR="${VIMP_VERSION}")
-target_include_directories(scripts_test PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
+add_executable(scripts_test scripts_test.cpp scripts.cpp script_sandbox.cpp script_watch.cpp nui.cpp nui_surface.cpp nui_frame.cpp page_texture.cpp dui_surface.cpp ${FRAME_CAPTURE_SOURCES} mouseblock.cpp syscursor.cpp native_prompts.cpp native_blip_names.cpp native_interactions.cpp voice.cpp)
+target_sources(scripts_test PRIVATE gamehost/natives.cpp gamehost/script_cells.cpp)
+target_compile_definitions(scripts_test PRIVATE VIMP_NUI_TEST VIMP_VERSION_STR="${VIMP_VERSION}")
+target_include_directories(scripts_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/gen")
 target_link_libraries(scripts_test PRIVATE ws2_32 lua54 opus winmm shcore windowscodecs ole32)
 target_link_libraries(scripts_test PRIVATE map_categories)
 target_compile_options(scripts_test PRIVATE /W4 /EHsc /utf-8)
@@ -544,7 +743,7 @@ target_compile_options(voice_local_test PRIVATE /W4 /EHsc /utf-8)
 
 # script_guard_test: the checks on resource names, file paths and script blobs (script_guard.h) and
 # the client scripts' Lua libraries (script_sandbox.cpp), no game, no server.
-add_executable(script_guard_test script_guard_test.cpp script_sandbox.cpp)
+add_executable(script_guard_test script_guard_test.cpp script_sandbox.cpp script_watch.cpp)
 target_link_libraries(script_guard_test PRIVATE lua54)
 target_compile_options(script_guard_test PRIVATE /W4 /EHsc /utf-8)
 
@@ -553,10 +752,22 @@ add_executable(kvp_namespace_test kvp_namespace_test.cpp)
 target_compile_options(kvp_namespace_test PRIVATE /W4 /EHsc /utf-8)
 
 
-# These exercise the actual activity adapter with fake game natives, regardless of the vimp.asi option.
+# These exercise the actual activity adapter with fake game natives, regardless of the vimp.dll option.
 add_executable(handheld_runtime_off_test handheld_runtime_test.cpp)
 target_compile_definitions(handheld_runtime_off_test PRIVATE VIMP_EXPERIMENTAL_HANDHELD_PHONE=0)
 target_compile_options(handheld_runtime_off_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(handheld_runtime_on_test handheld_runtime_test.cpp)
 target_compile_definitions(handheld_runtime_on_test PRIVATE VIMP_EXPERIMENTAL_HANDHELD_PHONE=1)
 target_compile_options(handheld_runtime_on_test PRIVATE /W4 /EHsc /utf-8)
+
+# cs_test: a resource whose C# tries to get out of its box, no game (see cs_test.cpp).
+if(VIMP_CSHARP)
+  add_executable(cs_test cs_test.cpp)
+  target_compile_options(cs_test PRIVATE /W4 /EHsc /utf-8)
+  vimp_use_cs(cs_test)
+endif()
+
+# nui_bench: the same page through WebView2 or CEF over a stand-in for the game, measured from the game's side (local only).
+add_executable(nui_bench EXCLUDE_FROM_ALL nui_bench.cpp nui.cpp nui_surface.cpp nui_frame.cpp page_texture.cpp dui_surface.cpp ${FRAME_CAPTURE_SOURCES} mouseblock.cpp syscursor.cpp)
+target_compile_options(nui_bench PRIVATE /W4 /EHsc /utf-8)
+target_link_libraries(nui_bench PRIVATE ws2_32 shcore windowscodecs ole32 d3d12 dxgi pdh psapi winmm)

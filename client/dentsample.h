@@ -26,8 +26,8 @@ static_assert(sizeof(Array) == 16 && sizeof(Block) == 40);
 
 const char* sample(uint32_t id, std::string& out) {
     out.clear();
-    const auto base = reinterpret_cast<uintptr_t>(getGameBase());
-    if (!base || getGameVersion() != kBuild || !headMatches(base, kLookup) || !headMatches(base, kTable) ||
+    const auto base = reinterpret_cast<uintptr_t>(vimp::host::gameBase());
+    if (!base || ::vimp::gamehost::runtime_info().game_build_stamp() != kBuild || !headMatches(base, kLookup) || !headMatches(base, kTable) ||
         !headMatches(base, kCapture) || !headMatches(base, kPoints)) return "unverified game build";
     uint32_t count = 0;
     uintptr_t table = 0;

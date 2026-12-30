@@ -12,12 +12,17 @@ set -u
 cd "$(dirname "$0")/.."
 
 windows_only=(
-  crashwatch_test frame_capture_test mouseblock_test nui_surface_test pads_test roster_test script_guard_test
+  crashwatch_test cs_test datadir_test frame_capture_test mouseblock_test nui_surface_test onecopy_test pads_test roster_test script_guard_test
   shot_test signtext_test syscursor_test trace_test   # windows.h
+  importhook_test sysperf_test                        # windows.h; built by the Windows job
+  gamehost_contract_test                              # links gamehost/host.cpp; its own step in test.yml
+  gamehost_adapter_test gamehost_ped_test gamehost_camera_adapter_test   # windows.h (client/host/host.h)
   game_view_calls_test game_view_test scripts_test    # windows.h and the scripts' Lua
   voice_local_test voice_test                         # libopus and Windows audio
   map_catalog_test                                    # C++20 (std::erase_if); run by the Windows job
-  page_texture_test                                   # windows.h and a Direct3D 12 device; run by hand
+  page_texture_test                                   # windows.h and a Direct3D 12 device; run by the Windows job
+  nui_game_test                                       # windows.h and a Direct3D 12 device; run by the Windows job
+  dui_test                                            # windows.h and the real vimp.exe, and a PC that can capture windows; run by hand
 )
 server=
 only=()

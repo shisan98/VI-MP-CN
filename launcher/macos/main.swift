@@ -115,6 +115,7 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
     private var playNUI: MacNUIHost?
     private var reportedNUIExit = false
     private var playStarted = 0.0
+    private var playLoadLimit = 180.0
     private var clientSeenAt: TimeInterval?
     private var welcomed = false
     private var playIssue: PlayIssue?
@@ -185,7 +186,7 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
             state(); refresh()
             Task { [weak self] in await self?.loadClient() }
         case "refresh": refresh()
-        case "mac_play": play(string("id"))
+        case "mac_play": play(string("id"), password: string("password"))
         case "mac_fps":
             guard let value = MacPlay.FPS(rawValue: string("value")) else { return }
             defaults.set(value.rawValue, forKey: "macFPS")
@@ -193,6 +194,10 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
         case "mac_display":
             guard let value = MacPlay.Display(rawValue: string("value")) else { return }
             defaults.set(value.rawValue, forKey: "macDisplay")
+            state()
+        case "mac_runtime":
+            guard supportsPlay, playProcess == nil, playPreparation == nil else { return }
+            if pickRuntime() != nil { playIssue = nil }
             state()
         case "mac_client_update": checkClientUpdate()
         case "mac_client_source":
@@ -321,8 +326,10 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
     }
 
     private func word(_ key: String, values: [String: String] = [:]) -> String {
-        assets.label(key, prefer: defaults.string(forKey: "languagePreference"), values: values)
+        assets.label(key, prefer: defaults.string(forKey: "languagePreference"),
+                     values: ["runtime": runtimeName].merging(values) { _, given in given })
     }
+    // `key` is worded by the page, which knows the game layer's name from the state.
     private func tell(_ kind: String, _ key: String) { call("notice", ["kind": kind, "key": key]) }
 
     private func checkClientUpdate(required: String? = nil) {
@@ -369,6 +376,65 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
         }
     }
 
+    private var home: URL { FileManager.default.homeDirectoryForCurrentUser }
+
+    private var savedRuntime: MacPlay.Runtime? {
+        defaults.url(forKey: "macVodkaRuntime").flatMap(MacPlay.runtime)  // the key is from when VODKA was the only one
+    }
+
+    // Before the first Play nothing has been looked for yet, so both are named.
+    private var runtimeName: String { savedRuntime?.name ?? "VODKA / WinMac" }
+
+    private var runtimeCandidates: [URL] {
+        let downloads = home.appendingPathComponent("Downloads")
+        var found = [
+            downloads.appendingPathComponent("vodka-macos-crossarch-quick-start"),
+            downloads.appendingPathComponent("vodka-macos"),
+            home.appendingPathComponent("Applications/VODKA Launcher.app"),
+            URL(fileURLWithPath: "/Applications/VODKA Launcher.app"),
+        ]
+        // WinMac's zip unpacks into a folder WinMac, or one named after the zip with that folder in it.
+        for parent in [downloads, home, home.appendingPathComponent("Applications"), URL(fileURLWithPath: "/Applications")] {
+            found.append(parent.appendingPathComponent("WinMac", isDirectory: true))
+        }
+        let unpacked = (try? FileManager.default.contentsOfDirectory(atPath: downloads.path)) ?? []
+        for name in unpacked.sorted(by: >) where name.hasPrefix("WinMac-") {
+            let folder = downloads.appendingPathComponent(name, isDirectory: true)
+            found += [folder, folder.appendingPathComponent("WinMac", isDirectory: true)]
+        }
+        return found
+    }
+
+    // Always asks, also when a runtime is already chosen.
+    private func pickRuntime() -> MacPlay.Runtime? {
+        let candidates = runtimeCandidates
+        let near = savedRuntime?.root ?? candidates.first { MacPlay.runtime($0) != nil } ?? candidates.first
+        let panel = NSOpenPanel()
+        panel.title = word("mac.choose_vodka")
+        panel.message = word("mac.choose_vodka")
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = near?.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let folder = panel.url else { return nil }
+        guard let runtime = MacPlay.runtime(folder) else {
+            tell("bad", MacPlay.runtimeKind(folder) == .wineOnly ? "mac.wine_only" : "mac.not_vodka")
+            return nil
+        }
+        defaults.set(folder, forKey: "macVodkaRuntime")
+        return runtime
+    }
+
+    private func currentRuntime() -> MacPlay.Runtime? {
+        if let savedRuntime { return savedRuntime }
+        for folder in runtimeCandidates {
+            guard let runtime = MacPlay.runtime(folder) else { continue }
+            defaults.set(folder, forKey: "macVodkaRuntime")
+            return runtime
+        }
+        return pickRuntime()
+    }
+
     private func chooseFolder(key: String, title: String, suggested: URL?, valid: (URL) -> Bool,
                               invalid: (URL) -> Void) -> URL? {
         if let saved = defaults.url(forKey: key), valid(saved) { return saved }
@@ -385,42 +451,35 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
         return folder
     }
 
-    private func play(_ id: String) {
+    // A server on the public list, or one the player added or starred: only the list says whether it is locked.
+    private func play(_ id: String, password: String) {
         guard playProcess == nil, playPreparation == nil else { return tell("info", "mac.play_busy") }
         guard !clientLoading, !clientUpdating else { return tell("info", "mac.update_wait") }
         guard supportsPlayArchitecture else { return tell("bad", "mac.play_unavailable") }
         guard let nuiDirectory else { return tell("bad", "mac.browse_only") }
-        guard let row = servers.first(where: { $0.address == id }), row.locked != true,
+        let row = servers.first { $0.address == id }
+        guard row != nil || manual[id] != nil || favorites[id] != nil,
               ServerAddress.make(host: id, port: "") == id, let client = playClient else {
             return tell("bad", "mac.play_unavailable")
         }
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let downloads = home.appendingPathComponent("Downloads")
-        let runtimeCandidates = [
-            downloads.appendingPathComponent("vodka-macos-crossarch-quick-start"),
-            downloads.appendingPathComponent("vodka-macos"),
-            home.appendingPathComponent("Applications/VODKA Launcher.app"),
-            URL(fileURLWithPath: "/Applications/VODKA Launcher.app"),
-        ]
-        let suggested = runtimeCandidates.first { MacPlay.runtimeRoot($0) != nil } ?? runtimeCandidates.first
-        guard let runtime = chooseFolder(key: "macVodkaRuntime", title: word("mac.choose_vodka"),
-                                         suggested: suggested, valid: { MacPlay.runtimeRoot($0) != nil },
-                                         invalid: { path in
-                                             tell("bad", MacPlay.runtimeKind(path) == .wineOnly ? "mac.wine_only" : "mac.not_vodka")
-                                         }),
+        guard MacPlay.validPassword(password), row?.locked != true || !password.isEmpty else {
+            return tell("bad", "mac.play_password")
+        }
+        let label = manual[id].flatMap { $0.isEmpty ? nil : $0 } ?? row?.label ?? favorites[id] ?? id
+        guard let runtime = currentRuntime(),
               let game = chooseFolder(key: "macVodkaGame", title: word("mac.choose_game"),
-                                      suggested: downloads.appendingPathComponent("Scarlett"),
+                                      suggested: home.appendingPathComponent("Downloads/Scarlett"),
                                       valid: { MacPlay.game($0) != nil },
                                       invalid: { _ in tell("bad", "mac.no_game") }) else { return }
 
         let token = UUID()
         playPreparation = token
         playIssue = nil
-        playSession = ["stage": "starting", "addr": id, "name": row.label]
+        playSession = ["stage": "starting", "addr": id, "name": label]
         state()
         let options = playOptions
         let selectedManaged = useBundledClient ? nil : verifiedManagedClient
-        let sourceData = home.appendingPathComponent(".cache/vodka-macos/data", isDirectory: true)
+        let sourceData = MacPlay.sourceData(runtime.kind, home: home)
         Task { [weak self] in
             guard let self else { return }
             var host: MacNUIHost?
@@ -448,14 +507,16 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
                 host = try await Task.detached {
                     try MacNUIHost.start(directory: nuiDirectory,
                                          modsDirectory: folder.appendingPathComponent("mods", isDirectory: true),
+                                         program: MacPlay.sessionProgram(folder),
                                          logURL: folder.appendingPathComponent("nui-host.log"))
                 }.value
                 guard playPreparation == token else { return }
                 errorKey = "mac.play_error"
-                let p = try MacPlay.make(runtime: runtime, gameRoot: game, session: folder,
-                                         address: id, name: MacPlay.playerName, options: options)
+                let p = try MacPlay.make(runtime: runtime.root, gameRoot: game, session: folder,
+                                         address: id, name: MacPlay.playerName,
+                                         password: password, options: options)
                 host?.configure(p)
-                let log = folder.appendingPathComponent("vodka.log")
+                let log = folder.appendingPathComponent("runtime.log")
                 guard FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
                     throw CocoaError(.fileWriteUnknown)
                 }
@@ -470,6 +531,7 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
                 reportedNUIExit = false
                 host = nil
                 playStarted = ProcessInfo.processInfo.systemUptime
+                playLoadLimit = runtime.loadLimit
                 clientSeenAt = nil
                 welcomed = false
                 playTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
@@ -510,12 +572,15 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
             updatePlayIssue(PlayIssue(id: id, key: "mac.play_version_rejected", required: needed, versionProblem: true))
         case .refused:
             updatePlayIssue(PlayIssue(id: id, key: "mac.play_refused"))
+        case .passwordRefused:
+            updatePlayIssue(PlayIssue(id: id, key: "mac.play_password"))
         case .missingWine:
             updatePlayIssue(PlayIssue(id: id, key: "mac.play_no_wine"))
         case .runtimeCrash:
             updatePlayIssue(PlayIssue(id: id, key: "mac.play_crashed"))
         case .noClient:
-            if !welcomed, let key = MacPlay.waitFailure(runtimeElapsed: now - playStarted, clientElapsed: nil) {
+            if !welcomed, let key = MacPlay.waitFailure(runtimeElapsed: now - playStarted, clientElapsed: nil,
+                                                             loadLimit: playLoadLimit) {
                 updatePlayIssue(PlayIssue(id: id, key: key))
             }
         case .waiting, .deferring:
@@ -664,6 +729,7 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
                        "macCanChooseSource": supportsPlay && bundledClient != nil && verifiedManagedClient != nil,
                        "macPlayIssue": playIssue.map { $0.json as Any } ?? NSNull(),
                        "macClientVersion": playClientVersion.map { $0 as Any } ?? NSNull(), "macClientUpdating": clientLoading || clientUpdating,
+                       "macRuntime": runtimeName, "macRuntimeGraphics": savedRuntime?.kind != .winmac,
                        "macFPS": options.frameRate.rawValue, "macDisplay": options.display.rawValue,
                        "macMetalFX": options.useMetalFX,
                        "settings": ["language": defaults.string(forKey: "languagePreference") ?? ""],

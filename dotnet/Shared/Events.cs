@@ -103,7 +103,7 @@ namespace CitizenFX.Core
 
         public string Command { get; }
 
-        public bool Restricted { get; set; }
+        public bool Restricted;
     }
 
     [AttributeUsage(AttributeTargets.Parameter)]

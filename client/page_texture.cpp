@@ -126,10 +126,10 @@ struct Slot {
     std::atomic<uint64_t> lastRefresh{0};
     std::atomic<uint64_t> gapMs{33};  // copies a second into a texture the game only reads (SetVimpPageTexture's 7th)
 };
-Slot g_slots[kSlots];
+Slot g_slots[kAllSlots];
 std::atomic<int> g_onCount{0};  // slots on: at 0 the hooks only call the game's methods
 bool anyOn() { return g_onCount.load(std::memory_order_acquire) > 0; }
-Slot* slotAt(int i) { return i >= 0 && i < kSlots ? &g_slots[i] : nullptr; }
+Slot* slotAt(int i) { return i >= 0 && i < kAllSlots ? &g_slots[i] : nullptr; }
 
 Ask askOf(Slot& sl) {
     AcquireSRWLockShared(&sl.askLock);
@@ -700,7 +700,7 @@ bool set(int slot, const Ask& a, std::string& why) {
     Slot* sl = slotAt(slot);
     if (!sl) return why = "the slot is 1 to " + std::to_string(kSlots), false;
     if (!valid(a)) return why = "the rectangle is in fractions of the page (0 to 1), the texture 16 to 4096 pixels a side", false;
-    for (int i = 0; i < kSlots; ++i) {
+    for (int i = 0; i < kAllSlots; ++i) {
         if (i == slot || !g_slots[i].on.load(std::memory_order_acquire)) continue;
         const Ask o = askOf(g_slots[i]);
         if (o.tw == a.tw && o.th == a.th) return why = "another slot has textures of that size", false;
@@ -717,7 +717,7 @@ bool set(int slot, const Ask& a, std::string& why) {
     ReleaseSRWLockExclusive(&sl->pixLock);
     sl->copies.store(0, std::memory_order_relaxed);
     if (!sl->on.exchange(true, std::memory_order_acq_rel)) g_onCount.fetch_add(1, std::memory_order_acq_rel);
-    g_epoch.fetch_add(1, std::memory_order_acq_rel);
+    if (slot < kSlots) g_epoch.fetch_add(1, std::memory_order_acq_rel);
     return true;
 }
 bool set(const Ask& a, std::string& why) { return set(0, a, why); }
@@ -728,7 +728,7 @@ void clear(int slot) {
     sl->paused.store(false, std::memory_order_release);
     if (!sl->on.exchange(false, std::memory_order_acq_rel)) return;
     g_onCount.fetch_sub(1, std::memory_order_acq_rel);
-    g_epoch.fetch_add(1, std::memory_order_acq_rel);
+    if (slot < kSlots) g_epoch.fetch_add(1, std::memory_order_acq_rel);
     forget(*sl);  // the script frees its texture after this
 }
 void clear() {
@@ -759,14 +759,14 @@ std::string info() {
             std::snprintf(b, sizeof b, " %ux%u", x >> 16, x & 0xFFFF);
             out += b;
         }
-    for (int i = 0; i < kSlots; ++i) {
+    for (int i = 0; i < kAllSlots; ++i) {
         Slot& sl = g_slots[i];
         if (!sl.on.load()) continue;
         const Ask a = askOf(sl);
         AcquireSRWLockShared(&sl.knownLock);
         const Known k = sl.known;
         ReleaseSRWLockShared(&sl.knownLock);
-        std::snprintf(b, sizeof b, " | slot %d: %ux%u%s version %u copies %u texture %s layout %d state %d version %u gap %llu ms", i + 1, a.tw, a.th,
+        std::snprintf(b, sizeof b, " | %s %d: %ux%u%s version %u copies %u texture %s layout %d state %d version %u gap %llu ms", i < kSlots ? "slot" : "dui slot", i < kSlots ? i + 1 : i - kSlots + 1, a.tw, a.th,
                       sl.paused.load() ? " paused" : "", sl.version.load(), sl.copies.load(), k.tex ? "kept" : "none", static_cast<int>(k.layout),
                       static_cast<int>(k.state), k.version, static_cast<unsigned long long>(sl.gapMs.load()));
         out += b;
@@ -788,12 +788,25 @@ bool holeOf(Slot& sl, uint32_t w, uint32_t h, nuisurf::Rect& out) {
     out = pixels(askOf(sl), w, h);
     return !out.empty();
 }
+// The slot's rectangle `r` of a picture `w` pixels wide becomes what goes into its textures.
+void putPicture(Slot& sl, const uint8_t* page, uint32_t w, const nuisurf::Rect& r) {
+    const Ask a = askOf(sl);
+    AcquireSRWLockExclusive(&sl.pixLock);
+    sl.pix.resize(static_cast<size_t>(a.tw) * a.th);
+    sl.pixW = a.tw;
+    sl.pixH = a.th;
+    scale(page, static_cast<size_t>(w) * 4, r, sl.pix.data(), a.tw, a.th);
+    if (++sl.lastVersion == 0) sl.lastVersion = 1;
+    g_pictures.fetch_add(1, std::memory_order_relaxed);
+    sl.version.store(sl.lastVersion, std::memory_order_release);
+    ReleaseSRWLockExclusive(&sl.pixLock);
+}
 }  // namespace
 
 int holes(uint32_t w, uint32_t h, nuisurf::Rect* out) {
     int n = 0;
-    for (Slot& sl : g_slots)
-        if (holeOf(sl, w, h, out[n])) ++n;
+    for (int i = 0; i < kSlots; ++i)
+        if (holeOf(g_slots[i], w, h, out[n])) ++n;
     return n;
 }
 bool hole(uint32_t w, uint32_t h, nuisurf::Rect& out) {
@@ -804,21 +817,27 @@ bool hole(uint32_t w, uint32_t h, nuisurf::Rect& out) {
 }
 
 void picture(const uint8_t* page, uint32_t w, uint32_t h, const nuisurf::Rect& dirty) {
-    for (Slot& sl : g_slots) {
+    for (int i = 0; i < kSlots; ++i) {
+        Slot& sl = g_slots[i];
         nuisurf::Rect r;
         if (!holeOf(sl, w, h, r) || (sl.version.load(std::memory_order_relaxed) && cross(r, dirty).empty())) continue;
-        const Ask a = askOf(sl);
-        AcquireSRWLockExclusive(&sl.pixLock);
-        sl.pix.resize(static_cast<size_t>(a.tw) * a.th);
-        sl.pixW = a.tw;
-        sl.pixH = a.th;
-        scale(page, static_cast<size_t>(w) * 4, r, sl.pix.data(), a.tw, a.th);
-        if (++sl.lastVersion == 0) sl.lastVersion = 1;
-        g_pictures.fetch_add(1, std::memory_order_relaxed);
-        sl.version.store(sl.lastVersion, std::memory_order_release);
-        ReleaseSRWLockExclusive(&sl.pixLock);
+        putPicture(sl, page, w, r);
     }
 }
+void feed(int slot, const uint8_t* bits, uint32_t w, uint32_t h) {
+    nuisurf::Rect r;
+    if (slot >= kSlots && slot < kAllSlots && holeOf(g_slots[slot], w, h, r)) putPicture(g_slots[slot], bits, w, r);
+}
+
+#ifdef VIMP_NUI_TEST
+uint32_t pixelForTest(int slot, uint32_t x, uint32_t y) {
+    Slot& sl = g_slots[slot];
+    AcquireSRWLockShared(&sl.pixLock);
+    const uint32_t v = sl.version.load() && x < sl.pixW && y < sl.pixH ? sl.pix[static_cast<size_t>(y) * sl.pixW + x] : 0;
+    ReleaseSRWLockShared(&sl.pixLock);
+    return v;
+}
+#endif
 
 void stop() {
     for (Slot& sl : g_slots) sl.on.store(false, std::memory_order_release);

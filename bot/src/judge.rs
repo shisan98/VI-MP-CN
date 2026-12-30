@@ -8,16 +8,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use vimp_proto::client::Client;
 use vimp_proto::{
-    read_controls, read_explosion, read_health, read_melee, read_motion, read_projectile, read_shot, read_vehicle, read_weapon,
+    read_activity, read_controls, read_emote, read_emote_how, read_explosion, read_health, read_melee, read_motion, read_projectile, read_shot, read_speech, read_vehicle, read_weapon,
     Pose, ENTITY_VEHICLE, EVENT_ENTER_VEHICLE, EVENT_EXPLOSION, EVENT_JUMP, EVENT_LEAVE_VEHICLE, EVENT_MELEE, EVENT_PROJECTILE,
-    EVENT_RELOAD, EVENT_SHOOT, EVENT_TELEPORT, F_CLIMB, F_DUCK, F_FALL, F_JUMP, F_SWIM, F_VEHICLE, MB_CHUTE_OPEN, MB_DUCK,
+    EVENT_RELOAD, EVENT_SHOOT, EVENT_SPEECH, EVENT_TELEPORT, F_CLIMB, F_DUCK, F_FALL, F_JUMP, F_SWIM, F_VEHICLE, MB_CHUTE_OPEN, MB_DUCK,
     MB_ENTERING, MB_INJURED, MB_LEAVING, MOTION_CLIMB, MOTION_COVER, MOTION_DEAD, MOTION_FALL, MOTION_IDLE, MOTION_JUMP,
     MOTION_PARACHUTE, MOTION_RAGDOLL, MOTION_RUN, MOTION_SPRINT, MOTION_SWIM, MOTION_VEHICLE, MOTION_WALK, NODE_CONTROLS,
+    NODE_ACTIVITY, NODE_EMOTE, NODE_HELD, read_held_by,
     NODE_HEALTH, NODE_IDENTITY, NODE_LOADOUT, NODE_MOTION, NODE_VEHICLE, NODE_VEHSTATE, NODE_WEAPON,
 };
 
 use crate::stunts::{self, KNIFE, MOVE_A, MOVE_B, PISTOL, RIFLE};
-use crate::synctest::{available_lanes, Kind, PREFIX};
+use crate::synctest::{available_lanes, Kind, JUMP_LINE, PREFIX};
 
 /// Long enough for every lane to do all it does at least once.
 pub const WATCH_MS: u64 = 55_000;
@@ -138,6 +139,11 @@ impl Watch {
                 let jumps: Vec<u32> = me.events.iter().filter(|e| e.1 == EVENT_JUMP).map(|e| e.0).collect();
                 c.want(jumps.len() >= 4, || format!("only {} jumps", jumps.len()));
                 c.want(me.states().contains(&MOTION_JUMP), || "the jump motion never comes".into());
+                if k == Kind::Jump {
+                    // Its grunt comes with each jump (W11); one of the two may be past the end of the watch.
+                    let lines = me.events.iter().filter(|e| e.1 == EVENT_SPEECH && read_speech(&e.2) == Some(JUMP_LINE)).count();
+                    c.want(lines + 1 >= jumps.len(), || format!("{lines} grunts for {} jumps", jumps.len()));
+                }
                 let ground = me.ground();
                 for t in &jumps {
                     let air: Vec<&Pose> = me.poses.range(*t..t + 700).map(|p| p.1).collect();
@@ -206,6 +212,8 @@ impl Watch {
             Kind::Car => {
                 c.seated(me, self.car_of(k), -1);
                 c.drives(self.car_of(k), 5.0, 11.0);
+                let backs = self.car_of(k).is_some_and(|(_, s)| s.controls().iter().any(|v| v[1] < -0.5));
+                c.want(backs, || "never says it backs up".into());
             }
             Kind::CarRide | Kind::Park => {
                 c.seated(me, self.car_of(k), -1);
@@ -223,7 +231,7 @@ impl Watch {
                 c.want(lo < -0.95 && hi > 0.95, || format!("the wheel only goes from {lo:.2} to {hi:.2}"));
                 c.want(self.car_of(k).is_some_and(|(_, s)| s.top_speed() < 0.1), || "its parked car moves".into());
             }
-            Kind::Hazards | Kind::Ambulance | Kind::Engine | Kind::Doors | Kind::Lights | Kind::VehHealth | Kind::Detach | Kind::TyreWindow | Kind::Dirt => {
+            Kind::Hazards | Kind::Ambulance | Kind::Engine | Kind::Doors | Kind::Burnout | Kind::Lights | Kind::VehHealth | Kind::Detach | Kind::TyreWindow | Kind::Dirt => {
                 c.seated(me, self.car_of(k), -1);
                 c.car_shows(k, self.car_of(k));
             }
@@ -281,7 +289,9 @@ impl Watch {
                 let shots: Vec<u32> = them.map(|s| s.events.iter().filter(|e| e.1 == EVENT_SHOOT).map(|e| e.0).collect()).unwrap_or_default();
                 for d in h.iter().filter(|h| h.2) {
                     let after = shots.iter().filter(|s| **s <= d.0).max().map(|s| d.0 - s);
-                    c.want(after.is_some_and(|a| a < 2_500), || format!("dies {after:?} ms after the last shot"));
+                    // The hit, its health and the news of it each cross the network: on a bad one that adds up.
+                    let most = if self.clean { 2_500 } else { 4_000 };
+                    c.want(after.is_some_and(|a| a < most), || format!("dies {after:?} ms after the last shot"));
                 }
             }
             Kind::Brawl | Kind::Rival => {
@@ -402,6 +412,36 @@ impl Watch {
                 let v = out.filter_map(|e| car.pose_near(e.0)).map(|p| p.vel[0].hypot(p.vel[1])).fold(0.0, f32::max);
                 c.want(v > 4.0, || format!("jumps out at {v:.1} m/s"));
                 c.want(me.states().contains(&MOTION_RAGDOLL), || "never rolls".into());
+            }
+            Kind::Hands => {
+                c.want(me.span() < 0.1, || "moves while it has its hands up".into());
+                let told = me.values(NODE_ACTIVITY, |d| read_activity(d).map(|a| a.0));
+                c.want(told.iter().any(|a| a.1 == 4), || "its hands never go up".into());
+                c.want(told.windows(2).any(|w| w[0].1 == 4 && w[1].1 == 0), || "its hands never come down".into());
+            }
+            Kind::Carry => c.want(me.span() > 5.0 && me.states().contains(&MOTION_WALK), || format!("walks {:.1} m", me.span())),
+            Kind::Carried => {
+                let told = me.values(NODE_HELD, read_held_by);
+                let on = told.iter().filter_map(|h| h.1).all(|h| h.net == partner && h.off == stunts::CARRIED_AT);
+                c.want(partner != 0 && on && told.iter().any(|h| h.1.is_some()), || "is not held by its partner".into());
+                c.want(told.windows(2).any(|w| w[0].1.is_some() && w[1].1.is_none()), || "is never let go".into());
+            }
+            Kind::Emote | Kind::Pose | Kind::Wave => {
+                if k == Kind::Wave {
+                    c.want(me.span() > 5.0 && me.states().contains(&MOTION_WALK), || format!("walks {:.1} m while it waves", me.span()));
+                    let upper = me.values(NODE_EMOTE, read_emote_how).iter().any(|e| e.1.flags & 16 != 0);
+                    c.want(upper, || "waves with its whole body".into());
+                } else {
+                    c.want(me.span() < 0.1, || "moves while it plays an animation".into());
+                }
+                let told = me.values(NODE_EMOTE, |d| Some(read_emote(d)));
+                for (_, clip, ms, _) in stunts::emotes(k) {
+                    let is = |e: &(u32, u32, u32, u32)| (e.0, e.1, e.3) == (stunts::joaat(clip.dict), stunts::joaat(clip.name), ms);
+                    c.want(told.iter().any(|e| e.1.as_ref().is_some_and(is)), || format!("never plays {} {}", clip.dict, clip.name));
+                }
+                // Only the newest state matters: an end lost until the next one replaced it is never seen.
+                let ends = told.windows(2).all(|w| w[0].1.is_none() || w[1].1.is_none());
+                c.want(ends || !c.clean, || "one begins before the last one ended".into());
             }
         }
     }
@@ -657,7 +697,8 @@ impl Check {
 
     fn gets_in_and_out(&mut self, me: &Seen) {
         let (inn, out) = (me.count(EVENT_ENTER_VEHICLE), me.count(EVENT_LEAVE_VEHICLE));
-        self.want(inn >= 2 && out >= 1 && inn.abs_diff(out) <= 1, || format!("gets in {inn} times and out {out}"));
+        // The watch begins anywhere in its round, so it may see one more getting out than in as well as one less.
+        self.want(inn >= 1 && out >= 1 && inn + out >= 3 && inn.abs_diff(out) <= 1, || format!("gets in {inn} times and out {out}"));
         self.want(me.bits() & MB_LEAVING != 0, || "never says it is getting out".into());
         self.want(me.values(NODE_VEHICLE, read_vehicle).iter().any(|v| v.1 .0 == 0), || "never on foot again".into());
     }
@@ -676,6 +717,10 @@ impl Check {
                 }
                 want(is(&|s| s[0] == 0), "all doors shut");
             }
+            Kind::Burnout => {
+                want(is(&|s| s[6] & 1 != 0), "a burnout");
+                want(is(&|s| s[6] & 1 == 0), "the wheels still");
+            }
             Kind::Detach => {
                 want(is(&|s| s[1] == 1), "a door gone");
                 want(is(&|s| s[1] == 0), "the door back");
@@ -693,6 +738,9 @@ impl Check {
                 want(is(&|s| s[6] & 6 == 0), "lights off");
                 want(is(&|s| s[6] & 6 == 2), "low beams");
                 want(is(&|s| s[6] & 6 == 6), "high beams");
+                want(is(&|s| s.len() == 14), "no lights for flying");
+                want(is(&|s| s.get(14) == Some(&1)), "one light for flying");
+                want(is(&|s| s.get(14) == Some(&3)), "both lights for flying");
             }
             Kind::Hazards => {
                 want(is(&|s| s[6] & 48 == 16), "the left indicator");
@@ -711,6 +759,9 @@ impl Check {
             Kind::Dirt => {
                 for dirt in [0, 7, 15] {
                     want(states.iter().any(|s| s.get(12) == Some(&dirt)), &format!("dirt {dirt} of 15"));
+                }
+                for mud in [0, 5, 15] {
+                    want(states.iter().any(|s| s.get(13).is_some_and(|f| f & 128 != 0) && s.get(14) == Some(&mud)), &format!("mud {mud} of 15"));
                 }
             }
             _ => {}

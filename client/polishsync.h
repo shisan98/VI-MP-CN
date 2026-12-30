@@ -17,7 +17,7 @@ constexpr uint8_t NODE_VEH_DAMAGE = 19;
 constexpr uint8_t NODE_PED_PROPS = 20;
 constexpr uint8_t EVENT_PROJECTILE = 9;
 
-// Verified ViceHook native hashes (sdk/inc/natives.h).
+// Verified native hashes (client/host/natives.h).
 constexpr uint64_t kIsPedReloading = 0x739BA6AEDB4EFF39ull;         // IS_PED_RELOADING
 constexpr uint64_t kTaskReloadWeapon = 0xA94632D29D2D6E90ull;       // TASK_RELOAD_WEAPON
 constexpr uint64_t kGuidAtAttachPoint = 0xA71ADD9A96D61DDEull;      // GET_PED_WEAPON_GUID_AT_ATTACH_POINT (gearsync.h)
@@ -27,6 +27,14 @@ constexpr uint64_t kGetParachuteState = 0x833686498630267Dull;      // GET_PED_P
 constexpr uint64_t kIsParachuteFreeFall = 0xF0E3EDFF82317425ull;    // IS_PED_IN_PARACHUTE_FREE_FALL
 constexpr uint64_t kTaskParachute = 0x68117E542D0E3AC3ull;          // TASK_PARACHUTE
 constexpr uint64_t kForceOpenParachute = 0xF4B8DDDEE91BD17Full;     // FORCE_PED_TO_OPEN_PARACHUTE
+// Gives a ped a parachute: (ped, BOOL put it on its back, int how it looks, 0 the plain one). The community's name for it
+// is GIVE_PED_HASH_COMMAND, but read from the exe (game+0xD30540) it puts the parachute item in the ped's inventory
+// when it has none, then on the attach point the parachute task takes it from (0xE7D84DD3).
+constexpr uint64_t kGiveParachute = 0xECDECAA4EBA97F19ull;
+// Takes it off again, and the open canopy with it: (ped, TRUE, TRUE), as the game's scripts call it (game+0xD2FF80).
+constexpr uint64_t kTakeParachute = 0x85733301156C236Full;
+constexpr uint64_t kEntityAttached = 0x40A63F48119529C5ull;         // IS_ENTITY_ATTACHED
+constexpr uint64_t kEntityAttachedTo = 0x75A99B7EA928EC77ull;       // GET_ENTITY_ATTACHED_TO
 constexpr uint64_t kProjectileLaunchedBy = 0x45C31B9F8782A497ull;   // _GET_PROJECTILE_LAUNCHED_BY_PED (rage.tools; game+0x4A857D0)
 constexpr uint64_t kSkyDive = 0x1AC94F5F9FE8C930ull;                // TASK_SKY_DIVE (corroborated)
 constexpr uint64_t kTaskDriveBy = 0xD88C5E8ED0750F17ull;            // TASK_DRIVE_BY (corroborated)
@@ -119,8 +127,8 @@ inline bool guardedReload(Ped copy, uint32_t weapon) {
     if (!weapon) return false;
     __try {
         alignas(16) uint8_t guid[32] = {};
-        if (vh::invoke<BOOL>(kGuidAtAttachPoint, copy, guid, 0, FALSE)) vh::invoke<BOOL>(kSetAmmoInClip, copy, guid, 0);
-        vh::invoke<void>(kTaskReloadWeapon, copy, TRUE);
+        if (gta::invoke<BOOL>(kGuidAtAttachPoint, copy, guid, 0, FALSE)) gta::invoke<BOOL>(kSetAmmoInClip, copy, guid, 0);
+        gta::invoke<void>(kTaskReloadWeapon, copy, TRUE);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -200,15 +208,27 @@ inline void onNode(uint16_t net, uint8_t node, const std::vector<uint8_t>& d) {
 }
 
 // S31: the copy's parachute, from its stance (animsync.h): 1 free fall (TASK_SKY_DIVE), 2 the chute open
-// (TASK_PARACHUTE, which gives it a parachute, then FORCE_PED_TO_OPEN_PARACHUTE). False if the game faulted.
+// (TASK_PARACHUTE, then FORCE_PED_TO_OPEN_PARACHUTE). TASK_PARACHUTE only reads the ped in this build (its handler,
+// game+0x44C7670): it gives no parachute, and without one worn the game opens nothing. So the copy is given one first,
+// already for the free fall, as its player wears it. False if the game faulted.
 inline bool guardedDriveby(Ped me, bool& out);
+// Looked up outside the guarded calls: MSVC allows no such static beside a __try (C2712).
+inline bool canGiveChute() {
+    static const bool have = vimp::gamehost::has_native({kGiveParachute});
+    return have;
+}
+inline bool canTakeChute() {
+    static const bool have = vimp::gamehost::has_native({kTakeParachute});
+    return have;
+}
 inline bool chute(Ped copy, int state) {
     __try {
+        if (canGiveChute()) gta::invoke<void>(kGiveParachute, copy, TRUE, 0);
         if (state == 1) {
-            vh::invoke<void>(kSkyDive, copy, TRUE);
+            gta::invoke<void>(kSkyDive, copy, TRUE);
         } else if (state == 2) {
-            vh::invoke<void>(kTaskParachute, copy, TRUE, FALSE);
-            vh::invoke<void>(kForceOpenParachute, copy);
+            gta::invoke<void>(kTaskParachute, copy, TRUE, FALSE);
+            gta::invoke<void>(kForceOpenParachute, copy);
         }
         ++g.chuteRx;
         return true;
@@ -218,9 +238,55 @@ inline bool chute(Ped copy, int state) {
     }
 }
 
+// What GET_PED_PARACHUTE_STATE says of a copy: -1 none (or it cannot be read), 0 free fall, 1 to 3 the chute open.
+inline int chuteState(Ped copy) {
+    __try {
+        return gta::invoke<int>(kGetParachuteState, copy);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+// A copy in the air at its pose. Under an open chute it hangs from the canopy: the canopy is what is moved then, by as
+// much as the copy is off, or the copy would be pulled out of it. `canopy` is kept between frames (a reference is only
+// asked for when it starts to hang). True: it hangs from a canopy.
+inline bool chutePlace(Ped copy, Entity& canopy, const float pos[3], float heading, const float vel[3]) {
+    __try {
+        if (gta::invoke<BOOL>(kEntityAttached, copy)) {
+            if (!canopy.valid()) canopy = gta::invoke<Entity>(kEntityAttachedTo, copy);
+        } else {
+            canopy = Entity{};
+        }
+        const bool hangs = canopy.valid() && ENTITY::DOES_ENTITY_EXIST(canopy);
+        if (!hangs) canopy = Entity{};
+        float x = pos[0], y = pos[1], z = pos[2];
+        if (hangs) {
+            const Vector3 c = ENTITY::GET_ENTITY_COORDS(copy, FALSE), k = ENTITY::GET_ENTITY_COORDS(canopy, FALSE);
+            x += k.x - c.x;
+            y += k.y - c.y;
+            z += k.z - c.z;
+        }
+        const Entity e = hangs ? canopy : copy;
+        ENTITY::SET_ENTITY_COORDS_NO_OFFSET(e, vec(x, y, z), FALSE, FALSE, FALSE, -1.0f);
+        ENTITY::SET_ENTITY_HEADING(e, heading);
+        ENTITY::SET_ENTITY_VELOCITY(e, vec(vel[0], vel[1], vel[2]));
+        return hangs;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ++g.errors;
+        canopy = Entity{};
+        return false;
+    }
+}
+
+// Down again: the parachute off its back, and what is left of the canopy gone.
+inline void chuteOff(Ped copy) {
+    if (!canTakeChute()) return;
+    __try {
+        gta::invoke<void>(kTakeParachute, copy, TRUE, TRUE);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { ++g.errors; }
+}
+
 inline bool guardedLocoInjured(Ped copy, bool on) {
     __try {
-        vh::invoke<void>(kLocoInjured, copy, on ? TRUE : FALSE, 1.0f);
+        gta::invoke<void>(kLocoInjured, copy, on ? TRUE : FALSE, 1.0f);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -242,13 +308,15 @@ inline void injuredRemote(uint16_t net, Ped copy, bool injured) {
         return;
     }
     if (injured) ++g.injuredRx;
+    static int lines = 0;
+    if (lines < 40) logf("polish: player %u %s: its copy too%s", net, injured ? "limps" : "limps no more", ++lines == 40 ? " (last such line)" : "");
 }
 
 inline bool guardedDriveBy(Ped copy, const float at[3]) {
     __try {
         // No target ped or vehicle, the point it aims at, 300 m, 0 % accuracy (its shots are the SHOOT events'),
         // the game's own firing pattern.
-        vh::invoke<void>(kTaskDriveBy, copy, Entity{}, Entity{}, vec(at[0], at[1], at[2]), 300.0f, 0, FALSE, 0u);
+        gta::invoke<void>(kTaskDriveBy, copy, Entity{}, Entity{}, vec(at[0], at[1], at[2]), 300.0f, 0, FALSE, 0u);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -303,13 +371,13 @@ inline int guardedMaxHealth(Ped me) {
     __try { return ENTITY::GET_ENTITY_MAX_HEALTH(me, FALSE); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 inline bool guardedReloading(Ped me, bool& out) {
-    __try { out = vh::invoke<BOOL>(kIsPedReloading, me) != 0; return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    __try { out = gta::invoke<BOOL>(kIsPedReloading, me) != 0; return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 inline bool guardedDriveby(Ped me, bool& out) {
-    __try { out = vh::invoke<BOOL>(kIsPedDoingDriveby, me) != 0; return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    __try { out = gta::invoke<BOOL>(kIsPedDoingDriveby, me) != 0; return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 inline bool guardedLaunched(Ped me, Entity& out) {
-    __try { out = vh::invoke<Entity>(kProjectileLaunchedBy, me); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    __try { out = gta::invoke<Entity>(kProjectileLaunchedBy, me); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
 inline bool guardedDeleteProjectile(Entity e) {
@@ -480,8 +548,8 @@ inline void throwStep(uint64_t now) {
 }
 inline bool guardedChute(Ped me, int& st, bool& ff) {
     __try {
-        st = vh::invoke<int>(kGetParachuteState, me);
-        ff = vh::invoke<BOOL>(kIsParachuteFreeFall, me) != 0;
+        st = gta::invoke<int>(kGetParachuteState, me);
+        ff = gta::invoke<BOOL>(kIsParachuteFreeFall, me) != 0;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -543,7 +611,9 @@ inline void step(Ped me, uint64_t now) {
     int hp = ENTITY::IS_ENTITY_DEAD(me) ? 0 : ENTITY::GET_ENTITY_HEALTH(me);
     int mx = guardedMaxHealth(me);
     if (mx <= 0) mx = 200;
-    bool inj = hp > 0 && hp * 100 < mx * 30;
+    // The game's own answer when it can be read; the 30 % is only a guess at it.
+    const int hurt = csync::readHurt(me);
+    bool inj = hp > 0 && (hurt >= 0 ? combat::limps(hurt) : hp * 100 < mx * 30);
     if (inj && !g.wasInjured) ++g.injuredCount;
     g.wasInjured = inj;
 

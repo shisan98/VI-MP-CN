@@ -35,7 +35,7 @@ function fixture() {
         }
         clock = end;
     }
-    const root = { URL, location: new URL(ROOT), ...timer };
+    const root = { URL, TextEncoder, location: new URL(ROOT), ...timer };
     function trigger(ctx, name, data) {
         ctx.listeners.get(name)?.forEach(fn => fn(data));
     }
@@ -50,9 +50,16 @@ function fixture() {
         source: from, origin, data, stopImmediatePropagation() {},
     });
     events(root);
+    const webview = {};
+    events(webview);
+    root.chrome = { webview };
     root.document = {
         createElement() {
-            const frame = { style: {}, classList: { toggle() {} }, setAttribute() {}, remove() {}, focus() {} };
+            const classes = new Set();
+            const frame = { style: {}, classList: {
+                toggle(name, on) { if (on) classes.add(name); else classes.delete(name); },
+                contains(name) { return classes.has(name); },
+            }, setAttribute() {}, remove() {}, focus() {} };
             frame.contentWindow = {
                 postMessage(payload, to) {
                     if (to === frame.origin) queueMicrotask(() => {
@@ -109,7 +116,7 @@ function fixture() {
             observe(target, options) { child.styles = { mutate: this.fn, target, options }; }
         }
         const child = {
-            URL, Request, Response, Blob, AbortController, DOMException, Event, ProgressEvent: Event, TextDecoder, TextEncoder, Element, MutationObserver,
+            URL, URLSearchParams, FormData, Request, Response, Headers, Blob, AbortController, DOMException, Event, ProgressEvent: Event, TextDecoder, TextEncoder, btoa, atob, Element, MutationObserver,
             crypto: webcrypto, console: {}, XMLHttpRequest: Xhr,
             document: { readyState: 'complete' }, location: new URL(`${origin}/index.html`), ...timer,
             fetch(...args) { browser.push(['fetch', ...args]); return Promise.resolve(new Response('network')); },
@@ -130,8 +137,45 @@ function fixture() {
         const frame = frames.get(`https://cfx-nui-${fromName}`);
         message(root, source || frame.contentWindow, origin || frame.origin, { __vimpCancel: 1, id, gen });
     }
-    return { root, timers, calls, browser, frames, makeDocument, outstanding, sendCancel, tick, trigger };
+    return { root, webview, timers, calls, browser, frames, makeDocument, outstanding, sendCancel, tick, trigger };
 }
+
+test('resource z-index controls drawing independently of focus and is removed on restart', () => {
+    const f = fixture();
+    f.makeDocument('hud');
+    f.makeDocument('menu');
+    const hud = f.frames.get('https://cfx-nui-hud');
+    const menu = f.frames.get('https://cfx-nui-menu');
+    f.root.__vimpFocus('hud', true, true);
+    assert.equal(hud.style.zIndex, '1000000', 'legacy focus ordering without an explicit layer');
+    f.trigger(f.webview, 'message', { data: { t: 'zindex', res: 'menu', index: 5 } });
+    assert.ok(Number(menu.style.zIndex) > Number(hud.style.zIndex));
+    assert.equal(hud.classList.contains('focus'), true, 'the focused page retains input');
+    f.root.__vimpFocus('menu', true, true);
+    assert.ok(Number(menu.style.zIndex) > Number(hud.style.zIndex));
+    f.root.__vimpZindex('hud', 5);
+    assert.ok(Number(menu.style.zIndex) > Number(hud.style.zIndex), 'ties keep page creation order');
+    f.root.__vimpZindex('hud', 2147483647);
+    assert.ok(Number(hud.style.zIndex) > Number(menu.style.zIndex));
+    f.root.__vimpZindex('hud', -2147483648);
+    assert.ok(Number(hud.style.zIndex) < Number(menu.style.zIndex));
+    f.root.__vimpZindex('hud', 2147483648);
+    assert.ok(Number(hud.style.zIndex) < Number(menu.style.zIndex), 'invalid layers are ignored');
+    f.root.__vimpZindex('missing', 2147483647);
+    assert.ok(Number(hud.style.zIndex) < Number(menu.style.zIndex), 'missing pages do not alter layers');
+    f.root.__vimpDrop('menu');
+    f.root.__vimpDrop('hud');
+    f.makeDocument('hud');
+    f.makeDocument('menu');
+    f.root.__vimpFocus('hud', true, true);
+    f.root.__vimpZindex('menu', 5);
+    f.root.__vimpDrop('menu');
+    assert.equal(f.frames.get('https://cfx-nui-hud').style.zIndex, '1000000', 'legacy focus ordering resumes');
+    f.root.__vimpDrop('hud');
+    f.makeDocument('hud');
+    f.root.__vimpFocus('hud', true, true);
+    assert.equal(f.frames.get('https://cfx-nui-hud').style.zIndex, '1000000', 'restart clears explicit ordering');
+});
 
 function observe(xhr) {
     const record = [];
@@ -145,7 +189,8 @@ test('fetch preserves JSON, callback addressing, response headers and empty repl
     const f = fixture(), page = f.makeDocument('shop');
     const p = page.fetch(new Request(url, { method: 'POST', body: '{"selected":4}' }));
     await flush();
-    assert.deepEqual(f.calls, [{ t: 'call', id: 1, res: 'shop', name: 'buy', body: '{"selected":4}' }]);
+    assert.deepEqual({ ...f.calls[0], metadata: undefined }, { t: 'call', id: 1, res: 'shop', name: 'buy', body: '{"selected":4}', metadata: undefined });
+    assert.equal(f.calls[0].metadata, undefined);
     f.root.__vimpReply(1, '{"ok":true}');
     const answer = await p;
     assert.equal(answer.status, 200);
@@ -156,9 +201,113 @@ test('fetch preserves JSON, callback addressing, response headers and empty repl
 
     const empty = page.fetch('https://cfx-nui-other/nested%2Fname', { method: 'POST', body: 'input' });
     await flush();
-    assert.deepEqual(f.calls[1], { t: 'call', id: 2, res: 'other', name: 'nested/name', body: 'input' });
+    assert.deepEqual({ ...f.calls[1], metadata: undefined }, { t: 'call', id: 2, res: 'other', name: 'nested/name', body: 'input', metadata: undefined });
     f.root.__vimpReply(2, '');
     assert.deepEqual(await (await empty).json(), {});
+});
+
+test('raw fetch and XHR carry HTTP metadata and receive status, headers and body', async () => {
+    const f = fixture(), page = f.makeDocument('shop');
+    f.root.__vimpRawRoute('shop', 'api', true);
+    const response = page.fetch('https://shop/api/item?x=1', {
+        method: 'PUT', headers: { 'X-Example': 'alpha' }, body: 'payload',
+    });
+    await flush();
+    assert.equal(f.calls[0].name, 'api/item');
+    assert.equal(f.calls[0].body, 'payload');
+    assert.deepEqual(JSON.parse(f.calls[0].metadata), {
+        method: 'PUT', query: '?x=1', headers: { 'x-example': 'alpha', 'content-type': 'text/plain;charset=UTF-8' },
+        rawHeaders: [{ key: 'x-example', value: 'alpha' }, { key: 'content-type', value: 'text/plain;charset=UTF-8' }], emptyBody: false,
+        body64: 'cGF5bG9hZA==', resource: 'shop',
+    });
+    f.root.__vimpReply(1, 'Y3JlYXRlZA==', JSON.stringify({ status: 201, headers: { 'x-result': 'yes' } }), true);
+    const r = await response;
+    assert.equal(r.status, 201);
+    assert.equal(r.headers.get('x-result'), 'yes');
+    assert.equal(await r.text(), 'created');
+
+    const xhr = new page.XMLHttpRequest();
+    xhr.open('POST', 'https://shop/api?x=2');
+    xhr.setRequestHeader('X-Example', 'beta');
+    xhr.send('body');
+    await flush();
+    const m = JSON.parse(f.calls[1].metadata);
+    assert.equal(m.method, 'POST');
+    assert.equal(m.query, '?x=2');
+    assert.equal(m.headers['x-example'], 'beta');
+    f.root.__vimpReply(2, '', JSON.stringify({ status: 204, headers: { 'x-result': 'empty' } }), true);
+    await flush();
+    assert.equal(xhr.status, 204);
+    assert.equal(xhr.responseText, '');
+    assert.equal(xhr.getResponseHeader('x-result'), 'empty');
+
+    const asset = await page.fetch('https://cfx-nui-shop/style.css');
+    assert.equal(await asset.text(), 'network');
+    assert.equal(f.calls.length, 2);
+});
+
+test('raw binary bodies survive fetch and XHR without UTF-8 conversion', async () => {
+    const f = fixture(), page = f.makeDocument('shop');
+    f.root.__vimpRawRoute('shop', 'buy', true);
+    const payload = new Uint8Array([0, 255, 128, 65]);
+    const response = page.fetch(url, { method: 'POST', body: payload });
+    await flush();
+    assert.equal(JSON.parse(f.calls[0].metadata).body64, 'AP+AQQ==');
+    f.root.__vimpReply(1, 'AP+AQQ==', JSON.stringify({ status: 200, headers: {} }), true);
+    assert.deepEqual([...new Uint8Array(await (await response).arrayBuffer())], [...payload]);
+    const xhr = new page.XMLHttpRequest();
+    xhr.open('POST', url);
+    xhr.responseType = 'arraybuffer';
+    xhr.setRequestHeader('X-Test', 'one');
+    xhr.setRequestHeader('X-Test', 'two');
+    xhr.send(payload);
+    await flush();
+    const metadata = JSON.parse(f.calls[1].metadata);
+    assert.equal(metadata.body64, 'AP+AQQ==');
+    assert.deepEqual(metadata.rawHeaders, [{ key: 'x-test', value: 'one' }, { key: 'x-test', value: 'two' }]);
+    f.root.__vimpReply(2, 'AP+AQQ==', JSON.stringify({ status: 200, headers: {} }), true);
+    await flush();
+    assert.deepEqual([...new Uint8Array(xhr.response)], [...payload]);
+});
+
+test('raw body metadata preserves empty, UTF-8 and multipart requests', async () => {
+    const f = fixture(), page = f.makeDocument('shop');
+    f.root.__vimpRawRoute('shop', 'buy', true);
+    const empty = page.fetch(url, { method: 'POST', body: '' });
+    await flush();
+    assert.equal(JSON.parse(f.calls[0].metadata).body64, '');
+    f.root.__vimpReply(1, '{}');
+    await empty;
+    const unicode = page.fetch(url, { method: 'POST', body: 'é' });
+    await flush();
+    assert.equal(JSON.parse(f.calls[1].metadata).body64, 'w6k=');
+    f.root.__vimpReply(2, '{}');
+    await unicode;
+    const form = new FormData();
+    form.append('field', 'value');
+    const multipart = page.fetch(url, { method: 'POST', body: form });
+    await flush();
+    const meta = JSON.parse(f.calls[2].metadata);
+    assert.match(meta.headers['content-type'], /^multipart\/form-data; boundary=/);
+    assert.match(Buffer.from(meta.body64, 'base64').toString('utf8'), /name="field"\r\n\r\nvalue/);
+    f.root.__vimpReply(3, '{}');
+    await multipart;
+});
+
+test('invalid raw response metadata rejects fetch and fails XHR', async () => {
+    const f = fixture(), page = f.makeDocument('shop');
+    const response = page.fetch(url, { method: 'POST' });
+    await flush();
+    f.root.__vimpReply(1, '', 'not json', true);
+    await assert.rejects(response);
+    const xhr = new page.XMLHttpRequest(), events = observe(xhr);
+    xhr.open('POST', url);
+    xhr.send();
+    await flush();
+    f.root.__vimpReply(2, '', 'not json', true);
+    await flush();
+    assert.equal(xhr.status, 0);
+    assert.ok(events.some(([name]) => name === 'error'));
 });
 
 test('aborted fetch is never posted, including while reading a body', async () => {

@@ -28,6 +28,7 @@ namespace Vimp.Runtime
         public static object To(object v, Type t)
         {
             if (t == typeof(object) || t == null) return v;
+            if (t == typeof(System.Threading.Tasks.Task<object>)) return v as System.Threading.Tasks.Task<object> ?? System.Threading.Tasks.Task.FromResult(v);
             if (v == null) return Default(t);
             Type under = Nullable.GetUnderlyingType(t);
             if (under != null) t = under;
@@ -126,6 +127,8 @@ namespace Vimp.Runtime
         private static Delegate AsDelegate(Delegate d, Type t)
         {
             MethodInfo invoke = t.GetMethod("Invoke");
+            // `params object[] args` is the arguments themselves, not one argument.
+            if (t == typeof(NetworkCallbackDelegate)) return new NetworkCallbackDelegate(a => (System.Threading.Tasks.Task<object>)To(CallAny(d, a), typeof(System.Threading.Tasks.Task<object>)));
             ParameterExpression[] ps = invoke.GetParameters().Select(p => Expression.Parameter(p.ParameterType, p.Name)).ToArray();
             Expression args = Expression.NewArrayInit(typeof(object), ps.Select(p => Expression.Convert(p, typeof(object))));
             Expression call = Expression.Call(typeof(Conv).GetMethod(nameof(CallAny), BindingFlags.Static | BindingFlags.NonPublic), Expression.Constant(d), args);

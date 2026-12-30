@@ -19,7 +19,7 @@ namespace native_prompts {
 
 using LogFn = void (*)(const char* line);
 
-// gameBase: the game's module; build: getGameVersion(). debug: log the state of the scripts' prompts as it
+// gameBase: the game's module; build: the active game build stamp. debug: log the state of the scripts' prompts as it
 // changes, and the label (hash and text) of every game prompt seen, once each.
 bool init(uintptr_t gameBase, uint32_t build, LogFn log, bool debug);
 bool ready();

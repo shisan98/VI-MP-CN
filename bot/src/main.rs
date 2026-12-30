@@ -14,6 +14,7 @@ mod activities;
 mod check;
 mod firetest;
 mod jumptest;
+mod looks;
 
 mod propstest;
 mod ramtest;
@@ -25,6 +26,8 @@ mod guardtest;
 mod fueltest;
 mod stuntest;
 mod towtest;
+mod hooktest;
+mod traintest;
 mod objectstest;
 mod scenario;
 use vimp_bot::{synctest, suite::Suite};
@@ -59,6 +62,10 @@ struct Cfg {
     /// Ghost mode: replay this player's poses `delay` seconds later.
     ghost: Option<String>,
     delay: f32,
+    /// --copy-look: the bots dress as this player does (looks.rs).
+    copy_look: Option<String>,
+    /// --fights NAME: the lanes that fight a neighbour (melee, brawl, rival, grab) fight that player instead.
+    fights: Option<String>,
     offset: [f32; 2],
     /// Replay mode: one bot that plays a recording in a loop: the server's `record` (recordings/<file>.vrec, its
     /// player and the cars it drove) or the client's record=1 CSV (vimp-rec-<name>.csv, on foot). docs/RECORDING.md.
@@ -94,11 +101,26 @@ struct Cfg {
     /// --hit-cars (with --synctest): the `car` lane's bot breaks a window (and every other time a tyre) of each
     /// player's car within 60 m of it every 6 s, as a player who shoots it would (KIND_VEH_HIT, C12).
     hit_cars: bool,
+    /// --hit-people (with --synctest, on a server with vimp_worldsync): the `walk` lane's bot hurts a little one of the
+    /// people a player's game shares within 60 m of it every 4 s, each in turn, as a player who hits their copy would (KIND_NPC_HIT, N5).
+    hit_people: bool,
+    /// --open-doors (with --synctest): the `doors` lane's bot opens and shuts the trunk of each player's car within 12 m
+    /// of it every 6 s, as a player who does it on their copy would (KIND_VEH_DOORS, D2).
+    open_doors: bool,
     /// --check (with --synctest): a client of its own watches the lanes and says PASS or FAIL for each (check.rs).
     check: bool,
     suite: Option<Suite>,
     lanes: Vec<synctest::Kind>,
     heading: f32,
+    /// --fps N (with --synctest): the bots send as a game at N frames a second does, one pose a frame at most and the
+    /// frames not even (Q6). 0: 20 a second.
+    fps: f32,
+}
+
+/// How long the `n`th frame of a game at `fps` takes (ms): up to 30 % shorter or longer.
+fn frame_ms(fps: f32, n: u64) -> u64 {
+    let r = (n.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as f32 / (1u64 << 24) as f32;
+    (1000.0 / fps * (0.7 + 0.6 * r)).round() as u64
 }
 
 fn usage() -> ! {
@@ -116,12 +138,19 @@ fn usage() -> ! {
          \x20        [--check]   (with --synctest: all lanes, or those of --lanes, watched for a minute by one more client that says\n\
          \x20                       PASS or FAIL for each and exits 1 if any fails; no game or resource needed)\n\
          \x20        [--hit-cars]   (with --synctest: the car lane's bot breaks windows and tyres of players' cars near it)\n\
+         \x20        [--hit-people]   (with --synctest: the walk lane's bot hurts people of the street near it; needs vimp_worldsync)\n\
+         \x20        [--fps 8]   (with --synctest: the bots send as a game at that many frames a second, 1 to 20)\n\
+         \x20        [--open-doors]   (with --synctest: the doors lane's bot opens and shuts the trunk of players' cars near it)\n\
          \x20        [--ghost <player name> [--delay 3] [--offset 1.5,0]]   (one bot that repeats that player)
 \n\
+         \x20        [--copy-look <player name>]   (the bots dress as that player does, the second as they did before that...)\n\
+         \x20        [--fights <player name>]   (with --synctest: the melee, brawl, rival and grab lanes fight that player)\n\
          \x20        [--replay recordings/<file>.vrec [--offset 1.5,0]]   (one bot that plays a `record` of the server, its car too, in a loop)\n\
          \x20        --scenario car --for <player> [--name botcar] [--path line|circle|park] [--speed 5] [--drive 30] [--car-model 0x..] [--wait 300]\n\
          \x20        --scenario ram   (pairs of bots: one drives into the other's parked car; says when the car became the driver's)\n\
-         \x20        --scenario props   (bots that make props for everyone, see them, join late and leave; says how long each took)"
+         \x20        --scenario props   (bots that make props for everyone, see them, join late and leave; says how long each took)\n\
+         \x20        --scenario hook --for <player> --car-model <a tow truck's>   (drives a tow truck with a car on its hook near the player, then leaves both)\n\
+         \x20        --scenario trains [--for <player>] [--drive 60]   (joined before the player: tells their game's trains back to it, says how far off its own are)"
     );
     std::process::exit(2)
 }
@@ -143,6 +172,8 @@ fn parse_cfg(mut a: impl Iterator<Item = String>) -> Cfg {
         wander: false,
         seconds: None,
         ghost: None,
+        copy_look: None,
+        fights: None,
         delay: 3.0,
         offset: [1.5, 0.0],
         replay: None,
@@ -160,9 +191,12 @@ fn parse_cfg(mut a: impl Iterator<Item = String>) -> Cfg {
         synctest: false,
         check: false,
         hit_cars: false,
+        hit_people: false,
+        open_doors: false,
         suite: None,
         lanes: Vec::new(),
         heading: 0.0,
+        fps: 0.0,
     };
     let mut count_given = false;
     let mut names_given = false;
@@ -204,6 +238,14 @@ fn parse_cfg(mut a: impl Iterator<Item = String>) -> Cfg {
             c.hit_cars = true;
             continue;
         }
+        if k == "--hit-people" {
+            c.hit_people = true;
+            continue;
+        }
+        if k == "--open-doors" {
+            c.open_doors = true;
+            continue;
+        }
         if k == "--drops" {
             c.drops = true;
             continue;
@@ -234,7 +276,7 @@ fn parse_cfg(mut a: impl Iterator<Item = String>) -> Cfg {
                     usage();
                 }
                 lanes_given = true;
-                c.lanes = synctest::select_lanes(&v).unwrap_or_else(|e| {
+                c.lanes = synctest::select_lanes_for(&v, std::env::args().any(|a| a == "--fights")).unwrap_or_else(|e| {
                     eprintln!("{e}; use --list-lanes to see the names");
                     usage()
                 });
@@ -250,6 +292,8 @@ fn parse_cfg(mut a: impl Iterator<Item = String>) -> Cfg {
                 c.ghost = Some(v);
                 c.count = 1;
             }
+            "--copy-look" => c.copy_look = Some(v),
+            "--fights" => c.fights = Some(v),
             "--delay" => c.delay = v.parse().unwrap_or_else(|_| usage()),
             "--offset" => {
                 let p: Vec<f32> = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
@@ -278,6 +322,7 @@ fn parse_cfg(mut a: impl Iterator<Item = String>) -> Cfg {
                 c.latents.push((name, bytes.parse().unwrap_or_else(|_| usage()), rate.unwrap_or_else(|| usage())));
                 c.scripts = true;
             }
+            "--fps" => c.fps = v.parse().ok().filter(|f| (1.0..=20.0).contains(f)).unwrap_or_else(|| usage()),
             "--seconds" => c.seconds = Some(v.parse().unwrap_or_else(|_| usage())),
             "--car-model" => {
                 c.car_model = u64::from_str_radix(v.trim_start_matches("0x"), 16).unwrap_or_else(|_| usage())
@@ -362,6 +407,8 @@ struct Bot {
     phase: f32,
     prev: Option<[f32; 3]>,
     model_set: bool,
+    /// --copy-look: how many looks had been taken when it last changed.
+    looks_worn: u32,
     latent_sent: bool,
     shown: (i16, bool, u64, bool),
     last_show: u64,
@@ -379,6 +426,9 @@ struct Bot {
     jt: jumptest::JumpTest,
     /// --synctest: its lane.
     lane: synctest::Lane,
+    /// --fps: when its next frame comes, and how many it had.
+    frame_at: u64,
+    frames: u64,
 }
 
 /// The gait flags a client sends (bits 0-1: 1 walk, 2 run, 3 sprint).
@@ -408,14 +458,16 @@ fn scenario_args() -> Option<scenario::Scenario> {
     let ride = args.get(i + 1).map(String::as_str) == Some("ride");
     let objects = args.get(i + 1).map(String::as_str) == Some("objects");
     let tow = args.get(i + 1).map(String::as_str) == Some("tow");
+    let hook = args.get(i + 1).map(String::as_str) == Some("hook");
+    let trains = args.get(i + 1).map(String::as_str) == Some("trains");
     let stun = args.get(i + 1).map(String::as_str) == Some("stun");
     let blast = args.get(i + 1).map(String::as_str) == Some("blast");
     let fuel = args.get(i + 1).map(String::as_str) == Some("fuel");
     let guard = args.get(i + 1).map(String::as_str) == Some("guard");
     let delete = args.get(i + 1).map(String::as_str) == Some("delete");
     let emote = args.get(i + 1).map(String::as_str) == Some("emote");
-    if !ram && !props && !ride && !stun && !blast && !delete && !emote && !guard && !fuel && !tow && !objects && args.get(i + 1).map(String::as_str) != Some("car") {
-        eprintln!("--scenario: only \"car\", \"ram\", \"props\", \"ride\", \"stun\", \"blast\", \"delete\", \"emote\", \"guard\", \"fuel\", \"tow\" and \"objects\" are known");
+    if !ram && !props && !ride && !stun && !blast && !delete && !emote && !guard && !fuel && !tow && !hook && !trains && !objects && args.get(i + 1).map(String::as_str) != Some("car") {
+        eprintln!("--scenario: only \"car\", \"ram\", \"props\", \"ride\", \"stun\", \"blast\", \"delete\", \"emote\", \"guard\", \"fuel\", \"tow\", \"hook\", \"trains\" and \"objects\" are known");
         std::process::exit(2)
     }
     let mut s = scenario::Scenario {
@@ -479,9 +531,15 @@ fn scenario_args() -> Option<scenario::Scenario> {
     if ram {
         std::process::exit(ramtest::run(s.server, s.car_model, s.ped_model));
     }
+    if trains {
+        std::process::exit(traintest::run(s.server, &s.target, s.drive_s, s.wait_s, s.ped_model));
+    }
     if s.target.is_empty() {
-        eprintln!("--scenario car needs --for <player name>");
+        eprintln!("--scenario car and hook need --for <player name>");
         std::process::exit(2)
+    }
+    if hook {
+        std::process::exit(hooktest::run(s.server, &s.target, s.car_model, s.ped_model, s.speed, s.drive_s, s.wait_s));
     }
     Some(s)
 }
@@ -533,6 +591,7 @@ fn main() {
                 phase,
                 prev: None,
                 model_set: false,
+                looks_worn: 0,
                 latent_sent: false,
                 shown: (i16::MIN, false, u64::MAX, false),
                 last_show: 0,
@@ -548,6 +607,8 @@ fn main() {
                     Some(&lane) => synctest::Lane::selected(lane, i, c.count, foot_lanes, c.car_model),
                     None => synctest::Lane::new(i, c.car_model),
                 },
+                frame_at: 0,
+                frames: i as u64 * 1000,
             }
         })
         .collect();
@@ -556,6 +617,9 @@ fn main() {
     let mut center = c.center;
     let mut walk_start: Option<u64> = None;
     let mut ghost_net: Option<u16> = None;
+    let mut looks = looks::Looks::default();
+    // The look each bot has on, counted as they are taken.
+    let mut looks_taken = 0u32;
     let period = Duration::from_millis(1000 / SEND_HZ);
     let mut next_send = Instant::now();
     let mut next_status = 0u64;
@@ -605,6 +669,14 @@ fn main() {
                 println!("activities: {}", by.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", "));
             }
         }
+        if let Some(want) = &c.copy_look {
+            let cl = &bots[0].cl;
+            let nodes = cl.remotes.values().map(|r| &r.nodes).find(|n| n.get(&NODE_IDENTITY).is_some_and(|d| d.1 == want.as_bytes()));
+            if nodes.is_some_and(|n| looks.watch(n, n_bots, now)) {
+                looks_taken += 1;
+                println!("look {looks_taken} of {want} taken ({} kept)", looks.len());
+            }
+        }
         for (bi, b) in bots.iter_mut().enumerate() {
             let layout = |f| c.suite.map_or(f, |s| s.field(bi, c.count, f));
             while let Ok((n, _)) = b.sock.recv_from(&mut buf) {
@@ -634,6 +706,10 @@ fn main() {
                 }
                 continue;
             };
+            if b.model_set && b.looks_worn != looks_taken {
+                b.looks_worn = looks_taken;
+                looks.wear(&mut b.cl, id, bi);
+            }
             if !b.model_set {
                 b.cl.set_node(id, NODE_APPEARANCE, appearance(c.model, 0));
                 b.model_set = true;
@@ -651,6 +727,10 @@ fn main() {
                     // Its car's plate, and on the `car` lane a player's dents (HELLO_DEFORMATION needs HELLO_VEHICLES).
                     b.cl.send_blob(blob::KIND_HELLO_PLATES, &[]);
                     b.lane.hello(&mut b.cl);
+                    if b.lane.has_doors() {
+                        b.cl.hello_vehicles();
+                        b.cl.send_blob(blob::KIND_HELLO_VEH_DOORS, &[]);
+                    }
                     if b.lane.takes_dents() {
                         b.cl.hello_vehicles();
                         b.cl.send_blob(blob::KIND_HELLO_DEFORMATION, &[]);
@@ -730,6 +810,8 @@ fn main() {
                     blob::KIND_HELLO_PLATES if c.synctest => b.lane.plates_ready = true,
                     blob::KIND_HELLO_DEFORMATION if c.synctest => b.lane.dents_ready = true,
                     blob::KIND_HELLO_VEH_HITS if c.synctest => b.lane.veh_hits_ready = true,
+                    blob::KIND_HELLO_VEH_DOORS if c.synctest => b.lane.veh_doors_ready = true,
+                    blob::KIND_VEH_DOORS if c.synctest => b.lane.on_veh_doors(&body),
                     _ if c.synctest && b.lane.on_blob(kind, &body) => {}
                     blob::KIND_VEH_HIT if c.synctest => b.lane.on_veh_hit(&mut b.cl, &body),
                     blob::KIND_DEFORMATION if c.synctest => b.lane.dent_echo(&body),
@@ -859,6 +941,7 @@ fn main() {
             if c.synctest {
                 // In a suite the preceding lane is its paired partner.
                 let paired = (c.suite.is_some() && b.lane.kind == synctest::Kind::Melee).then(|| c.names[bi - 1].as_str());
+                let paired = paired.or_else(|| c.fights.as_deref().filter(|_| b.lane.kind.partner().is_some()));
                 if let Some(want) = b.lane.find_partner(&b.cl, paired) {
                     println!("{}: its partner is {want} (#{})", b.cl.name, b.lane.partner);
                 }
@@ -866,9 +949,21 @@ fn main() {
                     let f = synctest::Field::new(ctr, c.heading.to_radians(), synctest::LENGTH_M, synctest::GAP_M);
                     b.lane.go(&mut b.cl, id, layout(f), now);
                 }
-                b.lane.step(&mut b.cl, id, now);
+                if c.fps <= 0.0 {
+                    b.lane.step(&mut b.cl, id, now);
+                } else if now >= b.frame_at {
+                    b.frames += 1;
+                    b.frame_at = b.frame_at.max(now.saturating_sub(100)) + frame_ms(c.fps, b.frames);
+                    b.lane.step(&mut b.cl, id, now);
+                }
+                if c.open_doors {
+                    b.lane.open_doors(&mut b.cl, now);
+                }
                 if c.hit_cars {
                     b.lane.hit_cars(&mut b.cl, now);
+                }
+                if c.hit_people {
+                    b.lane.hit_people(&mut b.cl, now);
                 }
             } else if c.jumptest {
                 if !b.jt.placed() {

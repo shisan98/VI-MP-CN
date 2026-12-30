@@ -12,7 +12,8 @@ pub const TRAFFIC_PARKED: u8 = 2;
 
 pub const DEFAULT_TRAFFIC_MAX: usize = 12;
 pub const DEFAULT_PARKED_MAX: usize = 16;
-pub const MAX_TRAFFIC_CLAIMS: usize = 48;
+/// The ceiling of each (a byte in HELLO_TRAFFIC).
+pub const MAX_TRAFFIC_CLAIMS: usize = 255;
 
 #[derive(Debug, Default)]
 pub struct TrafficState {

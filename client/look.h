@@ -1,4 +1,4 @@
-// Where a player looks, for its copy's head (look_sync), with no game: look_test.exe checks it. The game side is
+// Where a player looks, for its copy's head, with no game: look_test.exe checks it. The game side is
 // lookat.h.
 //
 // A player looks where its camera points: a spot 60 m along the camera (aimPoint, as aiming and pointing use). It is

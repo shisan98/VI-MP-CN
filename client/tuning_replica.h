@@ -20,13 +20,20 @@ struct Replica {
     uint32_t version = 0;
     uint64_t model = 0;
     Equipment confirmed, sent, candidate, onExit;
+    Equipment settled;  // as near to `confirmed` as this vehicle gets here, when parts of it are not offered
     bool applying = false, failed = false;
     unsigned passes = 0;
     static uint32_t successor(uint32_t value) { return value == UINT32_MAX ? 1 : value + 1; }
     uint32_t next() const { return successor(version); }
 
+    // Nothing to fit and nothing new to report.
+    bool known(const Equipment& current) const {
+        return sameEquipment(current, confirmed) || (!settled.installed.empty() && sameEquipment(current, settled));
+    }
+
     void resetFit() {
         candidate = {};
+        settled = {};
         passes = 0;
         applying = version != 0;
         failed = false;
@@ -48,6 +55,7 @@ struct Replica {
         model = incoming.model;
         version = revision;
         confirmed = std::move(incoming);
+        settled = {};
         sent = echo ? std::move(onExit) : Equipment{};
         onExit = {};
         if (!echo && !last) resetFit();
@@ -64,8 +72,11 @@ struct Replica {
 // A peer may supply part IDs, never definitions. Only authorize changes in the
 // local vehicle's live shop. Keep factory records outside its catalogue in place.
 // Linked layers are offered by the kit even if they cannot be fitted individually.
-template<class Shop>
-const char* compatible(Shop& shop, const Equipment& current, const Equipment& incoming) {
+// `target` is what this vehicle can have of `incoming`: a part that is not offered here is
+// left out (what its slot holds stays), and one that is fitted but not offered stays, without
+// costing it the rest. `slotOf` tells the slot of a part, 0 for one this game does not know.
+template<class Shop, class SlotOf>
+const char* reachable(Shop& shop, const Equipment& current, const Equipment& incoming, SlotOf slotOf, Equipment& target) {
     if (incoming.model != current.model || incoming.kit != current.kit ||
         incoming.preset != current.preset) return "different vehicle configuration";
     Hashes slots, offered;
@@ -79,12 +90,25 @@ const char* compatible(Shop& shop, const Equipment& current, const Equipment& in
         offered.insert(offered.end(), options.begin(), options.end());
     }
     std::sort(offered.begin(), offered.end());
-    for (auto part : incoming.installed)
-        if (!contains(current.installed, part) && !std::binary_search(offered.begin(), offered.end(), part))
-            return "part outside vehicle kit";
-    for (auto part : current.installed)
-        if (!contains(incoming.installed, part) && !std::binary_search(offered.begin(), offered.end(), part))
-            return "missing factory equipment";
+    target = incoming;
+    target.installed.clear();
+    Hashes missed, filled;  // the slots of the parts left out, and those that get a part
+    for (auto part : incoming.installed) {
+        const bool fits = contains(current.installed, part) || std::binary_search(offered.begin(), offered.end(), part);
+        if (fits) target.installed.push_back(part);
+        else missed.push_back(slotOf(part));
+    }
+    if (!missed.empty())
+        for (auto part : target.installed) filled.push_back(slotOf(part));
+    for (auto part : current.installed) {
+        if (contains(incoming.installed, part)) continue;
+        bool stays = !std::binary_search(offered.begin(), offered.end(), part);
+        if (!stays && !missed.empty()) {
+            const uint32_t slot = slotOf(part);
+            stays = slot && !contains(filled, slot) && (contains(missed, slot) || contains(missed, 0));
+        }
+        if (stays) target.installed.push_back(part);
+    }
     return nullptr;
 }
 }  // namespace tuning

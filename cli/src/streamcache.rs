@@ -5,7 +5,8 @@
 //! sends each at `/vimp/stream/<sha256>`. Files are kept once by their hash in
 //! `%LOCALAPPDATA%\ViMP\cache\stream\blobs\<two hex digits>\<sha256>`, and each server gets a folder of its own,
 //! `...\stream\servers\<server key>\<revision>\<file name>`, laid out flat with the files' real names (the game knows an
-//! asset by its file name, and its path buffer is short), with a `.revision` file. `vimp play` hands that folder and the revision to the game
+//! asset by its file name, and its path buffer is short), with a `.revision` file. Only files the resource keeps in a
+//! folder named `addon` stay in one: the client registers those before the game reads its archetypes. `vimp play` hands that folder and the revision to the game
 //! (VIMP_STREAM_DIR, VIMP_STREAM_REV); the game says the revision to the server (HELLO_STREAM).
 //!
 //! A server that streams nothing (or an older one) answers 404: its folder is removed and the game starts without.
@@ -127,7 +128,18 @@ fn have(base: &Path, f: &Listed) -> bool {
     }
 }
 
-/// Lays out the server's folder from the blobs: each file under its own name, flat (names are unique in a list),
+/// Where a file goes in the server's folder: its own name, in `addon/` when that is the folder it is in at the server
+/// (`props/addon/bench.zdr`). vise-vfs takes that folder for models the game does not have (is_early_addon_path): they
+/// must be there before the game reads its archetype files, and at that point it cannot tell them from replacements.
+fn place(path: &str) -> PathBuf {
+    let name = asset_name(path);
+    match path.rsplit('/').nth(1) {
+        Some(p) if p.eq_ignore_ascii_case("addon") => Path::new("addon").join(name),
+        _ => PathBuf::from(name),
+    }
+}
+
+/// Lays out the server's folder from the blobs: each file under its own name, flat but for `addon/` (names are unique in a list),
 /// then `.revision` last (a folder without it is half made and is made again).
 fn lay_out(base: &Path, dir: &Path, list: &List) -> std::io::Result<()> {
     if laid_out(dir, list) {
@@ -138,9 +150,12 @@ fn lay_out(base: &Path, dir: &Path, list: &List) -> std::io::Result<()> {
     }
     std::fs::create_dir_all(dir)?;
     for f in &list.files {
-        let to = dir.join(asset_name(&f.path));
+        let to = dir.join(place(&f.path));
         if to.as_os_str().len() > MAX_FULL_PATH {
             return Err(std::io::Error::other(format!("{} is too long a path for the game", to.display())));
+        }
+        if let Some(p) = to.parent() {
+            std::fs::create_dir_all(p)?;
         }
         let from = blob_path(base, &f.sha);
         // A link where the disk has them (no second copy of gigabytes); the folder was just made, so `to` is new.
@@ -154,7 +169,7 @@ fn lay_out(base: &Path, dir: &Path, list: &List) -> std::io::Result<()> {
 /// Whether `dir` already holds this list: its `.revision`, and every file with its size.
 fn laid_out(dir: &Path, list: &List) -> bool {
     std::fs::read_to_string(dir.join(".revision")).ok().as_deref() == Some(sha256::hex(&list.revision).as_str())
-        && list.files.iter().all(|f| std::fs::metadata(dir.join(asset_name(&f.path))).is_ok_and(|m| m.is_file() && m.len() == f.size))
+        && list.files.iter().all(|f| std::fs::metadata(dir.join(place(&f.path))).is_ok_and(|m| m.is_file() && m.len() == f.size))
 }
 
 /// Removes what else a server's folder holds (older revisions), as far as it can: a game that still runs with one
@@ -170,8 +185,8 @@ fn drop_others(server_dir: &Path, keep: &Path) {
     }
 }
 
-/// Downloads what the server streams and lays out its folder. `can_load`: this game will load them (vimp_stream.dll
-/// goes into its mods); when not, a server that streams is an error and nothing is downloaded. `progress` gets bytes done, bytes to fetch and the
+/// Downloads what the server streams and lays out its folder. `can_load`: this game will load them (the layer
+/// loads the DLLs of its mods as it starts); when not, a server that streams is an error and nothing is downloaded. `progress` gets bytes done, bytes to fetch and the
 /// file (resource/path) before each file, and an empty name at the end.
 pub fn fetch(a: &SocketAddr, server: &str, password: Option<&str>, base: &Path, can_load: bool, progress: impl FnMut(u64, u64, &str)) -> Result<Done, String> {
     fetch_with(a, server, password, base, can_load, true, progress)
@@ -220,7 +235,7 @@ fn fetch_with(
     }
     // Said before gigabytes are downloaded: the server would put this game out as it joins.
     if !can_load {
-        return Err(format!("{a} streams custom models and maps, and this game build cannot load them (vimp_stream.dll is missing, or the game layer loads no mods DLL)"));
+        return Err(format!("{a} streams custom models and maps, and this game build cannot load them (it does not load the DLLs of its mods folder by itself)"));
     }
     // One folder per revision: a game still running with the last one keeps its files open, and they stay.
     let server_dir = dir;
@@ -321,6 +336,33 @@ mod tests {
         assert!(parse_list(&list(&[one("a.zdr", 0)])).unwrap_err().contains("size"));
         assert!(parse_list(&list(&[one("a/x.zdr", 9), one("b/X.zdr", 9)])).unwrap_err().contains("two files"));
         assert!(parse_list("{}").is_err());
+    }
+
+    #[test]
+    fn new_models_keep_their_addon_folder() {
+        assert_eq!(place("bench.zdr"), PathBuf::from("bench.zdr"));
+        assert_eq!(place("props/bench.zdr"), PathBuf::from("bench.zdr"));
+        assert_eq!(place("addon/bench.zdr"), Path::new("addon").join("bench.zdr"));
+        assert_eq!(place("props/Addon/Bench.zdr"), Path::new("addon").join(asset_name("Bench.zdr")));
+        // Only the folder the file is in, as vise-vfs reads it.
+        assert_eq!(place("addon/props/bench.zdr"), PathBuf::from("bench.zdr"));
+
+        let base = tmp("addon");
+        let sha = sha256::sha256(b"RSC8model");
+        rescache::put(&base.join("blobs"), &sha, b"RSC8model").unwrap();
+        let file = |path: &str| Listed { resource: "r".into(), path: path.into(), sha, size: 9 };
+        let list = List { revision: [7; 32], files: vec![file("addon/new.zdr"), file("addon/new.ztyp"), file("stock.zdr")] };
+        let dir = base.join("servers").join("x");
+        lay_out(&base, &dir, &list).unwrap();
+        assert!(laid_out(&dir, &list));
+        assert!(dir.join("addon").join("new.zdr").is_file() && dir.join("addon").join("new.ztyp").is_file() && dir.join("stock.zdr").is_file());
+        assert!(!dir.join("new.zdr").exists());
+        // A folder laid out flat by an older launcher is made again.
+        std::fs::rename(dir.join("addon").join("new.zdr"), dir.join("new.zdr")).unwrap();
+        assert!(!laid_out(&dir, &list));
+        lay_out(&base, &dir, &list).unwrap();
+        assert!(laid_out(&dir, &list) && !dir.join("new.zdr").exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

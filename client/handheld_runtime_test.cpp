@@ -7,6 +7,7 @@
 #include <tuple>
 #include <type_traits>
 #include <vector>
+#include "gamehost/runtime.h"
 #include "activity_choice.h"
 #include "handheld.h"
 
@@ -43,14 +44,23 @@ struct Remote {
 
 struct Game {
     uint32_t build = kBuild;
-    bool seated = false, canOrder = true;
+    bool seated = false, canOrder = true, handsUp = false;
     int localState = 9, remoteState = -1;
     unsigned phoneReads = 0, creates = 0, changes = 0, drops = 0, pushes = 0;
     uint64_t remoteModel = 0;
     std::vector<uint8_t> lastNode;
 } game;
 
-uint32_t getGameVersion() { return game.build; }
+} // namespace
+
+namespace vimp::gamehost {
+const RuntimeInfo& runtime_info() noexcept {
+    static constexpr RuntimeInfo mock{+[]() -> std::uint32_t { return game.build; }};
+    return mock;
+}
+} // namespace vimp::gamehost
+
+namespace {
 bool pedOrdersOk(Ped) { return game.canOrder; }
 bool guardedHasModel(uint64_t, bool& loaded) { loaded = true; return true; }
 bool guardedRequestModel(uint64_t) { return false; }
@@ -58,6 +68,11 @@ bool guardedRequestModel(uint64_t) { return false; }
 namespace ENTITY { bool IS_ENTITY_DEAD(Ped) { return false; } }
 namespace PLAYER { Ped PLAYER_PED_ID() { return {1}; } }
 namespace PED { bool IS_PED_IN_ANY_VEHICLE(Ped p, BOOL, BOOL, BOOL) { return p.h == 2 && game.seated; } }
+namespace TASK {
+bool GET_IS_TASK_ACTIVE(Ped p, int task) { return task == 0 && p.h == 1 && game.handsUp; }
+void TASK_HANDS_UP(Ped p, int, Ped, int, int) { check(p.h == 2, "hands up did not target the replica"); }
+void UPDATE_TASK_HANDS_UP_DURATION(Ped p, int ms) { check(p.h == 2 && ms == 0, "hands up kept on the wrong ped"); }
+}
 namespace scripts {
 struct ScenarioAsk { uint32_t seq = 0, hash = 0; Ped ped; };
 ScenarioAsk lastScenarioAsk() { return {}; }
@@ -69,7 +84,7 @@ void pushNode(uint16_t id, uint8_t node, const std::vector<uint8_t>& data) {
     game.lastNode = data;
 }
 
-namespace vh {
+namespace gta {
 template <typename R, typename... A> R invoke(uint64_t hash, A... args) {
     auto a = std::make_tuple(args...);
     if constexpr (sizeof...(A) == 1 && std::is_same_v<R, int>) {
@@ -127,6 +142,16 @@ int main() {
     if (!kHandheldEnabled) {
         check(!game.phoneReads && !game.creates && !game.changes && !game.drops && !game.pushes,
               "standard build used the phone natives or sent activity");
+        game.handsUp = true;
+        step({1}, 1050);
+        check(!game.pushes, "looked again too soon");
+        step({1}, 1100);
+        check(game.pushes == 1 && game.lastNode == encode(Rec{ACT_HANDS_UP}), "hands up not sent at once");
+        onNode(2, game.lastNode);
+        check(handsUpFor(2) && !scenarioFor(2) && orderHandsUp({2}, true) && orderHandsUp({2}, false), "hands up not taken");
+        game.handsUp = false;
+        step({1}, 1200);
+        check(game.pushes == 2 && game.lastNode == encode(Rec{}), "hands down not sent at once");
         return 0;
     }
     check(game.creates == 1 && game.remoteState == 9 && game.lastNode == phone, "ready replica did not match player");

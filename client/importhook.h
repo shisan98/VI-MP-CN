@@ -2,7 +2,7 @@
 // importhook.h: whether an entry of a module's import table is one our filters (mouseblock.cpp, keyfilter in phone.h)
 // point at themselves.
 //
-// It is when it still holds user32's function. It also is when it holds the hook of an older vimp.asi: ViceHook loads a
+// It is when it still holds user32's function. It also is when it holds the hook of an older copy of the client: the host loads a
 // fresh copy of each plugin when it reloads them, and the old copy stays in the process while a thread of its own
 // runs (the CRT's threads hold a reference to their module), so its DLL_PROCESS_DETACH never puts the imports back.
 // Its hooks then go on answering for state nobody updates: the mouse stayed the game's under a page or the F8 console
@@ -17,7 +17,8 @@ namespace importhook {
 
 inline bool isClientName(const wchar_t* path) {
     const wchar_t* name = wcsrchr(path, L'\\');
-    return _wcsicmp(name ? name + 1 : path, L"vimp.asi") == 0;
+    name = name ? name + 1 : path;
+    return _wcsicmp(name, L"vimp.dll") == 0 || _wcsicmp(name, L"vimp.asi") == 0;
 }
 
 inline bool isClient(HMODULE m) {
@@ -25,7 +26,7 @@ inline bool isClient(HMODULE m) {
     return GetModuleFileNameW(m, path, MAX_PATH) && isClientName(path);
 }
 
-// Whether the address is in a vimp.asi that is not `self`.
+// Whether the address is in a copy of the client that is not `self`.
 inline bool inOlderClient(ULONG_PTR at, HMODULE self) {
     HMODULE m = nullptr;
     return at && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,

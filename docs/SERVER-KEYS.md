@@ -26,7 +26,7 @@ A player's `license:` identifier is what resources save money, inventories, rank
 
 Until now it worked like this:
 
-1. The first time VI:MP runs, the game (`vimp.asi`) makes a random **install key** and keeps it in
+1. The first time VI:MP runs, the game (`vimp.dll`) makes a random **install key** and keeps it in
    `%LOCALAPPDATA%\VIMP\license.key`.
 2. On every join it sends that key, as it is, in its first message (HELLO) to the server.
 3. The server turns it into the player's license: the first 40 hex digits of `SHA-256("vimp-license:" + key)`.
@@ -195,7 +195,7 @@ A player who moves to a new PC and wants to keep everything copies `license.key`
 It is on by default from 0.3.1-beta.5: update and join as usual. Your license stays the same on servers you played
 on before, and servers you have never played on never see your install key.
 
-To turn it off (only if a server owner asks you to), add this to `vimp.ini` beside `vimp.asi`, under `[vimp]`, or set
+To turn it off (only if a server owner asks you to), add this to `%APPDATA%\ViMP\client\vimp.ini`, under `[vimp]`, or set
 the environment variable `VIMP_SERVER_KEYS=0`:
 
 ```

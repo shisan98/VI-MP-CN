@@ -449,8 +449,12 @@ fn the_judge_notices_what_is_missing() {
     has(without_node(NODE_WEAPON), "aim shoot rifle reload crouchshoot strafeshoot swap duel brawl throw cover gunner driveby", "no weapon");
     has(without_node(NODE_VEHICLE), "car carride steer hazards ambulance engine doors park gunner drift driveby jumpout", "no seat");
     has(without_node(NODE_CONTROLS), "car carride steer park drift driveby gunner", "no wheel nor pedals");
+    let no_reverse = failing(&|s| s.nodes.get_mut(&NODE_CONTROLS).into_iter().flatten().for_each(|n| n.1.truncate(4)));
+    has(no_reverse, "car", "backing up never said");
     has(without_node(NODE_VEHSTATE), "hazards ambulance engine doors lights vehhealth detach tyrewindow dirt", "no car state");
     has(without_node(NODE_HEALTH), "injured victim brawl rival held", "no health");
+    has(without_node(NODE_EMOTE), "emote pose wave", "no animations");
+    has(without_node(NODE_ACTIVITY), "hands", "no hands up");
     has(without_event(EVENT_JUMP), "jump runjump", "no jumps");
     has(without_event(EVENT_SHOOT), "shoot rifle reload crouchshoot strafeshoot duel victim cover gunner driveby", "no shots");
     has(without_event(EVENT_MELEE), "melee brawl rival grab", "no blows");

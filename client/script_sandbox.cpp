@@ -7,6 +7,7 @@ extern "C" {
 #include "lualib.h"
 }
 
+#include <cstdlib>
 #include <initializer_list>
 
 namespace script_sandbox {
@@ -49,7 +50,25 @@ void keepOnly(lua_State* L, const char* lib, std::initializer_list<const char*> 
     lua_pop(L, 1);
 }
 
+// Lua's own allocator (lauxlib's l_alloc), counted.
+void* counted(void* ud, void* ptr, size_t osize, size_t nsize) {
+    Memory& m = *static_cast<Memory*>(ud);
+    const size_t had = ptr ? osize : 0;  // for a new block osize is what it is for
+    const size_t rest = m.used > had ? m.used - had : 0;
+    if (nsize == 0) {
+        std::free(ptr);
+        m.used = rest;
+        return nullptr;
+    }
+    if (nsize > had && (rest > m.limit || nsize > m.limit - rest)) return nullptr;
+    void* p = std::realloc(ptr, nsize);
+    if (p) m.used = rest + nsize;
+    return p;
+}
+
 }  // namespace
+
+void limitMemory(lua_State* L, Memory& m) { lua_setallocf(L, counted, &m); }
 
 void open(lua_State* L) {
     luaL_requiref(L, LUA_GNAME, luaopen_base, 1);

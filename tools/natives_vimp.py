@@ -1,4 +1,4 @@
-"""VI:MP's own changes to ViceHook's NativeDB, from tools/natives_vimp_names.json. Shared by
+"""VI:MP's own changes to the NativeDB, from tools/natives_vimp_names.json. Shared by
 tools/gen_fivem_natives.py and tools/gen_docs_catalog.py so both see the same names.
 
 - "corrections": natives the NativeDB names wrongly. Each gets its right name, or goes back to unnamed
@@ -23,7 +23,7 @@ def load():
 
 
 def apply(natives, src_name, ours=None):
-    """Changes `natives` (name -> entry, as in ViceHook's natives-<build>.json) in place.
+    """Changes `natives` (name -> entry, as in client/host/data/natives-<build>.json) in place.
     Entries VI:MP named or corrected are marked confidence "vimp" with their "vimp_how"."""
     ours = ours or load()
     for nid, v in ours.get("corrections", {}).items():

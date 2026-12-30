@@ -63,11 +63,11 @@ bool readProp(Object o, Raw& r) {
     __try {
         r.exists = ENTITY::DOES_ENTITY_EXIST(o) != 0;
         if (!r.exists) return true;
-        r.attached = vh::invoke<BOOL>(kIsAttached, o) != 0;
+        r.attached = gta::invoke<BOOL>(kIsAttached, o) != 0;
         r.visible = ENTITY::IS_ENTITY_VISIBLE(o) != 0;
-        r.noCollision = vh::invoke<BOOL>(kCollisionDisabled, o) != 0;
+        r.noCollision = gta::invoke<BOOL>(kCollisionDisabled, o) != 0;
         r.pos = ENTITY::GET_ENTITY_COORDS(o, FALSE);
-        r.rot = vh::invoke<Vector3>(kGetRotation, o, 2);
+        r.rot = gta::invoke<Vector3>(kGetRotation, o, 2);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -120,13 +120,13 @@ void attached(const scripts::Env::Attach& a) {
 
 bool isOn(Object o, Entity to) {
     __try {
-        return vh::invoke<BOOL>(kAttachedTo, o, to) != 0;
+        return gta::invoke<BOOL>(kAttachedTo, o, to) != 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 bool putOn(Object o, Entity to, const Held& h) {
     __try {
         ENTITY::FREEZE_ENTITY_POSITION(o, FALSE);
-        vh::invoke<void>(kAttach, o, to, static_cast<int>(h.bone), vec(h.off[0], h.off[1], h.off[2]), vec(h.rot[0], h.rot[1], h.rot[2]),
+        gta::invoke<void>(kAttach, o, to, static_cast<int>(h.bone), vec(h.off[0], h.off[1], h.off[2]), vec(h.rot[0], h.rot[1], h.rot[2]),
                          h.bits & 1 ? TRUE : FALSE, h.bits & 2 ? TRUE : FALSE, h.bits & 4 ? TRUE : FALSE, h.bits & 8 ? TRUE : FALSE,
                          static_cast<int>(h.order));
         return true;
@@ -134,7 +134,7 @@ bool putOn(Object o, Entity to, const Held& h) {
 }
 bool takeOff(Object o) {
     __try {
-        if (ENTITY::DOES_ENTITY_EXIST(o) && vh::invoke<BOOL>(kIsAttached, o)) vh::invoke<void>(kDetach, o, TRUE, TRUE);
+        if (ENTITY::DOES_ENTITY_EXIST(o) && gta::invoke<BOOL>(kIsAttached, o)) gta::invoke<void>(kDetach, o, TRUE, TRUE);
         ENTITY::FREEZE_ENTITY_POSITION(o, TRUE);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }

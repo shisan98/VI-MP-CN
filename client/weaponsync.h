@@ -55,6 +55,17 @@ const GameFn kEquipWeapon = {
     0x4AA3160, {0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x48, 0x48, 0x85, 0xC9}, "equip inventory weapon"};
 const GameFn kWeaponInfoFind = {
     0x81790, {0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x85, 0xC9, 0x0F}, "weapon info lookup"};
+// Where on the body the game would carry an item: (ped, item GUID, weapon data, 2) -> attach point, -1 none. Read from the
+// exe 2026-12-23: the game's own stowing (0x532810) asks it, then gives the item to the equip request at that point.
+const GameFn kPickBodyPoint = {
+    0x532BD0, {0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0xD0, 0x01, 0x00, 0x00, 0x41, 0x83, 0xF9, 0x02, 0x0F, 0x85}, "body point picker"};
+// Whether an entity is drawn, one reason at a time: (entity, reason, drawn, TRUE). Reason 4 is the stowed weapon's own: the
+// game's stowing (0x19F1E48) sets it to what its rule (0x255FD10) says, which for a ped that is not our player is no.
+// SET_ENTITY_VISIBLE sets another reason, so it changes nothing here (tried in the game, 2026-12-24).
+const GameFn kSetDrawn = {
+    0xBA2F00, {0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x44, 0x8B}, "entity visibility"};
+constexpr uint32_t kStowedReason = 4;
+constexpr uint32_t kItemWeaponData = 0x78;  // an inventory item's weapon data, the picker's third argument
 
 // Inventory layout (viper-layout game::inventory).
 constexpr uint32_t kQuery = 0x190, kContainer = 0x10, kGroupCount = 0x60, kGroups = 0x68, kGroupSize = 400;
@@ -114,7 +125,7 @@ struct RateLog {
 bool on() {
     if (g_on >= 0) return g_on == 1;
     g_on = 0;
-    g_base = reinterpret_cast<uintptr_t>(getGameBase());
+    g_base = reinterpret_cast<uintptr_t>(vimp::host::gameBase());
     if (!g_base) {
         logf("weapon: off: no game image");
         return false;
@@ -131,7 +142,7 @@ bool on() {
              headText(g_base, kRegistryRead).c_str());
         return false;
     }
-    g_hide = nativeExists(kHidePedWeapons) != FALSE;
+    g_hide = vimp::gamehost::has_native({kHidePedWeapons}) != FALSE;
     g_on = 1;
     logf("weapon: on (11 functions match the dump; a copy is given its player's weapon (%u rounds), draws it and puts "
          "it away; _HIDE_PED_WEAPONS %s)", arm::kAmmo, g_hide ? "found" : "not in this game: put away by SET_CURRENT_PED_WEAPON only");
@@ -335,10 +346,10 @@ bool enableWeapons(const Ped& p) {
     }
 }
 
-uint8_t askEquip(uint64_t target, uint64_t key, uint8_t* req) {
+uint8_t askEquip(uint64_t target, uint64_t key, uint8_t* req, uint32_t point = 0) {
     __try {
         using Fn = uint8_t (*)(uint64_t, uint64_t, uint32_t, uint8_t*);
-        return reinterpret_cast<Fn>(g_base + kEquipRequest.rva)(target, key, 0, req);
+        return reinterpret_cast<Fn>(g_base + kEquipRequest.rva)(target, key, point, req);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return 0;
     }
@@ -387,6 +398,62 @@ int drawItem(uint64_t pedObject, uint32_t id, uint64_t item) {
     return askEquipWeapon(pedObject, key4) ? 2 : 0;
 }
 
+// ---- a weapon on the body (gearsync.h's bodyTheirs) ---------------------------------------------------------------
+// Its own check: a build without the picker only leaves carried weapons off the copy's body.
+bool bodyOn() {
+    static int on = -1;
+    if (on >= 0) return on == 1;
+    on = g_base && headMatches(g_base, kPickBodyPoint) ? 1 : 0;
+    if (!on) logf("gear: carried weapons are not put on a copy's body: the %s at +0x%X is not what the dump has", kPickBodyPoint.what, kPickBodyPoint.rva);
+    return on == 1;
+}
+
+// Draws a stowed weapon's object. false: not this build's function, or a fault.
+bool guardedDraw(uint64_t object) {
+    __try {
+        using Fn = void (*)(uint64_t, uint32_t, uint32_t, uint8_t);
+        reinterpret_cast<Fn>(g_base + kSetDrawn.rva)(object, kStowedReason, 1, 1);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool drawStowed(uint64_t object) {
+    static int on = -1;
+    if (on < 0) {
+        on = g_base && headMatches(g_base, kSetDrawn) ? 1 : 0;
+        if (!on) logf("gear: a copy's stowed weapons stay hidden: the %s at +0x%X is not what the dump has", kSetDrawn.what, kSetDrawn.rva);
+    }
+    if (on != 1 || !object) return false;
+    if (guardedDraw(object)) return true;
+    on = 0;
+    logf("gear: drawing a copy's stowed weapon faulted (guarded): not tried again");
+    return false;
+}
+
+// The attach point the game would carry `item` at on this ped (-1: none, or a fault).
+int bodyPointOf(uint64_t pedObject, uint64_t item) {
+    uint64_t data = 0;
+    if (!pedObject || !item || !readU64(static_cast<uintptr_t>(item) + kItemWeaponData, data) || !plausiblePtr(data)) return -1;
+    __try {
+        using Fn = int32_t (*)(uint64_t, uint64_t, uint64_t, uint32_t);
+        return reinterpret_cast<Fn>(g_base + kPickBodyPoint.rva)(pedObject, item + kItemKey, data, 2);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+// Carries `item` at `point`, with the request the game's stowing makes: at once, no animation.
+bool putOnBody(uint32_t id, uint64_t item, int point) {
+    uint64_t equip = call1(kEquipComp.rva, id);
+    if (!equip || !item || point < 2) return false;
+    alignas(16) uint8_t req[kEquipReqSize] = {};
+    uint32_t second = 3;
+    std::memcpy(req + 4, &second, 4);
+    req[0x11] = 1;
+    return askEquip(equip + kEquipTarget, item + kItemKey, req, static_cast<uint32_t>(point)) != 0;
+}
+
 // _REMOVE_WEAPON_FROM_PED_BY_GUID(ped, item GUID, reason): takes one item out of a ped's inventory, with joaat("default")
 // as the reason. The native and the reason are from ViceHook's research notes (docs/research/weapon-wheel.md); that
 // the GUID is itemGuid() of the item findItem() gives was checked in story mode on build 1794606036 (2026-12-22): the
@@ -398,7 +465,7 @@ constexpr uint32_t kRemoveReason = 0xE4DF46D5u;
 
 bool askRemove(Ped p, const uint32_t* guid) {
     __try {
-        vh::invoke<int>(kRemoveWeaponByGuid, p, reinterpret_cast<Any>(guid), kRemoveReason);
+        gta::invoke<int>(kRemoveWeaponByGuid, p, reinterpret_cast<Any>(guid), kRemoveReason);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -417,7 +484,7 @@ int removeWeaponItems(Ped p, uint64_t inv, uint32_t hash) {
     if (!walked && hash)
         if (uint64_t item = askFindItem(inv, hash)) items.push_back(item);
     if (items.empty()) return 0;
-    if (!nativeExists(kRemoveWeaponByGuid)) return -1;
+    if (!vimp::gamehost::has_native({kRemoveWeaponByGuid})) return -1;
     int asked = 0;
     for (uint64_t item : items) {
         alignas(16) uint32_t guid[16] = {};  // the GUID in its first 16 bytes; the native reads a script struct
@@ -426,6 +493,49 @@ int removeWeaponItems(Ped p, uint64_t inv, uint32_t hash) {
         ++asked;
     }
     return asked;
+}
+
+// Our own ped's items of the weapon `hash`.
+std::vector<uint64_t> ownItems(uint64_t inv, uint32_t hash) {
+    std::vector<uint64_t> items;
+    bool walked = eachItem(inv, [&](uint64_t item, uint32_t h) {
+        if (h == hash) items.push_back(item);
+        return items.size() < 16;
+    });
+    if (!walked)
+        if (uint64_t item = askFindItem(inv, hash)) items.push_back(item);
+    return items;
+}
+
+// GiveWeaponToPed's give: the rounds asked for, then no ammo (-1), then 0, until the inventory takes one, as the copies
+// are given theirs (arm::kGiveAmmo). An item that has no ammo is refused with rounds. Which of the three it took, -1 none.
+int giveOwn(uint64_t inv, uint32_t hash, uint32_t ammo) {
+    const uint32_t asks[3] = {ammo, 0xFFFFFFFFu, 0};
+    for (int i = 0; i < 3; ++i)
+        if (addWeaponItem(inv, hash, asks[i])) return i;
+    return -1;
+}
+
+// DrawPedWeapon: puts a weapon our own ped carries in its hand, as a copy's is (drawItem). SET_CURRENT_PED_WEAPON does
+// nothing for an item that is in the inventory and on no place of the body. Seen in the game (0.3.8, 2026-12-24): a
+// fishing rod taken off by _REMOVE_PED_WEAPONS_OF_TYPE left the hand and the weapon wheel but stayed in the inventory;
+// SET_CURRENT_PED_WEAPON did not bring it back and this did. With several items of the weapon each call starts at the
+// next one, in case the game takes the request for one that never comes up. 1: the equip request took it, 2: the equip
+// function was called, 0: not carried, -1: neither.
+int drawOwn(Ped me, uint32_t hash) {
+    const uint32_t id = pedId(me);
+    const uint64_t inv = inventoryOf(id);
+    if (!inv) return -1;
+    const std::vector<uint64_t> items = ownItems(inv, hash);
+    if (items.empty()) return 0;
+    if (weaponsEnabled(id) == 0) enableWeapons(me);
+    static size_t turn = 0;
+    const size_t first = turn++ % items.size();
+    int how = 0;
+    for (size_t k = 0; k < items.size() && how != 1; ++k) how = drawItem(resolveEntity(&me), id, items[(first + k) % items.size()]);
+    logf("weapon: a resource drew 0x%08X: %zu carried, from number %zu: %s", hash, items.size(), first + 1,
+         how == 1 ? "equip request" : how == 2 ? "equip function" : "refused");
+    return how ? how : -1;
 }
 
 uint64_t weaponInfo(uint32_t hash) { return call1(kWeaponInfoFind.rva, hash); }
@@ -481,7 +591,7 @@ void putAway(Ped p) {
     guardedSetWeapon(p, arm::kUnarmed);
     if (!g_hide) return;
     __try {
-        vh::invoke<void>(kHidePedWeapons, p, 2, TRUE);
+        gta::invoke<void>(kHidePedWeapons, p, 2, TRUE);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
@@ -496,7 +606,7 @@ void putAway(Ped p) {
 // SET_PED_INFINITE_AMMO (0x293DE5FCF74F740B) reaches the same game+0x1DB4130 for one kind of weapon.
 bool guardedEndlessAmmo(Ped p) {
     __try {
-        vh::invoke<void>(0xB97496400434A90Cull, p, TRUE);
+        gta::invoke<void>(0xB97496400434A90Cull, p, TRUE);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;

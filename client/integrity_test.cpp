@@ -47,6 +47,11 @@ int main() {
         check(place("C:\\Vodka\\vodka-win64\\fsr\\x.dll") == kPlaceGame, "a folder under the layer's is the layer's");
         check(place("C:\\Vodka\\vodka-win64-other\\x.dll") == kPlaceOther, "a folder that only starts like the layer's is not");
         check(place("D:\\cheats\\inject.dll") == kPlaceOther, "elsewhere");
+        check(place("\\\\?\\C:\\Vodka\\vodka-win64\\mods\\vimp.asi") == kPlaceMods, "a canonical path is the same path");
+        check(normPath("\\\\?\\UNC\\nas\\Larp\\x.dll") == "\\\\nas\\larp\\x.dll", "and on a network folder");
+        check(gameImage("larp-image-b99f876b74d4a77f.dll") && gameImage("fork-image-b99f876b74d4a77f.dll"), "a game image by its name");
+        check(!gameImage("inject.dll") && !gameImage("-image-b99f876b74d4a77f.dll") && !gameImage("larp-image-trainer.dll") && !gameImage("larp-image-.dll"),
+              "other names are not one");
         check(placeOf("d:\\x.dll", "", {}, "") == kPlaceOther, "no folders known: elsewhere");
         check(program("trainer.asi") && program("a.dll") && program("x.exe") && !program("vimp.ini") && !program("vimp.log") && !program(".dll"),
               "programs by their ending");
@@ -58,6 +63,9 @@ int main() {
         check(layerRoot(normDir("C:\\Vodka\\vodka-win64")) == "c:\\vodka\\vodka-win64\\", "VODKA: the program's folder");
         check(layerRoot(normDir("D:\\src\\larp\\target\\release")) == "d:\\src\\larp\\", "built from source: above target\\release");
         check(layerRoot(normDir("D:\\src\\bogdy\\target\\amd")) == "d:\\src\\bogdy\\", "and above target\\amd");
+        check(layerRoot(normDir("Z:\\WinMac\\target\\x86_64-pc-windows-gnullvm\\release")) == "z:\\winmac\\", "built for a named target: above target too");
+        check(layerRoot(normDir("Z:\\WinMac\\target\\engine\\x86_64-pc-windows-gnullvm\\release")) == "z:\\winmac\\", "and WinMac's ready-built engine");
+        check(layerRoot(normDir("Z:\\target\\x86_64-pc-windows-gnullvm\\release")) == "z:\\target\\x86_64-pc-windows-gnullvm\\release\\", "a target folder at a drive's top gives no drive");
         check(layerRoot(normDir("D:\\games\\release")) == "d:\\games\\release\\", "a release folder without target is itself");
         check(layerRoot(normDir("C:\\bin")) == "c:\\bin\\", "never a whole drive");
         check(layerRoot("") == "", "nothing known stays nothing");
@@ -115,6 +123,14 @@ int main() {
               {"C:\\VIctory\\xinput1_4.dll", kPlaceGame},
               {"C:\\Users\\ana\\AppData\\Local\\victory\\cache\\images\\victory-image-b99f876b74d4a77f.dll", kPlaceGame},
               {"C:\\VIctory\\mods\\vimp.asi", kPlaceMods}}},
+            {"WinMac (on a Mac, under Wine: Z: is the Mac's root, the mods are the session's)", "Z:\\Users\\ana\\WinMac\\target\\engine\\x86_64-pc-windows-gnullvm\\release",
+             "Z:\\Users\\ana\\Library\\Application Support\\VI-MP\\Play\\1\\mods",
+             {{"LOCALAPPDATA", local}},
+             {{"Z:\\Users\\ana\\WinMac\\target\\engine\\x86_64-pc-windows-gnullvm\\release\\winmac.exe", kPlaceGame},
+              {"Z:\\Users\\ana\\WinMac\\target\\metal\\x86_64-windows\\winmac_metal.dll", kPlaceGame},
+              {"C:\\Users\\ana\\AppData\\Local\\winmac\\cache\\images\\winmac-image-b99f876b74d4a77f.dll", kPlaceGame},
+              {"Z:\\Users\\ana\\Library\\Application Support\\VI-MP\\Play\\1\\mods\\vimp.asi", kPlaceMods},
+              {"Z:\\Users\\ana\\Downloads\\inject.dll", kPlaceOther}}},
         };
         const std::string win = normDir("C:\\Windows");
         for (const Build& b : builds) {
@@ -133,6 +149,15 @@ int main() {
         // A cache variable that names a drive, or nothing, gives nothing away.
         auto drive = [](const char* var) { return std::string(std::strcmp(var, "LARP_CACHE_DIR") == 0 ? "D:\\" : ""); };
         check(layerDirs("C:\\Larp\\bin", drive) == std::vector<std::string>{"c:\\larp\\"}, "a drive is not a cache");
+    }
+    {
+        // When to scan.
+        Due d;
+        check(d.take(5000, true) && !d.take(5250, false), "at once when a server asks, and not again right after");
+        d.changed(6000);
+        d.changed(6900);  // more of the same bunch does not put it off
+        check(!d.take(6999, false) && d.take(7000, false) && !d.take(7250, false), "once, a second after the first change");
+        check(!d.take(7000 + kEveryMs - 1, false) && d.take(7000 + kEveryMs, false), "and every 30 s without one");
     }
     {
         File a;

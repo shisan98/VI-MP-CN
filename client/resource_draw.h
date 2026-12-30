@@ -13,7 +13,7 @@ constexpr size_t kMaxCalls = 256;
 constexpr size_t kMaxTextBytes = 256;
 
 struct Command {
-    enum Kind { Text, Rect } kind;
+    enum Kind { Text, Rect, Plate } kind;
     std::string resource, text;
     float x = 0, y = 0, width = 0, height = 0, size = 0, alpha = 1;
     uint32_t colour = 0;

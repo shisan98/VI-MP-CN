@@ -1,5 +1,5 @@
 # Downloads libopus 1.5.2 (BSD-3-Clause, https://opus-codec.org) into third_party/opus, checked by
-# its SHA-256. vimp.asi's voice chat builds it from source (client/CMakeLists.txt, OPUS_DIR).
+# its SHA-256. vimp.dll's voice chat builds it from source (client/CMakeLists.txt, OPUS_DIR).
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $dest = Join-Path $root 'third_party\opus'

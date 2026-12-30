@@ -192,7 +192,9 @@ ditto "$root/assets/fonts" "$ui/assets/fonts"
 if [[ -n "$client" ]]; then
   play="$app/Contents/Resources/PlayClient"
   mkdir -p "$play"
-  parts=(ViceHook.dll vimp.asi vimp.exe)
+  parts=(vimp.asi vimp.exe)
+  # Clients up to 0.3.x need it; later zips carry one for older launchers, which only loads vimp.asi.
+  if unzip -l "$client" "$prefix/ViceHook.dll" > /dev/null 2>&1; then parts+=(ViceHook.dll); fi
   if [[ "$play_client_version" == 0.3.5-beta.9 ]]; then parts+=(vimp_stream.dll); fi
   for part in "${parts[@]}"; do
     unzip -j -q "$client" "$prefix/$part" -d "$play"
@@ -234,7 +236,8 @@ zip_archive() {
   (
     cd "$tmp"
     # Stable member order and no ZIP extra timestamps/UIDs. Preserve executable modes and symlinks.
-    find VI-MP.app -print | LC_ALL=C sort | TZ=UTC ZIPOPT= zip -X -q -y -9 "$path" -@
+    # Options of the caller stay out: zip reads ZIPOPT and ZIP.
+    find VI-MP.app -print | LC_ALL=C sort | env -u ZIP -u ZIPOPT TZ=UTC zip -X -q -y -9 "$path" -@
   )
 }
 normalize_preview_times() {

@@ -46,6 +46,20 @@ inline bool read(const std::vector<uint8_t>& b, Msg& m) {
     return m.model != 0;
 }
 
+// How often broken objects are told (W4): the server takes 8 a second from a player, 16 at once, and drops the rest. One
+// past that was marked as told and never told again: it waits for the next look now.
+struct Pace {
+    float left = 12.f;
+    uint64_t at = 0;
+    bool take(uint64_t now, float perS = 6.f, float most = 12.f) {
+        if (at) left = std::fmin(most, left + perS * static_cast<float>(now - at) / 1000.f);
+        at = now;
+        if (left < 1.f) return false;
+        left -= 1.f;
+        return true;
+    }
+};
+
 struct Params {
     float startM = 0.25f;     // moved this far from where it stood: it was knocked
     float nudgeM = 0.05f;     // ... or this far, when it also turned tipRad (a cone that tips over)
@@ -73,6 +87,43 @@ inline float turned(const float a[3], const float b[3]) {
 inline bool ourDoing(const Params& k, bool driving, float us, float nearestOther) {
     return us <= (driving ? k.byCarM : k.onFootM) && us <= nearestOther;
 }
+
+// Explosions and shots move objects far from anybody, so nearness does not tell whose doing it is. Each game knows which
+// of them are its player's: what starts to move by one of ours is ours to tell, from however far, and by one of another
+// player's it is theirs, also when it is at our feet.
+enum class Whose : uint8_t { Nobodys, Ours, Theirs };
+constexpr float kBlastM = 10.f, kShotM = 1.5f;       // how far from it an object is moved by it
+constexpr uint64_t kBlastMs = 1500, kShotMs = 600;  // ... and for how long after
+struct Causes {
+    struct One {
+        float p[3];
+        float reach;
+        uint64_t until;
+        bool ours;
+    };
+    std::vector<One> all;
+
+    void add(const float p[3], float reach, uint64_t ms, bool ours, uint64_t now) {
+        size_t n = 0;
+        for (const One& o : all)
+            if (o.until > now) all[n++] = o;
+        all.resize(n);
+        if (all.size() >= 64) all.erase(all.begin());
+        all.push_back({{p[0], p[1], p[2]}, reach, now + ms, ours});
+    }
+    // Of two that reach it, the nearer, by its reach.
+    Whose of(const float p[3], uint64_t now) const {
+        Whose who = Whose::Nobodys;
+        float best = 1.f;
+        for (const One& o : all) {
+            const float d = apart(o.p, p) / o.reach;
+            if (o.until <= now || d > best) continue;
+            best = d;
+            who = o.ours ? Whose::Ours : Whose::Theirs;
+        }
+        return who;
+    }
+};
 
 enum class Phase : uint8_t { New, Stands, Ours, Theirs };
 enum class Say : uint8_t { Nothing, Moves, Rests };

@@ -4,6 +4,8 @@
 // recent local resource request is only a fallback for when the active type cannot be read. An unknown type goes
 // as kind 1 with hash 0, which a receiver leaves alone. Theirs: the copy plays it as a stance
 // (animsync.h stanceRemote, stance 5), held while its player stays in it.
+// Hands up (TASK_HANDS_UP, as a resource gives it) goes as kind 4, a stance of the copy too (stance 11). Read in the exe:
+// GET_IS_TASK_ACTIVE's task 0 is this one (its constructor, game+0x469AC00, writes type 0).
 // Included by vimp.cpp inside its anonymous namespace.
 // Log: "activity:" every 60 s with sent/applied/errors counters.
 #pragma once
@@ -11,7 +13,8 @@
 namespace pedactivity {
 
 constexpr uint8_t NODE_ACTIVITY = 14;
-constexpr uint8_t ACT_NONE = 0, ACT_SCENARIO = 1, ACT_PHONE = 2, ACT_CONVERSE = 3;
+constexpr uint8_t ACT_NONE = 0, ACT_SCENARIO = 1, ACT_PHONE = 2, ACT_CONVERSE = 3, ACT_HANDS_UP = 4;
+constexpr int kHandsUpTask = 0;
 constexpr uint64_t kIsUsingAnyScenario = 0x7F07AEBCA854B5CFull;      // IS_PED_USING_ANY_SCENARIO
 constexpr uint64_t kTaskStartScenarioHash = 0xEDD6EAB0ADB4ABC9ull;   // TASK_START_SCENARIO_IN_PLACE_HASH
 // The type of the scenario a ped is in. _GET_SCENARIO_POINT_TYPE_PED_IS_USING(ped) (rage.tools, exe-ghidra-medium;
@@ -39,7 +42,8 @@ struct State {
     std::map<uint16_t, Rec> sent;
     std::map<uint16_t, Rec> want;
     std::map<uint16_t, Rec> applied;
-    uint64_t stepAt = 0, sumAt = 0, modelRequested = 0, retryModelAfter = 0;
+    bool handsOff = false, handsUp = false;  // off: the game failed; up: ours are
+    uint64_t handsAt = 0, stepAt = 0, sumAt = 0, modelRequested = 0, retryModelAfter = 0;
     uint32_t sessionStartAskSeq = 0; // requests from a prior connection are not hints
     uint32_t txCount = 0, rxCount = 0, applyCount = 0, errCount = 0;
 } g;
@@ -54,7 +58,7 @@ constexpr uint32_t kHandheldBuild = 1794606036u;  // 1.0.2.1
 constexpr uint64_t kFreeRoamPhone = 0x27FF07A669B198F4ull;
 inline void releaseModel() {
     if (!g.modelRequested) return;
-    __try { vh::invoke<void>(0xD742B065B5269106ull, kFreeRoamPhone); } // SET_MODEL_AS_NO_LONGER_NEEDED
+    __try { gta::invoke<void>(0xD742B065B5269106ull, kFreeRoamPhone); } // SET_MODEL_AS_NO_LONGER_NEEDED
     __except (EXCEPTION_EXECUTE_HANDLER) { ++g.errCount; }
     g.modelRequested = 0;
 }
@@ -63,6 +67,7 @@ inline void reset() {
     g.retryModelAfter = 0;
     g.sessionStartAskSeq = scripts::lastScenarioAsk().seq;
     g.phoneReadFault = g.phoneWriteFault = false;
+    g.handsUp = false;
     g.sent.clear();
     g.want.clear();
     g.applied.clear();
@@ -104,20 +109,20 @@ inline void onNode(uint16_t net, const std::vector<uint8_t>& d) {
 
 inline bool isUsingScenario(Ped ped, bool& usingIt) {
     __try {
-        usingIt = vh::invoke<BOOL>(kIsUsingAnyScenario, ped, TRUE) != 0;
+        usingIt = gta::invoke<BOOL>(kIsUsingAnyScenario, ped, TRUE) != 0;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
 inline bool usingScenarioHash(Ped me, uint32_t hash) {
-    __try { return vh::invoke<BOOL>(kIsUsingScenarioHash, me, hash) != 0; }
+    __try { return gta::invoke<BOOL>(kIsUsingScenarioHash, me, hash) != 0; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
 // Read the active type, which may have been started by a resource or by the game. A fault or unknown type is 0.
 inline uint32_t gameScenario(Ped me) {
     __try {
-        uint32_t h = static_cast<uint32_t>(vh::invoke<int>(kScenarioTypePedIsUsing, me));
+        uint32_t h = static_cast<uint32_t>(gta::invoke<int>(kScenarioTypePedIsUsing, me));
         if (!h || h == kNoScenarioType) return 0;
         return usingScenarioHash(me, h) ? h : 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
@@ -126,7 +131,7 @@ inline uint32_t gameScenario(Ped me) {
 inline bool startScenario(Ped ped, uint32_t hash) {
     __try {
         if (hash) {
-            vh::invoke<void>(kTaskStartScenarioHash, ped, hash, -1, TRUE, 0u, 0.0f, FALSE);
+            gta::invoke<void>(kTaskStartScenarioHash, ped, hash, -1, TRUE, 0u, 0.0f, FALSE);
         }
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
@@ -137,6 +142,30 @@ inline uint32_t scenarioFor(uint16_t net) {
     if (g.broken) return 0;
     auto it = g.want.find(net);
     return it != g.want.end() && it->second.kind == ACT_SCENARIO ? it->second.scenario : 0;
+}
+
+// Whether a ped has its hands up. A fault turns this off for the session.
+inline bool handsUp(Ped ped) {
+    if (g.handsOff) return false;
+    __try { return TASK::GET_IS_TASK_ACTIVE(ped, kHandsUpTask) != 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { g.handsOff = true; }
+    logf("activity: hands up off: GET_IS_TASK_ACTIVE failed (guarded)");
+    return false;
+}
+inline bool handsUpFor(uint16_t net) {
+    if (g.handsOff) return false;
+    auto it = g.want.find(net);
+    return it != g.want.end() && it->second.kind == ACT_HANDS_UP;
+}
+// A copy's: start it, or keep up what it has. false: the game failed (off for the session).
+inline bool orderHandsUp(Ped copy, bool start) {
+    __try {
+        if (start) TASK::TASK_HANDS_UP(copy, -1, Ped{}, -1, 0);
+        else TASK::UPDATE_TASK_HANDS_UP_DURATION(copy, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { g.handsOff = true; }
+    logf("activity: hands up off: TASK_HANDS_UP failed (guarded)");
+    return false;
 }
 
 // Plays it on a copy (the stance's start). A fault turns this off for the session.
@@ -160,19 +189,19 @@ constexpr uint64_t kSetPhone = 0xC0E4642E65478112ull;
 constexpr uint64_t kDestroyPhone = 0x90BBF18029130F9Dull;
 constexpr uint64_t kPhoneModel = 0xC9C4698B309482AEull;
 inline bool readPhone(Ped ped, int& out) {
-    __try { out = vh::invoke<int>(kReadPhone, ped); return true; }
+    __try { out = gta::invoke<int>(kReadPhone, ped); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 inline bool readModel(Ped ped, uint64_t& out) {
-    __try { out = vh::invoke<uint64_t>(kPhoneModel, ped); return true; }
+    __try { out = gta::invoke<uint64_t>(kPhoneModel, ped); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 inline bool writePhone(Ped ped, handheld::Action act, int state) {
     __try {
         if (act == handheld::Action::Make)
-            vh::invoke<void>(kCreatePhone, ped, FALSE, state, 0.0f, FALSE, kFreeRoamPhone, FALSE);
-        else if (act == handheld::Action::Change) vh::invoke<void>(kSetPhone, ped, state);
-        else if (act == handheld::Action::Drop) vh::invoke<void>(kDestroyPhone, ped, FALSE, FALSE);
+            gta::invoke<void>(kCreatePhone, ped, FALSE, state, 0.0f, FALSE, kFreeRoamPhone, FALSE);
+        else if (act == handheld::Action::Change) gta::invoke<void>(kSetPhone, ped, state);
+        else if (act == handheld::Action::Drop) gta::invoke<void>(kDestroyPhone, ped, FALSE, FALSE);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -181,7 +210,7 @@ inline bool writePhone(Ped ped, handheld::Action act, int state) {
 // script's call cuts to 32 bits; the game then reads the wrong memory and stops while it holds a lock of its own.
 // Null when done, else why not ("loading": the model is on its way, ask again in a moment).
 inline const char* localPhone(int state) {
-    if (getGameVersion() != kHandheldBuild) return "not this game build";
+    if (::vimp::gamehost::runtime_info().game_build_stamp() != kHandheldBuild) return "not this game build";
     if (state != handheld::away && handheld::known(state) == handheld::away) return "not a phone state";
     Ped me = PLAYER::PLAYER_PED_ID();
     if (!me.valid()) return "no ped";
@@ -211,7 +240,7 @@ inline void phoneFault(const char* step) {
     logf("activity: remote phone %s failed; updates stopped for this session", step);
 }
 inline bool phoneEligible(const Remote& rm) {
-    return kHandheldEnabled && rm.kind == ENTITY_PLAYER && getGameVersion() == kHandheldBuild &&
+    return kHandheldEnabled && rm.kind == ENTITY_PLAYER && ::vimp::gamehost::runtime_info().game_build_stamp() == kHandheldBuild &&
            rm.ped != PLAYER::PLAYER_PED_ID();
 }
 inline bool readCopyPhone(const Remote& rm, int& actual, bool& sameModel) {
@@ -304,7 +333,15 @@ inline void step(Ped me, uint64_t now) {
             logf("activity: sent %u, recv %u, applied %u, err %u", g.txCount, g.rxCount, g.applyCount, g.errCount);
         g.sumAt = now;
     }
-    if (now - g.stepAt < 500) return;
+    // Hands up at once, ten looks a second; the rest twice a second.
+    bool turned = false;
+    if (me.valid() && now - g.handsAt >= 100) {
+        g.handsAt = now;
+        const bool up = handsUp(me);
+        turned = up != g.handsUp;
+        g.handsUp = up;
+    }
+    if (!turned && now - g.stepAt < 500) return;
     g.stepAt = now;
     // Check local player activity.
     bool usingScen = false;
@@ -319,10 +356,12 @@ inline void step(Ped me, uint64_t now) {
     const auto scenario = activity_choice::choose(usingScen, hint, [&] { return gameScenario(me); },
                                                   [&](uint32_t hash) { return usingScenarioHash(me, hash); });
     Rec mine;
-    if (usingScen) {
+    if (g.handsUp && me.valid()) {
+        mine.kind = ACT_HANDS_UP;
+    } else if (usingScen) {
         mine.kind = ACT_SCENARIO;
         mine.scenario = scenario.hash;
-    } else if (kHandheldEnabled && me.valid() && !g.phoneReadFault && getGameVersion() == kHandheldBuild
+    } else if (kHandheldEnabled && me.valid() && !g.phoneReadFault && ::vimp::gamehost::runtime_info().game_build_stamp() == kHandheldBuild
                && !ENTITY::IS_ENTITY_DEAD(me) && !PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) {
         int state = handheld::away;
         if (!readPhone(me, state)) {
@@ -338,7 +377,9 @@ inline void step(Ped me, uint64_t now) {
         g.sent[myNet] = mine;
         pushNode(myNet, NODE_ACTIVITY, encode(mine));
         ++g.txCount;
-        if (mine.scenario)
+        if (mine.kind == ACT_HANDS_UP)
+            logf("activity: ours: hands up");
+        else if (mine.scenario)
             logf("activity: ours: scenario 0x%08X (%s)", mine.scenario, scenario.usedHint ? "confirmed the resource request" : "read active type");
         else if (usingScen)
             logf("activity: ours: active type not confirmed: sent as hash 0");

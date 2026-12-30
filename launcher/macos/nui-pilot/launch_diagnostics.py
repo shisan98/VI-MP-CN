@@ -28,9 +28,9 @@ def local_stamp(line):
 
 
 def report(lab):
-    hook = list(lines(lab / "mods" / "ViceHook.log"))
-    hook_load = next((local_stamp(line) for line in hook if "plugin vimp.asi loaded" in line), None)
-    first_tick = next((local_stamp(line) for line in hook if "plugin scripts run in game script thread" in line), None)
+    hook = list(lines(lab / "mods" / "vimp-host.log"))
+    hook_load = next((local_stamp(line) for line in hook if "game image at" in line), None)
+    first_tick = next((local_stamp(line) for line in hook if "scripts run in game script thread" in line), None)
     client_up = None
     derby_page = joined = False
     for log in (lab / "mods").glob("vimp-*.log"):

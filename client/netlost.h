@@ -1,7 +1,10 @@
-// The server going quiet: after conn_lost_after seconds (3) with nothing from it, a box counts down
-// conn_lost_countdown seconds (15); anything from the server before 0 takes it away (the client already joins again
+// The server going quiet: after 3 seconds with nothing from it, a box counts down
+// 15 seconds; anything from the server before 0 takes it away (the client already joins again
 // by itself after 8 s of silence, and a server that restarted lets it back in); at 0 we leave cleanly: a BYE, the
 // other players' copies taken away, no more HELLOs.
+//
+// A server that puts us out (REFUSE while we play: a kick, a ban, a refused file) is not a silence: putOut leaves at
+// once, with no box and no countdown, and we stay out.
 //
 // The decision needs no game (netlost_test.exe); vimp.cpp sends the BYE, clears the world and draws the box
 // (ui_kit.h, lostBox). Log lines start "net:".
@@ -20,11 +23,20 @@ enum Out { NOTHING, SHOW, DISCONNECT, BACK };
 struct Watch {
     uint64_t lostSince = 0;   // when the box came up (0: not up)
     bool dropped = false;     // the countdown ran out: we left, and stay out
+    bool out = false;         // the server put us out: we left, and stay out
+
+    // One frame, before step. `in`: we are in the server; `refused`: it has sent a REFUSE. True once, when to leave.
+    bool putOut(bool in, bool refused) {
+        if (out || dropped || !in || !refused) return false;
+        out = true;
+        lostSince = 0;
+        return true;
+    }
 
     // One frame. `heard`: when the server last sent anything (0: never); `joined`: we were let in at least once since
     // we started (or since we last left); `afterMs` 0: never shows.
     Out step(uint64_t now, uint64_t heard, bool joined, uint64_t afterMs, uint64_t countdownMs) {
-        if (dropped) return NOTHING;
+        if (dropped || out) return NOTHING;
         if (!joined || afterMs == 0) {
             bool was = lostSince != 0;
             lostSince = 0;

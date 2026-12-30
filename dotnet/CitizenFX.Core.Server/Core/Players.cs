@@ -7,7 +7,7 @@ using Vimp.Runtime;
 
 namespace CitizenFX.Core
 {
-    public class Player
+    public class Player : IEquatable<Player>
     {
         internal Player(string handle) => Handle = handle;
 
@@ -36,7 +36,13 @@ namespace CitizenFX.Core
         public void TriggerLatentEvent(string eventName, int bytesPerSecond, params object[] args) =>
             BaseScript.TriggerLatentClientEvent(this, eventName, bytesPerSecond, args);
 
-        public override bool Equals(object obj) => obj is Player p && p.Handle == Handle;
+        public bool Equals(Player other) => other is not null && other.Handle == Handle;
+
+        public override bool Equals(object obj) => obj is Player p && Equals(p);
+
+        public static bool operator ==(Player a, Player b) => a is null ? b is null : a.Equals(b);
+
+        public static bool operator !=(Player a, Player b) => !(a == b);
 
         public override int GetHashCode() => Handle.GetHashCode();
 

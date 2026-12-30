@@ -4,7 +4,7 @@ A reference for porting techniques from [Kerosene](https://github.com/ACDevkit/K
 
 | VI:MP area | VI:MP files | Kerosene equivalent | Gap / what to do |
 |------------|-------------|---------------------|------------------|
-| Clothes (network) | `client/outfit.h`, `outfitsync.h` | `src/metaped.cpp`, `wardrobe.cpp`, `wearlook.cpp`, `looks.cpp` | Pool outfit against MetaPed live dress; 1:1 by key, through `outfit_mode`, format 2 |
+| Clothes (network) | `client/outfit.h`, `outfitsync.h` | `src/metaped.cpp`, `wardrobe.cpp`, `wearlook.cpp`, `looks.cpp` | Copies by the outfit pool; MetaPed for one piece or a rebuild of our own ped; 1:1 by key, format 2 |
 | Vehicle | `client/vehsync.h`, `vehstate.h` | `src/vehcustom.cpp`, `vehmods.cpp` | RGB and siren when the preset is not enough: optional VEHSTATE fields |
 | Animation | `client/animsync.h`, `anim.h` | `src/animations.cpp`, `animations_data.inc` | Emotes through `EVENT_SCENARIO` ([design](EMOTES-SYNC.md)) |
 | Weapons | `client/weaponsync.h` | `src/weapons.cpp` | The real give is documented in Kerosene; no wire change |

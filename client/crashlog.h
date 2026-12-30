@@ -3,7 +3,7 @@
 //
 // - A crash: the exception's code by name. crashwatch.h adds where (module+offset) and the stack.
 // - A hang: Watch is fed the time our pass last started (the "beat") by a thread of its own. It says STUCK once the
-//   beat is hang_log_ms old, STILL every repeatMs while it stays old, and OVER when a pass runs again.
+//   beat is hangMs old, STILL every repeatMs while it stays old, and OVER when a pass runs again.
 // - The previous session: previousExcerpt cuts the end of the last session's log, whole lines only, to send it to
 //   the same server (logup.h) when that session did not end cleanly and its file origin is known.
 //
@@ -49,7 +49,7 @@ inline const char* accessName(uint64_t info0) {
 // The watchdog's view of our pass. beat: when a pass last started (0: none yet).
 struct Watch {
     enum Event { NONE, STUCK, STILL, OVER };
-    uint64_t hangMs = 5000;     // hang_log_ms (0: off)
+    uint64_t hangMs = 5000;     // 0: off
     uint64_t repeatMs = 15000;  // a STILL this often while it stays stuck
     bool stuck = false;
     uint64_t stuckBeat = 0;     // the beat it got stuck at

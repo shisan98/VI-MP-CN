@@ -58,6 +58,13 @@ int main() {
     w.told(false);
     check(w.step(true, 1000) == BloodDo::None, "a copy hit here, its player never bloody: kept");
 
+    // Sweat.
+    State sweaty{2, false, false, true, true, 9};
+    check(write(sweaty).size() == 3 && read(write(sweaty), r) && r == sweaty, "sweat: write/read");
+    check(read(std::vector<uint8_t>{2, kTellsFire}, r) && !r.tellsSweat && !sweatFix(0.9f, r), "an older client's says nothing of it: the copy is left");
+    check(read(std::vector<uint8_t>{0, 0, 200}, r) && r.sweat == kWetSteps, "sweat out of range clamped");
+    check(sweatFix(0.0f, sweaty) && !sweatFix(0.62f, sweaty) && sweatFix(NAN, sweaty), "set when it is off by more than a step and a half");
+
     // On fire (W2).
     State burning{0, false, true, true};
     check(read(write(burning), r) && r == burning && r != State{}, "on fire: write/read, and it is a change");

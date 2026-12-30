@@ -1,6 +1,6 @@
 # Voice chat
 
-VI:MP itself has no voice chat. It only **carries** voice, as FiveM does: `vimp.asi` captures the microphone, sends it
+VI:MP itself has no voice chat. It only **carries** voice, as FiveM does: `vimp.dll` captures the microphone, sends it
 in 20 ms Opus frames over the game's UDP connection, the server passes each frame on to the right players, and the
 client plays it. What players get (proximity voice, radio, phone calls, the HUD) is up to a **resource**, through the
 FiveM Mumble natives ([CLIENT-API.md](CLIENT-API.md#voice-chat-mumble-compatible-opus)).
@@ -27,7 +27,8 @@ menu's *Voice chat* row says that no resource on this server uses voice chat (th
 The HUD sits bottom right. While you are quiet it shows your push-to-talk key; while you talk, **TALKING** and what the
 server says became of your voice (`VOICE_ACK`, four times a second): HEARD BY 2 PLAYERS, NOBODY IN RANGE HEARS YOU,
 THE SERVER MUTED YOU, NO REPLY FROM THE SERVER, or THE MICROPHONE HEARS NOTHING. Above it, the players talking now.
-It draws with VI:MP's resource drawing natives (`DrawVimpText`, `DrawVimpRect`).
+It draws with VI:MP's resource drawing natives (`DrawVimpText`, `DrawVimpRect`), and stays in the corner
+at any interface size (`GetVimpDrawSize`).
 
 A resource reads that state with `GetVimpVoiceState()` (client): `nil` while the microphone is off, else a table with
 `talking`, `mode` (`ptt`, `open`, or `listen`), `key`, `micLevel` (0..1), `monitor`, `muted`, `ackAgo` (seconds since the server's
@@ -77,7 +78,7 @@ Switch back to PTT and speak. Compare `voice=0`: neither capture nor playback.
 
 ### Settings (F2, and the launcher)
 
-The F2 menu's *Microphone and speakers* rows:
+The *Microphone and speakers* rows of the Shift + F2 menu (the launcher's Settings, which F2 opens in the game, has them too):
 - choose the microphone and the speakers from Windows' list (read again each time the menu opens);
 - show the microphone's level live (the tick is where `open` mode starts talking);
 - *Hear yourself*: your microphone in your headphones, only for you, off when the menu closes;
@@ -85,7 +86,7 @@ The F2 menu's *Microphone and speakers* rows:
 
 Listen-only also prevents the launcher's microphone test while the mode is selected.
 The launcher's Settings has the same: both lists, a level meter with *Hear yourself*, and a test sound. It writes
-the same keys to `larp\mods\vimp.ini`, and a running game switches devices within a second.
+the same keys to `%APPDATA%\ViMP\client\vimp.ini`, and a running game switches devices within a second.
 
 The debug panel (F11) has a `voice:` line:
 - whether you are talking;
@@ -125,7 +126,7 @@ The debug panel (F11) has a `voice:` line:
 ## Resources (pma-voice)
 
 The client prelude (`server/src/prelude.lua`) keeps what scripts set through FiveM's voice natives, and hands it to
-`vimp.asi` once a frame when it changes:
+`vimp.dll` once a frame when it changes:
 
 | Natives | Effect |
 |---|---|

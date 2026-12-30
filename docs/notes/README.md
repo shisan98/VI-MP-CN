@@ -10,5 +10,6 @@ wins.
 | [EMOTES-SYNC.md](EMOTES-SYNC.md) | Emotes and scenarios on copies: a design, not implemented |
 | [KEROSENE-SYNC.md](KEROSENE-SYNC.md) | What was and can be ported from Kerosene, area by area |
 | [VEHICLES-KEROSENE.md](VEHICLES-KEROSENE.md) | Vehicle paint, siren and presets, from Kerosene's research |
+| [WORLD-MARKERS.md](WORLD-MARKERS.md) | The game's marker types and structures behind `CreateWorldMarker` |
 
 New notes go here, in English, with the date in the first lines.

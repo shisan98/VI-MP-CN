@@ -132,6 +132,16 @@ namespace CitizenFX.Core.Native
         GET_GAME_POOL = 128,
         SET_GAME_TYPE = 129,
         SET_MAP_NAME = 130,
+        GET_PLAYER_WANTED_LEVEL = 131,
+        SET_ENTITY_COORDS = 132,
+        SET_ENTITY_HEADING = 133,
+        FREEZE_ENTITY_POSITION = 134,
+        SET_PLAYER_WANTED_LEVEL = 135,
+        CLEAR_PLAYER_WANTED_LEVEL = 136,
+        GIVE_WEAPON_TO_PED = 137,
+        REMOVE_WEAPON_FROM_PED = 138,
+        REMOVE_ALL_PED_WEAPONS = 139,
+        SET_PED_ARMOUR = 140,
     }
 
     internal static class HashNames
@@ -269,6 +279,16 @@ namespace CitizenFX.Core.Native
             "GetGamePool",
             "SetGameType",
             "SetMapName",
+            "GetPlayerWantedLevel",
+            "SetEntityCoords",
+            "SetEntityHeading",
+            "FreezeEntityPosition",
+            "SetPlayerWantedLevel",
+            "ClearPlayerWantedLevel",
+            "GiveWeaponToPed",
+            "RemoveWeaponFromPed",
+            "RemoveAllPedWeapons",
+            "SetPedArmour",
         };
     }
 }

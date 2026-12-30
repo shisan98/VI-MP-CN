@@ -1,5 +1,5 @@
 // The few Winsock and Win32 names wire_test.cpp uses, on POSIX, so the client's protocol runs against a real server on
-// Linux too (tools/test-client.sh). Tests only: vimp.asi never includes it.
+// Linux too (tools/test-client.sh). Tests only: vimp.dll never includes it.
 #pragma once
 #include <arpa/inet.h>
 #include <cerrno>

@@ -37,7 +37,7 @@ constexpr uint8_t kSetScaleBytes[16] = {0x48, 0x83, 0xEC, 0x18, 0xC5, 0xF8, 0x29
 // (0x8EDAEADB), the kill, headshot and stunt ones, and the AFK idle camera (0x37B019E7), which a resource can turn back
 // on with SetIdleCamEnabled(true). The camera a player picks while driving (0x5B5279AC) stays the game's. The gameplay
 // and script cameras are not touched, and a context already running ends by itself. The array is read again each
-// frame, as the game may build it again, and restoreCinematics() puts every pointer back before vimp.asi unloads.
+// frame, as the game may build it again, and restoreCinematics() puts every pointer back before vimp.dll unloads.
 constexpr uint32_t kGetCinDir = 0x4E761D0;
 constexpr uint32_t kCinDirPtr = 0x98C1478;
 constexpr uint32_t kCtxUpdate = 0x5069930;
@@ -177,7 +177,7 @@ void resourceStopped(const std::string& resource) {
     if (g.allowIdleCam && g.idleCamOwner == resource) setIdleCamEnabled(resource, false);
 }
 
-// vimp.asi unloads while the game goes on: nothing of the game's may point at our byte any more.
+// vimp.dll unloads while the game goes on: nothing of the game's may point at our byte any more.
 void restoreCinematics() {
     if (g.cinMem == 1) guardedSyncCinematicContexts(false, true);
 }
@@ -196,7 +196,7 @@ void say(const char* fmt, ...) {
 void step(Ped me, uint64_t now) {
     if (!ENTITY::DOES_ENTITY_EXIST(me)) return;
     if (!g.mem) {
-        auto* base = static_cast<uint8_t*>(getGameBase());
+        auto* base = static_cast<uint8_t*>(vimp::host::gameBase());
         g.mem = base && std::memcmp(base + kSetScale, kSetScaleBytes, sizeof kSetScaleBytes) == 0 ? 1 : -1;
         if (g.mem == 1) {
             g.scales = reinterpret_cast<float*>(base + kScales);
@@ -205,7 +205,7 @@ void step(Ped me, uint64_t now) {
         say("block_slowmo on: special abilities disabled%s", g.mem == 1 ? ", the world's speed held at 1" : " (another build: the time scales are not read)");
     }
     if (!g.cinMem) {
-        auto* base = static_cast<uint8_t*>(getGameBase());
+        auto* base = static_cast<uint8_t*>(vimp::host::gameBase());
         bool ok = base && std::memcmp(base + kGetCinDir, kGetCinDirBytes, sizeof kGetCinDirBytes) == 0 &&
                   std::memcmp(base + kCtxUpdate, kCtxUpdateBytes, sizeof kCtxUpdateBytes) == 0;
         g.cinMem = ok ? 1 : -1;

@@ -6,6 +6,7 @@
 #include <string>
 
 #include "anim.h"
+#include "tumble.h"
 
 static int g_checks = 0, g_failed = 0;
 #define CHECK(c)                                                                  \
@@ -103,15 +104,15 @@ static void jumpTests() {
     JumpDetector k;
     CHECK(!k.step(1000, false, 8.f, false, false));
     CHECK(!k.step(1100, false, 8.f, true, true));
-    // jump_vz=0: IS_PED_JUMPING only.
+    // vz 0: IS_PED_JUMPING only.
     JumpDetector n;
     n.vz = 0;
     CHECK(!n.step(1000, false, 9.f, true, false));
     CHECK(n.step(1100, true, 0.f, true, false));
-    // jump_vz_air=1.2: a standing jump (IS_PED_JUMPING false, rising 1.8 m/s) counts only in the air; stairs do not.
+    // vzAir 1.2: a standing jump (IS_PED_JUMPING false, rising 1.8 m/s) counts only in the air; stairs do not.
     JumpDetector a;
     a.vzAir = 1.2f;
-    CHECK(a.needsAirCheck(1.8f) && !a.needsAirCheck(1.0f) && !a.needsAirCheck(3.0f));  // 3.0 is a jump by jump_vz anyway
+    CHECK(a.needsAirCheck(1.8f) && !a.needsAirCheck(1.0f) && !a.needsAirCheck(3.0f));  // 3.0 is a jump by vz anyway
     CHECK(!a.step(1000, false, 1.8f, true, false, false, false));  // climbing stairs: grounded
     CHECK(!a.step(1100, false, 1.8f, true, false, true, true));    // thrown up ragdolling
     CHECK(!a.step(1200, false, 1.0f, true, false, true, false));   // in the air but slow
@@ -266,6 +267,23 @@ static void boardTests() {
         boardStep(k, t, stuck, 6000);
         CHECK(!t.leaveGaveUp);
     }
+    {  // It sits on while its player walks away: taken out to them, not 4 s later the old way. A normal exit is left alone.
+        BoardState s;
+        BoardIn in;
+        in.inAny = true;
+        CHECK(boardStep(k, s, in, 1000).act == A_LEAVE);
+        in.awayM = 2.2f;
+        CHECK(boardStep(k, s, in, 3300).hold);  // out by now, most of the time
+        in.awayM = 6.f;
+        CHECK(boardStep(k, s, in, 3500).act == A_NONE && s.phase == P_LEAVING);
+        BoardOut o = boardStep(k, s, in, 3601);
+        CHECK(o.act == A_BAIL && !o.hold && s.phase == P_NONE && std::strcmp(o.why, "its player walked off") == 0);
+        BoardState seated;  // its player still sits there (only the key was pressed): never taken out
+        in.leaving = true;
+        in.seatedNet = 9;
+        boardStep(k, seated, in, 1000);
+        CHECK(boardStep(k, seated, in, 4000).act == A_NONE);
+    }
     {  // MB_LEAVING: the copy starts getting out while its player still sits there, and is not seated back meanwhile.
         BoardState s;
         BoardIn in;
@@ -294,16 +312,113 @@ static void boardTests() {
         BoardOut o = boardStep(k, s, in, 1500);
         CHECK(o.act == A_DONE && s.phase == P_NONE && std::strcmp(o.why, "got back in") == 0);
     }
-    {  // enter_anim=0: nothing.
-        BoardState s;
-        BoardIn in = entering(7, -1, 4.f);
-        in.enabled = false;
-        CHECK(boardStep(k, s, in, 1000).act == A_NONE);
-        BoardIn out;
-        out.inAny = true;
-        out.enabled = false;
-        CHECK(boardStep(k, s, out, 1000).act == A_NONE);
+}
+
+// The slide of 2026-12-26 (tumble.h): 48 m/s, still after 4.3 s. The copy's ground holds it back more than its player's.
+static void tumbleTests() {
+    auto slide = [](bool pulled, bool obeys, uint32_t& places) {
+        tumble::Roll r;
+        r.start(1000);
+        float at = 0, v = 48, pose = 0, worst = 0;
+        for (uint64_t now = 1000; now < 5300; now += 33) {
+            const float dt = 0.033f, player = std::max(0.f, 48.f - 11.2f * static_cast<float>(now - 1000) / 1000.f);
+            pose += player * dt;
+            v = std::max(0.f, v - 25.f * dt);
+            at += v * dt;
+            const float off[3] = {at - pose, 0, 0}, pv[3] = {player, 0, 0};
+            float vel[3];
+            if (pulled && tumble::Roll::fast(pv)) {
+                const auto what = r.step(off, pv, now, vel);
+                if (what == tumble::Do::PLACE) at = pose, v = vel[0];
+                if (what == tumble::Do::STEER && obeys) v = vel[0];
+            }
+            worst = std::max(worst, std::fabs(at - pose));
+        }
+        places = r.places;
+        return worst;
+    };
+    uint32_t places = 0;
+    CHECK(slide(false, true, places) > 20.f);
+    CHECK(slide(true, true, places) < 2.f && places == 0);
+    CHECK(slide(true, false, places) < 30.f && places >= 1 && places <= 4);  // a push that does nothing: put there, now and then
+    tumble::Roll r;
+    r.start(1000);
+    float vel[3];
+    const float slow[3] = {2, 0, 0}, fast[3] = {20, 0, 0}, near0[3] = {0.4f, 0, 0}, far0[3] = {9, 0, 0}, bad[3] = {NAN, 0, 0};
+    CHECK(!tumble::Roll::fast(slow) && tumble::Roll::fast(fast));
+    CHECK(r.step(near0, fast, 3000, vel) == tumble::Do::LEAVE);
+    CHECK(r.step(bad, fast, 3000, vel) == tumble::Do::LEAVE);
+    CHECK(r.step(far0, fast, 3000, vel) == tumble::Do::PLACE && vel[0] == 20.f);
+    CHECK(r.step(far0, fast, 3100, vel) == tumble::Do::STEER && vel[0] == 8.f);  // put there a moment ago: pulled, 12 m/s at most
+}
+
+// Copies that fell through the map (tumble.h, Freeroam 2026-12-26): put, still standing, at the height of one who lies.
+// A copy that lies or gets up away from its player, who stands by then (Freeroam, 2026-12-26).
+static void besideTests() {
+    using namespace tumble;
+    for (float start : {0.7f, 2.2f, 2.7f, 7.9f})
+        for (int ms : {8, 16, 33}) {
+            Glide g;
+            float off = start, top = 0;
+            uint64_t now = 1000, near = 0;
+            for (; now < 6000; now += ms) {
+                const float go = g.step(off, 0.8f, 0.1f, now);
+                CHECK(go >= 0 && go <= off);
+                top = std::max(top, go * 1000.f / ms);
+                off -= go;
+                if (!near && off < 0.3f) near = now - 1000;
+            }
+            CHECK(near && near < (start < 3 ? 1300u : 2200u));
+            CHECK(off < 0.06f && std::fabs(g.wentM + off - start) < 0.01f);
+            CHECK(top <= 2.01f * (1.f + start));  // (the first frame is taken for 16 ms)
+        }
+    Glide g;
+    CHECK(g.step(2, 0, 1.5f, 1000) == 0);  // its player walks off
+    CHECK(g.step(2, 2, 0, 1016) == 0);     // on another floor
+    CHECK(g.step(9, 0, 0, 1032) == 0);     // too far: that is for a placing
+    CHECK(g.step(NAN, 0, 0, 1048) == 0 && g.wentM == 0);
+
+    // Lying: it obeys its speed, or something holds it.
+    for (bool held : {false, true}) {
+        Roll r;
+        r.start(1000);
+        float off = 2.2f;
+        int pushes = 0;
+        for (uint64_t now = 1000; now < 9000; now += 16) {
+            const float at[3] = {off, 0, 0};
+            float v[3];
+            if (!r.nearer(at, now, v)) continue;
+            ++pushes;
+            CHECK(v[0] < 0 && v[0] >= -Roll::kNearerMps - 0.001f && v[1] == 0 && v[2] == 0);
+            if (!held) off += v[0] * 0.05f;
+        }
+        CHECK(pushes > 5 && pushes <= 31);  // for a moment, and no more
+        CHECK(held ? off == 2.2f : off < kOffM);
     }
+}
+
+static void groundTests() {
+    using namespace tumble;
+    CHECK(std::fabs(standZ(3.4f, true, 3.27f) - 4.22f) < 0.001f);   // its player lies: stood on the ground there
+    CHECK(standZ(4.22f, true, 3.27f) == 4.22f);                     // its player stands: as told
+    CHECK(standZ(9.0f, true, 3.27f) == 9.0f);                       // thrown up: as told
+    CHECK(std::fabs(standZ(3.1f, true, 3.27f) - 4.22f) < 0.001f);   // lying on a slope, a little under the ground found
+    CHECK(standZ(-20.f, true, 3.27f) == -20.f);                     // that ground is a floor above
+    CHECK(standZ(3.4f, false, 0) == 3.4f && standZ(3.4f, true, NAN) == 3.4f);
+    Sunk s;
+    CHECK(!s.due(3.4f, 4.22f, 0, 1000));   // it lies, its player stands
+    CHECK(!s.due(2.0f, 4.22f, -8, 1000));  // its player falls: on its way
+    CHECK(!s.due(NAN, 4.22f, 0, 1000));
+    // A free fall under the map: told within 0.6 s and 2 m, not after 46 m.
+    float worst = 0;
+    uint64_t told = 0;
+    for (uint64_t now = 1000; now < 4000 && !told; now += 20) {
+        const float t = static_cast<float>(now - 1000) / 1000.f, z = 3.4f - 4.9f * t * t;
+        worst = std::max(worst, 4.22f - z);
+        if (s.due(z, 4.22f, 0, now)) told = now;
+    }
+    CHECK(told && told < 1600 && worst < 2.0f);
+    CHECK(!s.due(-10.f, 4.22f, 0, told + 100) && s.due(-10.f, 4.22f, 0, told + kSunkMs));
 }
 
 static void seatTests() {
@@ -345,6 +460,15 @@ static void wireTests() {
     Controls rc;
     CHECK(readControls(d, rc) && std::fabs(rc.steer + 1.f) < 0.01f && std::fabs(rc.throttle - 0.5f) < 0.01f);
     CHECK(controlsData(Controls{3.f, 2.f, -1.f, 0.f})[0] == 127);
+    // Backing up: a throttle under 0, in a byte of its own at the end, which an older reader leaves.
+    d = controlsData(Controls{0.f, -1.f, 0.f, 0.f});
+    CHECK((d == std::vector<uint8_t>{0, 0, 0, 0, 255}));
+    CHECK(readControls(d, rc) && rc.throttle == -1.f && rc.brake == 0.f && !burnoutPedals(rc));
+    CHECK(readControls({0, 0, 0, 0}, rc) && rc.throttle == 0.f);
+    CHECK(readControls({0, 255, 0, 0, 0}, rc) && rc.throttle == 1.f);
+    CHECK(controlsChanged(controlsData(Controls{0, -1.f, 0, 0}), controlsData(Controls{})));
+    CHECK(controlsChanged(controlsData(Controls{}), controlsData(Controls{0, -1.f, 0, 0})));
+    CHECK(!controlsChanged(controlsData(Controls{0, -1.f, 0, 0}), controlsData(Controls{0, -0.99f, 0, 0})));
     CHECK(!controlsChanged(controlsData(Controls{0.10f, 0.5f, 0, 0}), controlsData(Controls{0.11f, 0.51f, 0, 0})));
     CHECK(controlsChanged(controlsData(Controls{0.10f, 0.5f, 0, 0}), controlsData(Controls{0.30f, 0.5f, 0, 0})));
     CHECK(controlsChanged(controlsData(Controls{0, 0.5f, 0, 0}), controlsData(Controls{0, 0.5f, 0, 1.f})));
@@ -370,7 +494,7 @@ static void wireTests() {
     CHECK(!readMelee({1}, rm));
 }
 
-// motion_timeline: a node waits until the timeline reaches its moment; one that waited too long is played anyway.
+// motionDue: a node waits until the timeline reaches its moment; one that waited too long is played anyway.
 static void timelineTests() {
     std::deque<TimedMotion> q;
     MotionNode a, b, shown;
@@ -465,7 +589,66 @@ void downTests() {
     d = downStart(0.2f, 9.0f);  // run over: thrown with its player's speed
     CHECK(!d.place && d.thrown);
     d = downStart(kDownPlaceM, kDownThrowMps);  // at the limits: neither
+    {
+        using G = GetUp;
+        G g;
+        g.start(1000, 5, 5);
+        CHECK(g.step(1016, true, false, false, 5, 5) == G::WAIT);   // still lies
+        CHECK(g.step(1100, false, false, false, 5, 5) == G::WAIT);  // between lying and getting up
+        CHECK(g.step(1150, true, true, false, 5, 5) == G::WAIT && g.played);
+        CHECK(g.step(2600, false, true, false, 5.5f, 5) == G::WAIT);  // the animation is left alone
+        // Said to be over with its head half way up: left until the head is up, and a moment more.
+        CHECK(g.step(2616, false, false, false, 5.5f, 5) == G::WAIT && g.step(3100, false, false, false, 5.5f, 5) == G::WAIT);
+        CHECK(g.step(3116, false, false, true, 5.5f, 5) == G::STOOD);
+        g.start(1000, 5, 5);
+        CHECK(g.step(2000, false, true, true, 5, 5) == G::WAIT && g.step(2016, false, false, true, 5, 5) == G::WAIT);
+        CHECK(g.step(2415, false, false, true, 5, 5) == G::WAIT && g.step(2416, false, false, true, 5, 5) == G::STOOD);
+        g.start(1000, 5, 5);  // its head never comes up
+        CHECK(g.step(2000, false, true, false, 5, 5) == G::WAIT && g.step(2016, false, false, false, 5, 5) == G::WAIT);
+        CHECK(g.step(3515, false, false, false, 5, 5) == G::WAIT && g.step(3516, false, false, false, 5, 5) == G::STOOD);
+        g.start(1000, 5, 5);  // never gets up
+        CHECK(!g.played && g.step(3499, true, false, false, 5, 5) == G::WAIT && g.step(3500, true, false, false, 5, 5) == G::NONE);
+        g.start(1000, 5, 5);
+        CHECK(g.step(1016, false, false, true, 5, 5) == G::WAIT && g.step(1215, false, false, true, 5, 5) == G::WAIT);
+        CHECK(g.step(1216, false, false, true, 5, 5) == G::NONE);  // it stands already
+        g.start(1000, 5, 5);  // its player walks off
+        CHECK(g.step(1500, false, true, false, 6.4f, 5) == G::WAIT && g.step(1600, false, true, false, 6.6f, 5) == G::LEFT);
+        g.start(1000, 5, 5);
+        CHECK(g.step(7499, false, true, false, 5, 5) == G::WAIT && g.step(7500, false, true, false, 5, 5) == G::LONG);
+    }
     CHECK(!d.place && !d.thrown);
+}
+
+// A copy's parachute is asked for until the game says it is open, a few times at most, and its end is said once.
+void chuteOpenTests() {
+    using C = ChuteOpen;
+    C c;
+    CHECK(c.step(500, 0) == C::WAIT);  // not asked yet
+    CHECK(c.frees(0.0f) && !c.frees(kChuteFarM));  // free fall: steered, unless far off
+    CHECK(steer(-5.0f, 0.0f) == -5.0f && steer(-5.0f, 1.0f) < -5.0f && steer(-5.0f, -1.0f) > -5.0f);
+    c.start(1000);
+    CHECK(c.tries == 1 && c.step(1016, 0) == C::WAIT && c.step(999 + kChuteAgainMs, -1) == C::WAIT);
+    CHECK(c.frees(0.0f) && c.frees(kChuteFarM - 1.0f) && !c.frees(kChuteFarM));  // falling by itself while it opens
+    CHECK(c.step(1000 + kChuteAgainMs, 0) == C::ASK && c.tries == 2 && c.step(1016 + kChuteAgainMs, 0) == C::WAIT);
+    CHECK(c.step(3000, 1) == C::OPEN && c.over && !c.frees(0.0f));
+    CHECK(c.left(3000) == 0.0f);  // not held yet
+    c.heldAt = 3000;
+    CHECK(c.left(3000) == 1.0f && c.left(3000 + kChuteEaseMs / 2) == 0.5f && c.left(3000 + kChuteEaseMs) == 0.0f);
+    CHECK(c.step(3016, 1) == C::WAIT && c.step(9000, 0) == C::WAIT);  // over: never asked again
+    for (int open : {1, 2, 3}) {
+        c.start(1000);
+        CHECK(c.step(1050, open) == C::OPEN);
+    }
+    c.start(1000);
+    int asked = 1;
+    uint64_t now = 1000;
+    C::Do d = C::WAIT;
+    while (now < 20000 && d != C::REFUSED) {
+        d = c.step(now += 50, -1);
+        asked += d == C::ASK;
+    }
+    CHECK(d == C::REFUSED && asked == kChuteTries && now == 1000 + kChuteTries * kChuteAgainMs);
+    CHECK(c.step(now + 5000, -1) == C::WAIT);
 }
 
 // A car shared as parked becomes driven traffic once someone drives it or it moves.
@@ -496,6 +679,7 @@ int main() {
     meleeLeashTests();
     parkedCarTests();
     downTests();
+    chuteOpenTests();
     bailTests();
     leaveSignalTests();
     timelineTests();
@@ -503,6 +687,9 @@ int main() {
     persistentTaskTests();
     jumpTests();
     boardTests();
+    tumbleTests();
+    groundTests();
+    besideTests();
     seatTests();
     wireTests();
     std::printf("anim_test: %d checks, %d failed\n", g_checks, g_failed);

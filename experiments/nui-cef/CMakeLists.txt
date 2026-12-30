@@ -1,0 +1,102 @@
+cmake_minimum_required(VERSION 3.25)
+project(vimp_nui_cef LANGUAGES C CXX)
+
+include(CTest)
+option(VIMP_NUI_CEF_BGRA_ONLY "Build just the portable BGRA tests without CEF" OFF)
+if(BUILD_TESTING)
+  add_executable(vimp_nui_bgra_test bgra_test.cpp bgra.cpp)
+  target_compile_features(vimp_nui_bgra_test PRIVATE cxx_std_20)
+  add_test(NAME nui_bgra COMMAND vimp_nui_bgra_test)
+  add_executable(vimp_nui_inspect_test inspect_pointer_test.cpp)
+  target_compile_features(vimp_nui_inspect_test PRIVATE cxx_std_20)
+  add_test(NAME nui_inspect COMMAND vimp_nui_inspect_test)
+endif()
+if(VIMP_NUI_CEF_BGRA_ONLY)
+  return()
+endif()
+
+if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8
+    OR CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "ARM")
+  message(FATAL_ERROR "Build the preview on Windows with the MSVC x64 toolchain.")
+endif()
+if(CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_CONFIGURATION_TYPES Release CACHE STRING "CEF preview configurations" FORCE)
+elseif(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "CEF preview configuration" FORCE)
+elseif(NOT CMAKE_BUILD_TYPE STREQUAL "Release")
+  message(FATAL_ERROR "The pinned minimal SDK ships Release libraries only.")
+endif()
+
+option(VIMP_NUI_CEF_GAME "Build the experimental in-game host in addition to the preview" OFF)
+set(VIMP_NUI_BACKEND_DLL "" CACHE FILEPATH "Rust vimp_nui_backend.dll, required by the in-game host")
+if(VIMP_NUI_CEF_GAME AND NOT EXISTS "${VIMP_NUI_BACKEND_DLL}")
+  message(FATAL_ERROR "Build cargo -p vimp --lib --release and specify -DVIMP_NUI_BACKEND_DLL=<absolute DLL path>.")
+endif()
+
+include(FetchContent)
+include(cef-pinned.cmake)
+set(VIMP_CEF_ARCHIVE "" CACHE FILEPATH "Optional local copy of the pinned CEF archive")
+if(VIMP_CEF_ARCHIVE)
+  set(preview_cef_url "${VIMP_CEF_ARCHIVE}")
+endif()
+# FetchContent checks the same SHA-256 even when given a predownloaded archive.
+FetchContent_Declare(vimp_cef_sdk
+  URL "${preview_cef_url}"
+  URL_HASH "SHA256=${preview_cef_sha256}"
+  TLS_VERIFY ON
+  SOURCE_SUBDIR vimp-unused-sdk-project
+)
+FetchContent_MakeAvailable(vimp_cef_sdk)
+set(CEF_ROOT "${vimp_cef_sdk_SOURCE_DIR}")
+set(PROJECT_ARCH x86_64)
+set(USE_SANDBOX ON CACHE BOOL "Use upstream CEF sandbox bootstrap" FORCE)
+set(USE_ATL OFF CACHE BOOL "The preview does not use ATL" FORCE)
+# Use one compatible static CRT in both the upstream wrapper and our DLL.
+set(CEF_RUNTIME_LIBRARY_FLAG "" CACHE STRING "CRT selected via MSVC_RUNTIME_LIBRARY" FORCE)
+set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
+list(PREPEND CMAKE_MODULE_PATH "${CEF_ROOT}/cmake")
+find_package(CEF REQUIRED MODULE)
+add_subdirectory("${CEF_LIBCEF_DLL_WRAPPER_PATH}" cef-wrapper)
+ADD_LOGICAL_TARGET(vimp_cef_import "${CEF_LIB_RELEASE}" "${CEF_LIB_RELEASE}")
+
+function(vimp_configure_cef_client target)
+  target_compile_features(${target} PRIVATE cxx_std_20)
+  target_include_directories(${target} SYSTEM PRIVATE "${CEF_INCLUDE_PATH}")
+  target_compile_definitions(${target} PRIVATE ${CEF_COMPILER_DEFINES})
+  target_compile_options(${target} PRIVATE /utf-8 /W4)
+  target_link_options(${target} PRIVATE ${CEF_SHARED_LINKER_FLAGS})
+  target_link_libraries(${target} PRIVATE
+    vimp_cef_import libcef_dll_wrapper ${CEF_STANDARD_LIBS} user32 shell32
+  )
+endfunction()
+
+add_library(vimp_nui_cef SHARED main.cpp bgra.cpp)
+vimp_configure_cef_client(vimp_nui_cef)
+if(VIMP_NUI_CEF_GAME)
+  add_library(vimp_nui_game SHARED backend_main.cpp cef_host.cpp bgra.cpp)
+  vimp_configure_cef_client(vimp_nui_game)
+endif()
+
+# The SDK's sandboxed Windows bootstrap loads a DLL with the same base name.
+# Stage only documented runtime files, never SDK import libraries or headers.
+set(preview_cef_bin "${CEF_BINARY_DIR_RELEASE}")
+install(TARGETS vimp_nui_cef RUNTIME DESTINATION .)
+install(FILES "${preview_cef_bin}/bootstrap.exe" DESTINATION . RENAME vimp_nui_cef.exe)
+if(VIMP_NUI_CEF_GAME)
+  install(TARGETS vimp_nui_game RUNTIME DESTINATION .)
+  install(FILES "${preview_cef_bin}/bootstrapc.exe" DESTINATION . RENAME vimp_nui_game.exe)
+  install(FILES "${VIMP_NUI_BACKEND_DLL}" DESTINATION . RENAME vimp_nui_backend.dll)
+endif()
+foreach(name IN LISTS CEF_BINARY_FILES)
+  install(FILES "${preview_cef_bin}/${name}" DESTINATION .)
+endforeach()
+foreach(name IN LISTS CEF_RESOURCE_FILES)
+  if(IS_DIRECTORY "${CEF_RESOURCE_DIR}/${name}")
+    install(DIRECTORY "${CEF_RESOURCE_DIR}/${name}" DESTINATION .)
+  else()
+    install(FILES "${CEF_RESOURCE_DIR}/${name}" DESTINATION .)
+  endif()
+endforeach()
+install(FILES "${CEF_ROOT}/LICENSE.txt" DESTINATION licenses RENAME CEF-LICENSE.txt)
+install(FILES "${CEF_ROOT}/CREDITS.html" DESTINATION licenses RENAME Chromium-CREDITS.html)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../LICENSE" DESTINATION licenses RENAME VI-MP-LICENSE.txt)

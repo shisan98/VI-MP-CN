@@ -1,24 +1,26 @@
 // console.h: the F8 console, as in FiveM. console_key (F8) opens and closes it; console=0: none.
 //
-// - What vimp.log says shows as it is written (concore::Log, fed by logf), and what each command answers. Errors red,
-//   warnings amber, the lines typed aqua. PgUp/PgDn (or the wheel's keys) scroll, Ctrl+L empties it. Ctrl+F filters,
-//   Ctrl+E keeps the errors, Ctrl+Up/Down picks a line, Enter opens its object and Ctrl+C copies it (concore::View,
-//   consoleview.h, logtree.h).
+// - The console shows commands and their responses. Tools > Show client log opts into the separate vimp.log feed.
+//   Errors are red, warnings amber, and ^0 to ^9 colour what a resource prints. PgUp/PgDn scroll; Ctrl+L empties the F8 history.
 // - A line is a command: the console's own (help, clear, resmon, settings, cmdlist, say, quit), a setting of this game
 //   (debug, fps, tags...: the name alone says or turns it over, with a value sets it, until the game closes), a test
 //   command (ents, mark, clearworld, tasks, scripts, controls: with debug on; they were the chat's until 2026-12-14),
 //   one of the chat's (players, time, ping...: as /players in the chat), a command of a client resource
 //   (RegisterCommand), else the server's (sent as /<line> in the chat, as FiveM's console does).
+// - connect, disconnect, bind, unbind and exec are FiveM's (conbind.h). The binds are kept in vimp-console/binds.cfg.
 // - Tab completes the command; Up/Down: the lines typed before; the line edits as the chat's does (chatedit.h).
 // - resmon: a panel with what each resource takes: in this game, ms of its Lua per frame and memory; on the server
 //   (KIND_RESMON_ASK, once a second while it shows), ms per second and memory, for a player its access lists allow
 //   command.resmon (`add_ace group.admin command allow` covers it).
-// - F8 is also VODKA's vehicle camera: the layer does not see console_key (keyfilter, phone.h), whatever is open.
+// - F8 is also VODKA's vehicle camera: the layer does not see console_key, whatever is open: neither with
+//   GetAsyncKeyState (keyfilter, phone.h) nor in its window's messages (nuisurf::ConsoleKeys), where VODKA takes it.
 //
 // Included by vimp.cpp after phone.h; console::frame runs after settings::frame, console::step on the tick (the
-// commands need the game's thread), console::onKey on ViceHook's input thread.
+// commands need the game's thread), console::onKey on the host's input thread.
 #pragma once
+#include "conbind.h"
 #include "concore.h"
+#include "contoolbar.h"
 #include "consoleview.h"
 
 namespace console {
@@ -33,6 +35,7 @@ std::vector<std::string> g_names;  // every command name, for Tab and the hints 
 std::string g_tabBase;
 int g_tabNext = -1;
 wchar_t g_dead = 0;
+bool g_showClientLog = false;  // game thread: the full client log feed is opt-in each session
 chatedit::Line g_find;
 bool g_finding = false;
 std::atomic<int> g_level{concore::INFO}, g_scrollBy{0}, g_pickBy{0};
@@ -43,6 +46,47 @@ int g_holdFrames = 0;
 std::mutex g_qMu;
 std::vector<std::string> g_queue;  // lines typed, run by step
 constexpr size_t kMaxChars = 400;
+contoolbar::State g_toolbar;      // protected by g_mu, like the entry line
+bool g_mouseDrain = false;        // game thread only, keeps a held console click from gameplay
+
+void enqueueToolbar(const char* command) {
+    if (!command) return;
+    if (contoolbar::unfinished(command)) {  // one to finish by typing (connect <address>): under g_mu, as our callers
+        g_finding = false;
+        g_line.set(command);
+        return;
+    }
+    std::lock_guard<std::mutex> q(g_qMu);
+    if (g_queue.size() >= 32) return;
+    g_queue.push_back(command);   // the same dispatch and ACLs as typing at the prompt
+    g_conLog.push(std::string("> ") + command, concore::TYPED);
+    g_toEnd = true;
+}
+
+// Whether an option of the menus is on now, for its mark.
+bool menuChecked(const std::string& command);
+
+contoolbar::Pointer g_pointer;    // protected by g_mu, like the toolbar
+
+// The left button as Windows has it. user32's GetAsyncKeyState answers "up" for every key while the console is open:
+// blockGameInput(VH_BLOCK_KEYBOARD) hooks the function itself, for us too. win32u's is what user32's calls.
+bool leftDown() {
+    using KeyFn = SHORT(WINAPI*)(int);
+    static const KeyFn direct = [] {
+        HMODULE m = GetModuleHandleW(L"win32u.dll");
+        return m ? reinterpret_cast<KeyFn>(GetProcAddress(m, "NtUserGetAsyncKeyState")) : nullptr;
+    }();
+    return ((direct ? direct(VK_LBUTTON) : GetAsyncKeyState(VK_LBUTTON)) & 0x8000) != 0;
+}
+
+bool ownsMouse() {
+    if (!gameInFront() || nui::cursorTaken()) { g_mouseDrain = false; return false; }
+    if (g_open) { g_mouseDrain = leftDown(); return true; }
+    const bool held = g_mouseDrain;
+    if (!leftDown()) g_mouseDrain = false;
+    return held;  // Blocks the mouse through the release frame if the console closed mid-click.
+}
+
 
 void reply(const std::string& s, concore::Level l = concore::REPLY) { g_conLog.push(s, l, true); }
 void warn(const std::string& s) { reply(s, concore::WARN); }
@@ -61,13 +105,17 @@ std::vector<Setting>& settingsList() {
         {"debug", "the F11 panel, the marks over remote players and the test commands", &g_cfg.debug},
         {"prompt_debug", "the game prompts' state and labels in vimp.log", &g_cfg.promptDebug},
         {"fps", "a frames-a-second counter", &ui::g_fpsShown},
+        {"cl_drawperf", "a strip with FPS, ping, packet loss, CPU, GPU, its temperature and memory", &perf::g_strip},
+        {"perfgraph", "graphs of the last minute: FPS, CPU, GPU, its temperature and memory", &perf::g_graph},
+        {"netgraph", "graphs of the last minute: ping, jitter, packet loss, data in and out", &perf::g_net},
         {"tag_range", "no name tag past this many metres", nullptr, &ui::s.tagRange, 10, 2000},
         {"ui_scale", "everything of VI:MP bigger or smaller", nullptr, &ui::s.scale, 0.5f, 3},
     };
     return s;
 }
 
-Setting* findSetting(const std::string& name) {
+Setting* findSetting(const std::string& typed) {
+    const std::string name = typed == "cl_drawfps" ? "fps" : typed;  // FiveM's name for it
     for (Setting& s : settingsList())
         if (name == s.name) return &s;
     return nullptr;
@@ -194,7 +242,7 @@ void drawResmon(uint64_t now) {
     using namespace kit;
     const float w = u(470), x = W - w - u(24);
     // Under the console when it is open (it takes the top 44%), else a third of the way down.
-    float y = g_open ? u(16) + std::round(H * 0.44f) + u(12) : std::round(H * 0.36f);
+    float y = g_open ? consoleview::place().h + u(12) : std::round(H * 0.36f);
     const float top = y;
     // The panel first, its height from the rows (a frame late is not seen).
     static float lastH = u(200);
@@ -221,8 +269,9 @@ void drawResmon(uint64_t now) {
 std::vector<std::string> allNames() {
     std::vector<std::string> n;
     for (const concore::Spec& s : concore::specs())
-        if (s.kind != concore::TEST || g_cfg.debug) n.push_back(s.name);
+        if (s.kind != concore::TEST || (g_cfg.debug && g_devTools)) n.push_back(s.name);
     for (const Setting& s : settingsList()) n.push_back(s.name);
+    n.push_back("cl_drawfps");
     for (const chatcmd::Spec& s : chatcmd::specs())
         if (s.where == chatcmd::LOCAL && std::string(s.name) != "help" && std::string(s.name) != "clear") n.push_back(s.name);
     for (const std::string& c : scripts::commandNames()) n.push_back(concore::lower(c));
@@ -252,7 +301,7 @@ void help(const std::vector<std::string>& w) {
     for (const Setting& s : settingsList()) sets += std::string(" ") + s.name;
     reply("Console:" + own);
     reply("Settings (the name alone says or turns it over; with a value sets it, until the game closes):" + sets);
-    reply("Tests (with debug on):" + tests + (g_cfg.debug ? "" : "  [debug is off: debug 1]"));
+    reply("Tests (with debug on):" + tests + (!g_devTools ? "  [this server does not allow them]" : g_cfg.debug ? "" : "  [debug is off: debug 1]"));
     reply("cmdlist: every command, the chat's, the resources' and the server's too. help <command>: how to use it.");
     reply("Tab completes, Up/Down: lines typed before, PgUp/PgDn scroll, Ctrl+L empties, F8 or Esc closes.");
     reply("Ctrl+F filters the lines, Ctrl+E keeps the errors, Ctrl+Up/Down picks a line, Enter opens its object, Ctrl+C copies it.");
@@ -287,6 +336,138 @@ void toServer(const std::string& line) {
     logf("console: sent to the server: %s", line.c_str());
 }
 
+// Open the local log as text in the Windows editor, never execute it or use a resource-provided path.
+void openLog() {
+    const std::wstring path = kit::wide(g_dir + g_logName);
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) || path.find(L'"') != path.npos) {
+        warn("open_log: no client log is available");
+        return;
+    }
+    wchar_t system[MAX_PATH] = {};
+    UINT n = GetSystemDirectoryW(system, MAX_PATH);
+    if (!n || n >= MAX_PATH) { warn("open_log: cannot find the Windows text editor"); return; }
+    const std::wstring editor = std::wstring(system, n) + L"\\notepad.exe";
+    std::wstring command = L"\"" + editor + L"\" \"" + path + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(editor.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        warn("open_log: could not start the Windows text editor");
+        return;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    reply("open_log: opened the local client log");
+}
+
+// ---- connect, disconnect, bind, unbind, exec -----------------------------------------------------------------
+// The binds and the files `exec` runs are in a folder of their own beside vimp.asi: a line `exec` does not know can go
+// to the server, so it must never read anything else of ours.
+conbind::Binds g_binds;  // the game's thread
+std::string consoleDir() { return g_dir + "vimp-console\\"; }
+
+bool readFile(const std::string& path, std::string& out) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) return false;
+    const auto size = in.tellg();
+    if (size < 0 || size > 256 * 1024) return false;
+    out.resize(static_cast<size_t>(size));
+    in.seekg(0);
+    in.read(out.data(), size);
+    return static_cast<bool>(in);
+}
+
+void loadBinds() {
+    std::string text;
+    if (!readFile(consoleDir() + "binds.cfg", text)) return;
+    std::vector<std::string> bad;
+    g_binds.load(text, bad);
+    logf("console: %zu key bind(s) read, %zu line(s) not understood", g_binds.list().size(), bad.size());
+}
+
+void saveBinds() {
+    CreateDirectoryA(consoleDir().c_str(), nullptr);
+    const std::string path = consoleDir() + "binds.cfg", fresh = path + ".new";
+    bool ok = false;
+    {
+        std::ofstream out(fresh, std::ios::binary | std::ios::trunc);
+        out << g_binds.file();
+        out.flush();
+        ok = static_cast<bool>(out);
+    }
+    if (!ok || !MoveFileExA(fresh.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
+        warn("the binds could not be saved: they last until the game closes");
+}
+
+void bindCommand(const std::string& line) {
+    const std::vector<std::string> w = conbind::args(line);
+    if (w.size() == 1) {
+        for (const conbind::Bind& b : g_binds.list()) reply(conbind::Binds::say(b));
+        if (g_binds.list().empty()) reply("no key binds: bind keyboard F3 \"me waves\"");
+        return;
+    }
+    if (w.size() < 4) { warn("usage: bind <keyboard | mouse_button> <key> \"<command>\""); return; }
+    std::string command = w[3];
+    for (size_t i = 4; i < w.size(); ++i) command += " " + w[i];  // typed without quotes
+    if (const std::string why = g_binds.add(w[1], w[2], command); !why.empty()) { warn("bind: " + why); return; }
+    saveBinds();
+    reply("bound: " + conbind::upper(w[2]) + " runs " + command);
+}
+
+void unbindCommand(const std::string& line) {
+    const std::vector<std::string> w = conbind::args(line);
+    if (w.size() != 3) { warn("usage: unbind <keyboard | mouse_button> <key>"); return; }
+    if (const std::string why = g_binds.remove(w[1], w[2]); !why.empty()) { warn("unbind: " + why); return; }
+    saveBinds();
+    reply("unbound: " + conbind::upper(w[2]));
+}
+
+void connectCommand(const std::vector<std::string>& w) {
+    if (w.size() != 2) { warn("usage: connect <address[:port]>"); return; }
+    serverlist::Server s;
+    s.addr = s.name = s.label = conbind::address(w[1]);
+    if (s.addr.empty()) { warn("connect: " + w[1] + " is not a server's address"); return; }
+    if (lobby::onServer(s)) { warn("you are on " + s.addr + " already"); return; }
+    if (lobby::g_starting || lobby::g_quitAt) { warn("connect: the game is already changing server"); return; }
+    reply("connect: checking, then the game restarts on " + s.addr);
+    lobby::join(s);
+}
+
+void disconnectCommand() {
+    if (lobby::g_on || g_lost.dropped) { warn("not in a server"); return; }
+    reply("disconnect: leaving " + g_cfg.server);
+    pausemenu_rows::g_leave = true;  // the way out of the pause menu's Disconnect
+}
+
+void run(const std::string& raw, uint64_t now);
+
+void execCommand(const std::vector<std::string>& w, uint64_t now) {
+    static int depth = 0;
+    if (w.size() != 2 || !conbind::fileName(w[1])) { warn("usage: exec <file.cfg>, a file in " + consoleDir()); return; }
+    if (depth >= 8) { warn("exec: too many files that run each other"); return; }
+    std::string text;
+    if (!readFile(consoleDir() + w[1], text)) { warn("exec: cannot read " + consoleDir() + w[1]); return; }
+    std::vector<std::string> lines = conbind::script(text);
+    if (lines.size() > 500) { warn("exec: " + w[1] + " has more than 500 commands"); return; }
+    ++depth;
+    for (const std::string& l : lines) run(l, now);
+    --depth;
+}
+
+// The keys bound: they wait while anything of ours or a page has the keyboard, as RegisterKeyMapping's.
+void bindStep(uint64_t now) {
+    static bool was = false;
+    const bool counts = keyheld::steady(gameInFront() && !ui::g_typing && !ui::g_chatClosingKey && !ui::g_menuOpen && !ui::g_consoleOpen &&
+                                            !nui::keyboardTaken(), was);
+    if (g_binds.list().empty()) return;
+    for (const std::string& c : g_binds.step(counts, [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; })) {
+        // The release of a +command only a resource knows; nobody else needs to hear of it.
+        if (c[0] == '-') scripts::command(c);
+        else run(c, now);
+    }
+}
+
 // A line typed, on the game's thread.
 void run(const std::string& raw, uint64_t now) {
     std::string line = raw;
@@ -296,6 +477,7 @@ void run(const std::string& raw, uint64_t now) {
     const std::string cmd = concore::lower(w[0]);
     if (const concore::Spec* s = concore::find(cmd)) {
         if (s->kind == concore::TEST) {
+            if (!g_devTools) { warn(cmd + ": a test command, and this server does not allow them (vimp_dev_tools)"); return; }
             if (!g_cfg.debug) { warn(cmd + ": a test command: debug 1 first"); return; }
             const std::string l = "/" + cmd + (line.size() > w[0].size() ? line.substr(w[0].size()) : "");
             if (entsCommand(l) || markCommand(l) || phone::command(l) || clearworld::command(l) || actionprobe::command(l) ||
@@ -306,6 +488,23 @@ void run(const std::string& raw, uint64_t now) {
         }
         if (cmd == "help") help(w);
         else if (cmd == "clear") { g_conLog.clear(); g_toEnd = true; }
+        else if (cmd == "console_log") {
+            if (w.size() == 2 && concore::lower(w[1]) == "toggle") {
+                g_showClientLog = !g_showClientLog;
+            } else if (w.size() > 1) {
+                const int enabled = concore::onOff(w[1]);
+                if (w.size() != 2 || enabled < 0) { warn("usage: console_log [0 | 1 | toggle]"); return; }
+                g_showClientLog = enabled != 0;
+            }
+            g_toEnd = true;
+            reply(g_showClientLog ? "F8: client log visible. Disable it in Tools > Show client log."
+                                  : "F8: client log hidden. vimp.log is still being written.");
+        }
+        else if (cmd == "connect") connectCommand(w);
+        else if (cmd == "disconnect") disconnectCommand();
+        else if (cmd == "bind") bindCommand(line);
+        else if (cmd == "unbind") unbindCommand(line);
+        else if (cmd == "exec") execCommand(w, now);
         else if (cmd == "filter") {
             const concore::Filter f = concore::filterOf(concore::rest(line));
             std::lock_guard<std::mutex> lk(g_mu);
@@ -330,8 +529,13 @@ void run(const std::string& raw, uint64_t now) {
             reply(cmd + " " + w[1] + ": applied only for you");
         }
         else if (cmd == "resmon") resmonCommand(w);
+        else if (cmd == "open_log") openLog();
         else if (cmd == "profiler") {
             for (const std::string& l : scripts::profiler(w)) reply(l);
+        }
+        else if (cmd == "nui_status") {
+            if (w.size() == 1) reply(::vimp::gamehost::describe(nui::presentationStatus()));
+            else warn("usage: nui_status");
         }
         else if (cmd == "nui_gpu_diagnostics") {
             reply(::nuiframe::gpuDiagnosticCommand(w.size() > 2 ? "" : w.size() == 2 ? concore::lower(w[1]) : "status"));
@@ -343,6 +547,10 @@ void run(const std::string& raw, uint64_t now) {
             } else if (nui::openDevTools()) reply("opening NUI DevTools window...");
             else warn("no NUI window running yet (join a server with a resource page first)");
         }
+        else if (cmd == "nui_profile") {
+            if (nuiDevtoolsOff()) warn("nui_profile: this server turns NUI diagnostics off");
+            else if (!nui::toggleProfile()) warn("no NUI window running yet (join a server with a resource page first)");
+        }
         else if (cmd == "settings") {
             for (const Setting& st : settingsList()) reply(std::string(st.name) + " = " + valueText(st) + "  (" + st.what + ")");
         } else if (cmd == "cmdlist") cmdlist();
@@ -351,8 +559,7 @@ void run(const std::string& raw, uint64_t now) {
             if (t.empty()) warn("say <text>");
             else toServer(t);
         } else if (cmd == "quit") {
-            logf("console: quit");
-            TerminateProcess(GetCurrentProcess(), 0);
+            closeGame("console: quit");
         }
         return;
     }
@@ -367,16 +574,20 @@ void run(const std::string& raw, uint64_t now) {
     warn("no command " + cmd + " here or on this server: help lists them");
 }
 
-// ---- keys (ViceHook's input thread) --------------------------------------------------------------------------
+// ---- keys (the host's input thread) --------------------------------------------------------------------------
 void close(DWORD key) {
     g_open = false;
     ui::g_consoleOpen = false;
     g_closingKey = key;
     g_finding = false;
     g_hist.reset();
+    g_toolbar.reset();
 }
 
-void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
+void onKey(const vimp::gamehost::input::KeyEvent& event) {
+    const auto key = event.key;
+    const auto scan = event.scan;
+    const bool wasDown = event.wasDown, isUp = event.isUp;
     // In-game pages: a page holding the keyboard gets the keys, not us (the page window in front
     // used to keep them from the game's window).
     if (!isUp && nui::keyboardTaken()) return;
@@ -385,16 +596,19 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
         return;
     }
     if (!g_enabled) return;
+    if (key <= VK_XBUTTON2 && key != VK_CANCEL && static_cast<int>(key) != g_key) return;  // a mouse button is no typing: it would close the open menu
     if (!g_open) {
         if (static_cast<int>(key) == g_key && !wasDown && !ui::g_typing && !ui::g_menuOpen && !g_closingKey) {
             std::lock_guard<std::mutex> lk(g_mu);
             g_open = true;
             ui::g_consoleOpen = true;
             g_tabNext = -1;
+            g_toolbar.reset();
+            g_pointer.reset();
             g_dead = 0;
             g_toEnd = true;
             g_lastEdit = nowMs();
-            blockGameInput(VH_BLOCK_KEYBOARD);
+            vimp::gamehost::input::Active::blockForFrame(vimp::gamehost::input::FrameBlock::keyboard);
         }
         return;
     }
@@ -406,10 +620,35 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
         g_level = concore::INFO;
         return;
     }
-    if ((static_cast<int>(key) == g_key && !wasDown) || key == VK_ESCAPE) { close(key); return; }
+    if (static_cast<int>(key) == g_key && !wasDown) { close(key); return; }
+    if (key == VK_ESCAPE) {
+        if (wasDown) return;
+        if (g_toolbar.menu >= 0) g_toolbar.hide();
+        else close(key);
+        return;
+    }
     const bool shift = ui::modHeld(VK_SHIFT) || ui::modHeld(VK_LSHIFT) || ui::modHeld(VK_RSHIFT);
     const bool ctrl = ui::modHeld(VK_CONTROL) || ui::modHeld(VK_LCONTROL) || ui::modHeld(VK_RCONTROL);
     const bool alt = ui::modHeld(VK_MENU) || ui::modHeld(VK_LMENU) || ui::modHeld(VK_RMENU);
+    if (ctrl && !alt && key == 'M') {
+        if (!wasDown) {
+            if (g_toolbar.menu < 0) g_toolbar.nextMenu(1);
+            else g_toolbar.hide();
+        }
+        return;
+    }
+    if (g_toolbar.menu >= 0) {
+        switch (key) {
+        case VK_LEFT: g_toolbar.nextMenu(-1); return;
+        case VK_RIGHT: g_toolbar.nextMenu(1); return;
+        case VK_UP: g_toolbar.nextRow(-1); return;
+        case VK_DOWN: g_toolbar.nextRow(1); return;
+        case VK_RETURN: case VK_SPACE:
+            if (!wasDown) enqueueToolbar(g_toolbar.activate());
+            return;
+        }
+        g_toolbar.hide();  // Ordinary typing returns focus to the prompt and keeps the character.
+    }
     g_lastEdit = nowMs();
     if (key != VK_TAB) g_tabNext = -1;
     chatedit::Line& line = g_finding ? g_find : g_line;
@@ -489,15 +728,19 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
     if (!keep.empty()) line.insert(kit::narrow(keep), kMaxChars);
 }
 
+// The key the game layer must never see: console_key, unless it is a letter or a digit, which the game needs. 0: none.
+int ownKey() { return g_enabled && g_key >= VK_F1 && g_key <= VK_F24 ? g_key : 0; }
+
 void load() {
     g_enabled = iniString("console", "1") != "0";
     std::string k = iniString("console_key", "F8");
     if (int vk = keyByName(k)) g_key = vk;
     else logf("console: console_key=%s is not a key (a letter, a digit or F1-F24): F8", k.c_str());
-    keyboardHandlerRegister(onKey);
+    vimp::gamehost::input::Active::subscribe<onKey>();
     // F8 is VODKA's vehicle camera (and F5-F10 the layer's): the layer must not see the console's key.
-    if (g_enabled && g_key >= VK_F1 && g_key <= VK_F24) keyfilter::g_extra.push_back(g_key);
+    if (int own = ownKey()) keyfilter::g_extra.push_back(own);
     logf("console: %s on %s (console=0: none)", g_enabled ? "on" : "off", k.c_str());
+    loadBinds();
     reply("VI:MP console. help: the commands. resmon: what each resource takes.");
 }
 
@@ -509,18 +752,58 @@ void step(uint64_t now) {
         q.swap(g_queue);
     }
     for (const std::string& l : q) run(l, now);
+    bindStep(now);
     resmonStep(now);
     for (const std::string& l : scripts::profilerSaid()) reply(l);
 }
 
+bool menuChecked(const std::string& command) {
+    const std::string cmd = command.substr(0, command.find(' '));
+    if (cmd == "resmon") return g_resmon;
+    if (cmd == "console_log") return g_showClientLog;
+    const Setting* s = findSetting(cmd);
+    return s && s->b && *s->b;
+}
+
+// Screen input is converted into the same client-sized coordinate space as the overlay.
+void drawToolbar(const contoolbar::Layout& layout) {
+    using namespace kit;
+    HWND window = GetForegroundWindow();
+    POINT pt{};
+    RECT r{};
+    bool at = gameInFront() && !nui::cursorTaken() && window && GetCursorPos(&pt) &&
+              ScreenToClient(window, &pt) && GetClientRect(window, &r) && r.right > 0 && r.bottom > 0;
+    int dx = 0, dy = 0;
+    mouseblock::takeMotion(dx, dy);
+    if (at) {
+        CURSORINFO ci{sizeof ci};
+        const bool visible = GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) && ci.hCursor;
+        g_pointer.step(pt.x, pt.y, visible, dx, dy, static_cast<float>(r.right), static_cast<float>(r.bottom));
+    } else {
+        g_pointer.reset();
+    }
+    const float mx = at ? g_pointer.x * W / r.right : -1;
+    const float my = at ? g_pointer.y * H / r.bottom : -1;
+    at = at && mx >= 0 && my >= 0 && mx < W && my < H;
+    enqueueToolbar(g_toolbar.pointer(layout, mx, my, leftDown(), at));
+    const int hot = at ? g_toolbar.hit(layout, mx, my) : -1;
+    consoleview::drawMenus(g_toolbar, layout, hot, menuChecked);
+    if (at) {  // The game can hide the OS cursor; the toolbar still shows the hit point.
+        rect(mx, my, u(2), u(12), kSand);
+        rect(mx, my, u(9), u(2), kSand);
+    }
+}
+
 // ---- every frame, after settings::frame ------------------------------------------------------------------------
 void drawPanel(uint64_t now) {
-    static concore::View view;
+    static concore::View normalView, fullView;
+    auto& view = g_showClientLog ? fullView : normalView;
     static std::string flash;
     static uint64_t flashAt = 0;
     const consoleview::Place at = consoleview::place();
     consoleview::layout(view, at);
-    view.sync(g_conLog);
+    view.sync(g_conLog, g_showClientLog);
+    const contoolbar::Layout toolbar = consoleview::menus(at);
     std::lock_guard<std::mutex> lk(g_mu);
     view.filter({g_find.text, static_cast<concore::Level>(g_level.load())});
     if (g_toEnd.exchange(false)) view.toEnd();
@@ -528,7 +811,7 @@ void drawPanel(uint64_t now) {
     if (const int by = g_pickBy.exchange(0)) view.pick(by, at.rows);
     if (g_turnAsk.exchange(false)) view.turn(at.rows);
     if (g_copyAsk.exchange(false)) {
-        flash = !view.picked() ? "CTRL+UP PICKS A LINE FIRST" : ui::setClipboard(view.pickedText()) ? "COPIED" : "NOT COPIED";
+        flash = !view.picked() ? "Ctrl+Up picks a line first" : ui::setClipboard(view.pickedText()) ? "Copied" : "Not copied";
         flashAt = now;
     }
     consoleview::Panel v;
@@ -540,23 +823,26 @@ void drawPanel(uint64_t now) {
     if (now - flashAt < 1500) v.flash = flash;
     v.lastEdit = g_lastEdit;
     consoleview::draw(v, now);
+    drawToolbar(toolbar);
 }
 
 void frame(uint64_t now) {
     static bool loaded = false;
     if (!loaded) { load(); loaded = true; }
+    nuisurf::setConsoleKeys(ownKey(), g_open);
     drawResmon(now);
+    perf::frame(now, g_open ? consoleview::place().h : 0.0f);
     if (g_open) {
         {
             std::vector<std::string> names = allNames();  // on this thread: the resources' commands live here
             std::lock_guard<std::mutex> lk(g_mu);
             g_names.swap(names);
         }
-        blockGameInput(VH_BLOCK_KEYBOARD);
+        vimp::gamehost::input::Active::blockForFrame(vimp::gamehost::input::FrameBlock::keyboard);
         drawPanel(now);
     } else if (g_closingKey || g_holdFrames > 0) {
         // The key that closed it is still down, or just went up: the game must not see it.
-        blockGameInput(VH_BLOCK_KEYBOARD);
+        vimp::gamehost::input::Active::blockForFrame(vimp::gamehost::input::FrameBlock::keyboard);
         if (g_closingKey && !(GetAsyncKeyState(static_cast<int>(g_closingKey)) & 0x8000) && !(GetKeyState(static_cast<int>(g_closingKey)) & 0x8000)) {
             g_closingKey = 0;
             g_holdFrames = 6;

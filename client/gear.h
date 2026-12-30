@@ -3,7 +3,7 @@
 //
 // - loadout_sync: every weapon a player carries, not only the one in hand. Their game reads the weapons in their
 //   inventory every 2 s and sends them in a LOADOUT node when the set changes; a copy is given the ones it lacks
-//   (none put in its hand: the hand stays the WEAPON node's) and, with body_weapons=1, the places on the body a
+//   (none put in its hand: the hand stays the WEAPON node's) and, the places on the body a
 //   carried weapon sits are shown (_SET_PED_WEAPON_ATTACH_POINT_VISIBILITY), so a rifle on the back is seen.
 // - gadget_sync: what a player does with a gadget in hand. Binoculars at the eyes go as aiming (the WEAPON node's
 //   flag and aim point), so the copy raises them as it raises a gun; a lit flashlight and the fishing rod's item
@@ -16,7 +16,7 @@
 // The nodes (docs/PROTOCOL.md), on a player, from its owner; the server keeps and passes them as any node, and an
 // older client ignores them, so nothing needs a handshake:
 //   14 LOADOUT: u8 format (1), u8 n (0..48), u16 0, then n x u32 item hash (sorted, no repeats)
-//   15 GADGET:  u32 the item in hand, u8 flags (bit 0 flashlight lit), u32 item interaction state (0: none)
+//   15 GADGET:  u32 the item in hand, u8 flags (bit 0 its light is lit: a flashlight, a gun's light or laser), u32 item interaction state (0: none)
 //   16 POINT:   u8 1 pointing / 0 not, then while pointing f32 x, y, z (where)
 //
 // Ported from vimp (gecko-vimp), https://github.com/Geckomacabre/vimp, commit c4a47fe, GPL-3.0-or-later, Copyright (c)
@@ -34,6 +34,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 namespace gear {
@@ -47,10 +48,8 @@ constexpr uint64_t kGiveEveryMs = 200;      // one weapon given to a copy at mos
 constexpr int kGiveTries = 3;               // a weapon the copy still lacks is given at most this many times
 constexpr uint64_t kBodyAfterMs = 1500;     // the body attach points are shown this long after the last give
 
-// The attach points the game's scripts show on the story characters after a scene (0, 2, 3, 9, 10) and on armed
-// guards (7, 8, 9, 10): 0 is the hand, the others places on the body (gecko-vimp's BODY_POINTS).
-constexpr int kBodyPoints[7] = {0, 2, 3, 7, 8, 9, 10};
-// body_points_all=1 (default): every attach point this build has (the exe checks point < 18: 0x12), not only those 7.
+// Every attach point this build has (the exe checks point < 18: 0x12), not only the 7 the game's scripts show (0, 2, 3,
+// 7, 8, 9, 10: 0 is the hand, the others places on the body, gecko-vimp's BODY_POINTS).
 constexpr int kAttachPoints = 18;
 
 // What is compared and sent: sorted, no repeats, no zero, at most kMaxLoadout.
@@ -164,6 +163,66 @@ struct Stow {
     }
 };
 
+// ---- carried weapons on the body ------------------------------------------------------------------------------------
+// A copy's carried weapons have to be put on its body: putting its weapon away (_HIDE_PED_WEAPONS) takes the objects of
+// every attach point off, its back too, and the game puts none back (0.3.8, 23-12: a rifle put away was gone, 3 of 3).
+// The attach points that can hold an object besides the hands (0, 1): the exe's mask of them is 0x60F.
+constexpr int kObjectPoints[4] = {2, 3, 9, 10};
+inline bool objectPoint(int p) { return p == 2 || p == 3 || p == 9 || p == 10; }
+// The long guns' places, on the back: the game draws what is there on our own player, not on a copy. A pistol's (2) it draws
+// on nobody.
+constexpr int kBackPoints[2] = {9, 10};
+constexpr uint64_t kDrawnLookMs = 100;  // whether they are drawn is looked at this often
+constexpr uint64_t kBodySettleMs = 1000;  // after its hand changed: the put-away or draw has ended
+constexpr uint64_t kBodyLookMs = 500;     // one look, and at most one weapon put, this often
+constexpr int kBodyTries = 3;             // a weapon the game does not take on the body is left after this many
+
+struct Body {
+    uint64_t copy = 0;
+    uint32_t hand = 0, last = 0;  // in its hand now (0: none), and what it held before
+    uint64_t next = 0;
+    uint64_t nextDrawn = 0;
+    bool seen = false;
+    std::vector<std::pair<uint32_t, int>> tries;  // since its hand last changed
+
+    // What the copy (the caller's id for its ped) holds, each frame: a change starts over, after kBodySettleMs.
+    void holds(uint64_t id, uint32_t h, uint64_t now) {
+        if (seen && id == copy && h == hand) return;
+        if (id != copy) last = 0;
+        else if (hand) last = hand;
+        copy = id;
+        hand = h;
+        seen = true;
+        tries.clear();
+        next = now + kBodySettleMs;
+    }
+    bool due(uint64_t now) {
+        if (!seen || now < next) return false;
+        next = now + kBodyLookMs;
+        return true;
+    }
+    bool drawnDue(uint64_t now) {
+        if (now < nextDrawn) return false;
+        nextDrawn = now + kDrawnLookMs;
+        return true;
+    }
+    // Which to look at, in order: what it held last first (it gets its place before the others), never the one in hand.
+    std::vector<uint32_t> order(const std::vector<uint32_t>& carried) const {
+        std::vector<uint32_t> out;
+        if (last && last != hand) out.push_back(last);
+        for (uint32_t w : carried)
+            if (w && w != hand && w != last) out.push_back(w);
+        return out;
+    }
+    // About to put `w` on the body: false once it was tried kBodyTries times.
+    bool mayTry(uint32_t w) {
+        for (auto& [h, n] : tries)
+            if (h == w) return n < kBodyTries && ++n;
+        tries.push_back({w, 1});
+        return true;
+    }
+};
+
 // ---- gadgets --------------------------------------------------------------------------------------------------------
 // The gadgets' item hashes (joaat of their WEAPONSPEC_* names, as the WEAPON node has them).
 constexpr uint32_t kRod = 0xCCCA787Du;         // weaponspec_sports_fishingrod_default
@@ -178,7 +237,7 @@ inline const char* gadgetName(uint32_t w) {
 // Natives (gecko-vimp's gadget_use.rs; the names are this build's table's where it has one).
 constexpr uint64_t kAimRaised = 0x4A3021953243129Dull;    // (ped) -> bool: binoculars at the eyes
 constexpr uint64_t kWeaponEntity = 0x650F4A03C4C6F56Cull; // GET_CURRENT_PED_WEAPON_ENTITY_INDEX(ped, 0) -> object
-constexpr uint64_t kLightOn = 0x0EDAF24C4F42011Dull;      // (object) -> bool: the flashlight is lit
+constexpr uint64_t kLightOn = 0x0EDAF24C4F42011Dull;      // (object) -> bool: its light is lit (any weapon's)
 constexpr uint64_t kSetLight = 0xF293FF178DF6CD4Bull;     // (object, bool)
 constexpr uint64_t kItemState = 0x390A1492955C235Dull;    // GET_ITEM_INTERACTION_STATE(ped) -> state hash
 constexpr uint64_t kItemRunning = 0x0742F4121381B7F0ull;  // IS_PED_RUNNING_TASK_ITEM_INTERACTION(ped, 0)
@@ -190,7 +249,7 @@ constexpr uint64_t kItemTryMs = 5000;     // an item state a copy cannot take is
 
 struct Use {
     uint32_t weapon = 0;     // the item in hand
-    bool light = false;      // flashlight lit
+    bool light = false;      // its light is lit: a flashlight, or a gun's light or laser
     uint32_t itemState = 0;  // item interaction state (0: none)
     bool operator==(const Use& o) const { return weapon == o.weapon && light == o.light && itemState == o.itemState; }
     bool operator!=(const Use& o) const { return !(*this == o); }
@@ -212,11 +271,13 @@ inline bool readGadget(const std::vector<uint8_t>& d, Use& u) {
     return true;
 }
 
-// What we send: only a gadget's use matters (a gun in hand sends an empty one, once).
+// What we send. A gun goes with whether its light or laser is lit: the game makes a gun that has one with it lit, so its
+// copy beamed at everyone while its player's was off. An older client sent an empty use for a gun, and takes no light
+// but the flashlight's.
 inline Use sendable(const Use& u) {
-    if (!isGadget(u.weapon)) return Use{};
     Use s = u;
-    if (s.weapon != kFlashlight) s.light = false;
+    if (!isGadget(s.weapon)) s.itemState = 0;
+    if (!s.weapon || s.weapon == kRod || s.weapon == kBinoculars) s.light = false;
     return s;
 }
 
@@ -239,7 +300,15 @@ struct Copy {
         want = u;
         checked = 0;
     }
-    bool due(uint64_t now) const { return !checked || now - checked >= kGadgetApplyMs; }
+    bool gun() const { return want.weapon && !isGadget(want.weapon); }
+    // A gun's every frame: the copy's own handling of it lights it again, and a beam for a moment is seen.
+    bool due(uint64_t now) const { return gun() || !checked || now - checked >= kGadgetApplyMs; }
+    // A gun's light that reads (`reads`: -1 unread) otherwise than its player's: 1 to light it, 0 to put it out, -1 as
+    // it is. One with no light reads 0.
+    int gunLight(int reads) const {
+        if (!gun() || reads < 0 || (reads == 1) == want.light) return -1;
+        return want.light ? 1 : 0;
+    }
 
     // The light to set on `object` (the weapon object in the copy's hand now): 1 on, 0 off, -1 nothing to do. On when
     // its player's is lit and not yet set on this object; off once when it goes dark.

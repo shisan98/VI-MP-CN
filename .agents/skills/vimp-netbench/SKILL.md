@@ -38,6 +38,15 @@ Scale test (32 and 64 players):
   --net-batch --rto --fast-retransmit --pose quant --budget-kbps 256 --hermite
 ```
 
+Players on different pings, copies drawn as the game draws them (pose rate, `vimp_car_predict_ms`, how far to carry a copy):
+
+```powershell
+.\target\release\vimp-netbench.exe --pings 30,100,200 --players 24 --secs 30 --seeds 4 --matrix `
+  --play game --play predict_ms=400 --play past_ms=100
+```
+
+Read "Mixed pings" in `docs/NETBENCH.md` first: 20 to 50 poses a second and how far copies are carried were measured there.
+
 ## Decision Rules
 
 - Always compare against baseline on the **same `--seed`**.

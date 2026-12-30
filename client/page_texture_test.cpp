@@ -304,8 +304,23 @@ void gpu(Gpu& g, DXGI_FORMAT f, bool enhanced) {
     expect(s.frame(45, 80) == raw(0xFF2468ACu), say("and the first slot's keep the first"));
     pagetex::clear(1);
     expect(pagetex::holes(kPageW, kPageH, cut2) == 1 && other.frame(45, 80) == red, say("the second slot cleared, the first goes on"));
+    // A DUI's slot: a picture of its own, and nothing left out of the pages for it.
+    const uint32_t before = pagetex::epoch();
+    std::vector<uint32_t> dui(static_cast<size_t>(kTexW + 2) * (kTexH + 4), 0xFF99AA33u);
+    dui[81 * (kTexW + 2) + 46] = 0xFF405060u;
+    const float dw = static_cast<float>(kTexW + 2), dh = static_cast<float>(kTexH + 4);
+    const pagetex::Ask c{1 / dw, 1 / dh, kTexW / dw, (kTexH + 2) / dh, kTexW, kTexH + 2};
+    const auto show = [&] { pagetex::feed(pagetex::kSlots, reinterpret_cast<const uint8_t*>(dui.data()), kTexW + 2, kTexH + 4); };
+    show();  // off: nothing
+    expect(pagetex::set(pagetex::kSlots, c, why) && other.frame(45, 80) == red, say("a DUI's slot, no picture yet"));
+    show();
+    expect(other.frame(45, 80) == raw(0xFF405060u) && other.frame(3, 2) == raw(0xFF99AA33u), say("a DUI in its textures, pixel for pixel"));
+    expect(pagetex::holes(kPageW, kPageH, cut2) == 1 && pagetex::epoch() == before, say("and the pages over the screen are as they were"));
     pagetex::clear();
     expect(s.frame(45, 80) == red, say("cleared: the game's picture again"));
+    expect(other.frame(45, 80) == raw(0xFF405060u), say("clearing the pages' slots leaves the DUI"));
+    pagetex::clear(pagetex::kSlots);
+    expect(other.frame(45, 80) == red, say("the DUI cleared"));
     expect(g.dev->GetDeviceRemovedReason() == S_OK && g.errors() == 0, say("no Direct3D error"));
     other.close();
     s.close();

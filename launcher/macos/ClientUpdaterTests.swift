@@ -227,6 +227,15 @@ private actor FetchFixture {
         check(!ClientReleaseURL.allowed(URL(string: "https://username@release-assets.githubusercontent.com/a")!, from: shipped), "credential redirect blocked")
         check(!ClientReleaseURL.allowed(URL(string: "https://release-assets.githubusercontent.com/a")!, from: URL(string: api + "/latest")!), "API origin cannot redirect even to a CDN")
 
+        // The host is inside vimp.asi: a release may come without a ViceHook.dll.
+        _ = try await files.release("1.5.0", zipFixture(Array(parts(byte: 5).dropFirst())))
+        let alone = try await updater.find(version: "1.5.0")!
+        let own = try await updater.install(alone, confirmed: true)
+        let ownSession = tmp.appendingPathComponent("own-session")
+        try fm.createDirectory(at: ownSession, withIntermediateDirectories: false)
+        try own.copyVerifiedParts(to: ownSession)
+        check(try fm.contentsOfDirectory(atPath: ownSession.path).sorted() == ["vimp.asi", "vimp.exe"], "a client without ViceHook.dll installs")
+
         let shadow = tmp.appendingPathComponent("real-client")
         try fm.createDirectory(at: shadow, withIntermediateDirectories: false)
         let link = tmp.appendingPathComponent("link")

@@ -10,7 +10,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -104,7 +104,7 @@ fn page_file(path: &str) -> Option<Cow<'static, [u8]>> {
     FILES.iter().chain(crate::locales::FILES).find(|(p, _)| *p == path).map(|(_, b)| Cow::Borrowed(*b))
 }
 
-fn serve(req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+pub(crate) fn serve(req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
     let path = req.uri().path().to_string();
     // A server's icon or banner, from what the launcher keeps of it (`picture_url` writes these addresses).
     if let Some(pic) = [Pic::Icon, Pic::Banner].into_iter().find(|p| p.route() == path) {
@@ -592,7 +592,7 @@ fn manual_addr(host: &str, port: &str) -> Result<String, String> {
 ///
 /// The masterlist's servers are only listed (and asked) while the Public tab is open (`public_open`); else
 /// only how many there were last time is sent, for the tab.
-/// One of the client's files (vimp.asi, ViceHook, its loader) in a word, as client_state says it: ready, missing
+/// One of the client's files (vimp.dll, its loader) in a word, as client_state says it: ready, missing
 /// (Connect installs it), other (Connect updates it), changed (not from this release) or absent (not beside
 /// vimp.exe either, so Connect cannot install it).
 fn client_part(word: &str, fixable: bool) -> &'static str {
@@ -764,7 +764,7 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
                 }
                 // Not answering: what the masterlist says of it, if it is there.
                 None => match pl {
-                    Some(l) => (l.name.clone(), if pending { l.players } else { 0 }, l.max, "null".into(), String::new()),
+                    Some(l) => (l.name.clone(), l.players, l.max, "null".into(), String::new()),
                     None => (r.label.clone().unwrap_or_else(|| r.addr.clone()), 0, 0, "null".into(), String::new()),
                 },
             };
@@ -827,9 +827,10 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
         .collect();
     // How the masterlist went, for the Public tab's empty state.
     let public_json = format!(
-        "{{\"open\":{public_open},\"tried\":{},\"count\":{},\"error\":{}}}",
+        "{{\"open\":{public_open},\"tried\":{},\"count\":{},\"online\":{},\"error\":{}}}",
         public.at.is_some(),
         public.servers.len(),
+        public.online.map_or("null".into(), |n| n.to_string()),
         public.error.as_deref().map(jstr).unwrap_or_else(|| "null".into())
     );
 
@@ -843,12 +844,12 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
         Err(_) => None,
     };
     // The client in the layer's mods, as Connect will find it. clientParts says it in a word per file for the
-    // footer's one short line (client_part); client and vicehook keep the long English, for its tooltip.
+    // footer's one short line (client_part); client keeps the long English, for its tooltip.
     let mut parts: Vec<String> = Vec::new();
-    let (client, vicehook) = match &rt {
+    let client = match &rt {
         Ok(rt) => {
             let st = crate::client_state(ctx, rt);
-            for (i, label) in ["ViceHook", "vimp.asi", "loader"].iter().enumerate().take(st.len()) {
+            for (i, label) in [crate::CLIENT, "loader"].iter().enumerate().take(st.len()) {
                 let (_, w, fixable) = st[i];
                 parts.push(format!("{{\"name\":{},\"state\":{}}}", jstr(label), jstr(client_part(w, fixable))));
             }
@@ -862,22 +863,21 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
                     (w, _) => w.into(),
                 }
             };
-            // ViceHook's loader, when the layer needs one, is part of ViceHook's line.
-            let vh = if st.len() > 2 { format!("{} · loader {}", word(0), word(2)) } else { word(0) };
-            (Some(format!("vimp.asi {}", word(1))), Some(vh))
+            // The loader, when the layer needs one, is part of the same line.
+            let loader = if rt.loader { format!(" · loader {}", word(1)) } else { String::new() };
+            Some(format!("{} {}{loader}", crate::CLIENT, word(0)))
         }
-        Err(_) => (None, None),
+        Err(_) => None,
     };
     let opt = |o: Option<String>| o.map(|s| jstr(&s)).unwrap_or_else(|| "null".into());
     format!(
-        "{{\"profile\":{},\"profiles\":[{}],\"settings\":{},\"host\":{},\"hosting\":{hosting},\"game\":{},\"client\":{},\"vicehook\":{},\"clientParts\":[{}],\"publicList\":{public_json},\"clientVersion\":{},\"setup\":{},\"servers\":[{}]}}",
+        "{{\"profile\":{},\"profiles\":[{}],\"settings\":{},\"host\":{},\"hosting\":{hosting},\"game\":{},\"client\":{},\"clientParts\":[{}],\"publicList\":{public_json},\"clientVersion\":{},\"setup\":{},\"servers\":[{}]}}",
         jstr(&profile),
         profiles(ctx).iter().map(|p| jstr(p)).collect::<Vec<_>>().join(","),
         settings_json(ctx),
         host_json(ctx),
         opt(game),
         opt(client),
-        opt(vicehook),
         parts.join(","),
         jstr(&update::current()),
         needs_setup(ctx, rt.is_ok()),
@@ -1004,13 +1004,19 @@ const SETTINGS: [&str; 10] = ["language", "name", "larp", "runtime", "console", 
 /// the settings takes them out.
 const OLD_SETTINGS: [&str; 7] = ["resolution", "upscaler", "quality", "fg", "controls", "skip_intro", "base_save"];
 
+/// One in-game setting as the page shows it: the client's vimp.ini, else its default. A `big_map_key=none` is what every
+/// vimp.ini had before the map key was on by default: the client takes it as M (client/mapkey.h), so M is shown.
+fn game_setting(ini: &Ini, key: &str, default: &str) -> String {
+    ini.get("vimp", key).filter(|v| key != "big_map_key" || !v.trim().eq_ignore_ascii_case("none")).unwrap_or_else(|| default.to_string())
+}
+
 fn settings_json(ctx: &Ctx) -> String {
     let mut fields: Vec<String> = SETTINGS.iter().map(|k| format!("{}:{}", jstr(k), jstr(&ctx.get(k).unwrap_or_default()))).collect();
     // The in-game ones, from the client's vimp.ini; null when there is no larp folder yet.
     match game_ini(ctx) {
         Some(path) => {
             let ini = Ini::load(&path);
-            let g: Vec<String> = GAME_SETTINGS.iter().map(|(k, d)| format!("{}:{}", jstr(k), jstr(&ini.get("vimp", k).unwrap_or_else(|| d.to_string())))).collect();
+            let g: Vec<String> = GAME_SETTINGS.iter().map(|(k, d)| format!("{}:{}", jstr(k), jstr(&game_setting(&ini, k, d)))).collect();
             fields.push(format!("\"ingame\":{{{}}}", g.join(",")));
         }
         None => fields.push("\"ingame\":null".into()),
@@ -1022,8 +1028,8 @@ fn settings_json(ctx: &Ctx) -> String {
 
 /// The client's settings the in-game menu (F2) has too, with the client's defaults (chat, the player list, name
 /// tags and blips are not here: the server's resources decide them). The launcher writes them
-/// to larp\mods\vimp.ini, and a running game picks the change up within a second.
-const GAME_SETTINGS: [(&str, &str); 35] = [
+/// to the client's vimp.ini, and a running game picks the change up within a second.
+const GAME_SETTINGS: [(&str, &str); 30] = [
     ("debug", "0"),
     ("tag_range", "150"),
     ("ui_scale", "1"),
@@ -1042,7 +1048,7 @@ const GAME_SETTINGS: [(&str, &str); 35] = [
     ("debug_key", "F11"),
     ("scoreboard_key", "F4"),
     ("map_key", "DOWN"),
-    ("big_map_key", "none"),
+    ("big_map_key", "M"),
     ("weapon_pickup_key", "E"),
     ("weapon_drop_key", "none"),
     ("passenger_key", "G"),
@@ -1056,19 +1062,12 @@ const GAME_SETTINGS: [(&str, &str); 35] = [
     ("trace_legacy_log", "1"),
     ("trace_csv", ""),
     // Advanced: the most car copies of other players made at once (client/vimp.cpp).
-    ("car_copies_max", "96"),
-    // Advanced: tuning of how the copies of other players are ordered and told apart (client/vimp.cpp).
-    ("stand_heading_deg", "6"),
-    ("jump_turn_pause_ms", "300"),
-    ("order_budget", "16"),
-    ("jump_vz_air", "1.2"),
-    // Advanced: how far the head must drop below standing to confirm a crouch (client/crouch.h).
-    ("duck_drop_m", "0.28"),
+    ("car_copies_max", "256"),
 ];
 
-/// The client's vimp.ini: in the mods folder of the game layer the launcher plays with.
+/// The client's vimp.ini (clientdata.rs); None while there is no game layer to play with.
 fn game_ini(ctx: &Ctx) -> Option<std::path::PathBuf> {
-    ctx.runtime(None, None).ok().map(|rt| rt.mods.join("vimp.ini"))
+    ctx.runtime(None, None).ok().map(|rt| crate::clientdata::current_ini(&rt))
 }
 
 /// Checks one in-game setting; the value as it goes in vimp.ini.
@@ -1099,19 +1098,14 @@ fn check_game_setting(key: &str, value: &str) -> Result<String, String> {
         // Windows' endpoint ids ("{0.0.1.00000000}.{guid}"); "" is the default device.
         "voice_input_device" | "voice_output_device" if v.len() <= 300 && !v.chars().any(|c| c.is_control() || c == '[' || c == ']') => Ok(v.to_string()),
         "voice_input_device" | "voice_output_device" => Err(format!("{key}: not a device id")),
-        "stand_heading_deg" => range(0.0, 45.0),
-        "jump_turn_pause_ms" => range(0.0, 2000.0),
-        "order_budget" => range(0.0, 256.0),
-        "jump_vz_air" => range(0.5, 10.0),
         // client/vimp.cpp clamps it to 0.10-0.80.
-        "duck_drop_m" => range(0.1, 0.8),
         "chat_lines" if matches!(v.parse::<u32>(), Ok(1..=30)) => Ok(v.to_string()),
         "chat_lines" => Err(format!("chat_lines: {v} is not a number from 1 to 30")),
         "chat_lines_typing" if matches!(v.parse::<u32>(), Ok(1..=40)) => Ok(v.to_string()),
         "chat_lines_typing" => Err(format!("chat_lines_typing: {v} is not a number from 1 to 40")),
         k if k.ends_with("_key") && GAME_SETTINGS.iter().any(|(g, _)| *g == k) => {
             // Only these may be none (no key): the others must have one.
-            let none_ok = matches!(k, "scoreboard_key" | "map_key" | "big_map_key" | "weapon_pickup_key" | "weapon_drop_key" | "passenger_key" | "point_key");
+            let none_ok = matches!(k, "scoreboard_key" | "map_key" | "weapon_pickup_key" | "weapon_drop_key" | "passenger_key" | "point_key");
             key_name(v, none_ok).ok_or_else(|| format!("{key}: {v} is not a key (a letter, a digit, F1-F24, Enter, an arrow, CAPSLOCK or LALT)"))
         }
         _ => Err(format!("unknown setting {key}")),
@@ -1419,9 +1413,11 @@ fn field(json: &str, key: &str) -> Option<String> {
     }
 }
 
-enum UserEvent {
+pub(crate) enum UserEvent {
     Eval(String),
     Win(String),
+    /// Only in the game (ingame.rs): what the game says, its input, and the tick that follows its window.
+    Game(crate::ingame::Ev),
 }
 
 /// The vimp-server this window started.
@@ -1435,7 +1431,7 @@ struct Hosted {
     exit: Option<String>,
 }
 
-struct Host {
+pub(crate) struct Host {
     proxy: EventLoopProxy<UserEvent>,
     refresh: Sender<()>,
     hosted: Mutex<Option<Hosted>>,
@@ -1471,8 +1467,55 @@ struct Host {
     stage: AtomicU8,
     /// Counts the games started: a newer one takes the page's session line from the watch of an older one.
     session_gen: AtomicU64,
+    /// This window's id among the people online (online.rs).
+    online_id: String,
     /// The page's session as last sent (`window.vimp.session`), again when the page loads anew.
     session: Mutex<String>,
+    /// The page is drawn inside a running game (ingame.rs), not in the launcher's window.
+    game: Option<InGame>,
+}
+
+/// What the page has around it when it is drawn in the game.
+struct InGame {
+    /// The server this game is on ("": it was opened without one).
+    server: String,
+    /// The player sees it: the server list is only asked for then.
+    open: AtomicBool,
+}
+
+/// What a message of the page does in the game. There the launcher's program is in use by the game itself, and
+/// nothing may open a window of Windows over it to wait for an answer.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum GameRule {
+    /// As in the launcher's window.
+    Same,
+    /// The game restarts on that server: the game itself does it (`join`).
+    Join,
+    /// Hides the page.
+    Close,
+    /// Only the launcher's window does it: the notice with this key says so.
+    Launcher(&'static str, &'static str),
+    Nothing,
+}
+
+fn game_rule(cmd: &str, msg: &str) -> GameRule {
+    match cmd {
+        "play" | "direct" => GameRule::Join,
+        "win" if field(msg, "what").as_deref() == Some("close") => GameRule::Close,
+        "win" => GameRule::Nothing,
+        "update_install" | "update_resume" | "update_restart" | "version_use" => {
+            GameRule::Launcher("ingame.no.update", "Close the game to change VI:MP's version: the launcher installs it.")
+        }
+        "browse" | "setup_check" | "setup_scan" | "setup_done" => {
+            GameRule::Launcher("ingame.no.browse", "Close the game and do this in the launcher, or type the path here.")
+        }
+        // A server lives as long as the program that started it, and this one ends with the game.
+        "host_stop" => GameRule::Launcher("ingame.no.host", "Start and stop your server in the VI:MP launcher's window. Your settings are saved."),
+        "host_save" if field(msg, "start").as_deref() == Some("true") => {
+            GameRule::Launcher("ingame.no.host", "Start and stop your server in the VI:MP launcher's window. Your settings are saved.")
+        }
+        _ => GameRule::Same,
+    }
 }
 
 /// No game of ours, or one we stopped following.
@@ -1665,8 +1708,22 @@ impl Host {
         ));
     }
 
-    fn on_message(self: &Arc<Self>, msg: &str) {
+    pub(crate) fn on_message(self: &Arc<Self>, msg: &str) {
         let cmd = field(msg, "cmd").unwrap_or_default();
+        if self.game.is_some() {
+            match game_rule(&cmd, msg) {
+                GameRule::Same | GameRule::Join => {}
+                GameRule::Close => return crate::ingame::say("close", &[]),
+                GameRule::Nothing => return,
+                GameRule::Launcher(key, text) => {
+                    if cmd == "host_save" {
+                        // What is in the form is kept: only the start is left to the launcher.
+                        self.on_message(&msg.replace("\"start\":true", "\"start\":false"));
+                    }
+                    return self.notice_key("info", key, &[], text);
+                }
+            }
+        }
         match cmd.as_str() {
             "ready" => {
                 let _ = self.refresh.send(());
@@ -1740,6 +1797,9 @@ impl Host {
                             return self.notice("bad", "无法读取已保存的密码，请重新输入");
                         }
                     }
+                }
+                if self.game.is_some() {
+                    return self.join_from_game(addr, password, label);
                 }
                 self.play(addr, password, label, language);
             }
@@ -2476,23 +2536,40 @@ impl Host {
         // nothing is being installed (`updating` is clear): once a pick is installed this process is the old
         // version, and the pin it would see is the new one's.
         let mut ctx = Ctx::load();
-        crate::drop_stale_pin(&mut ctx);
-        let pin = crate::pinned(&ctx);
-        let mode = update::mode(Ctx::load().get("auto_update"));
+        if self.game.is_none() { crate::drop_stale_pin(&mut ctx); }
+        let mode = update::mode(ctx.get("auto_update"));
         if !manual && mode == "off" {
             return self.set_update("off", &[]);
         }
         self.set_update("checking", &[]);
         let cur = update::current();
-        match update::latest(update::channel(Ctx::load().get("update_channel"))) {
+        let channel=update::channel(ctx.get("update_channel"));
+        let result=update::latest(channel);
+        // A channel or user preference can change while the HTTPS check is in flight.
+        // Never auto-install the old channel/setting's result after the user disabled it.
+        let now=Ctx::load();
+        if update::channel(now.get("update_channel"))!=channel {return;}
+        let mode=update::mode(now.get("auto_update"));
+        if !manual && mode=="off" {
+            *self.release.lock().unwrap()=None;
+            return self.set_update("off",&[]);
+        }
+        let pin=crate::pinned(&now);
+        match result {
             Err(e) => {
+                *self.release.lock().unwrap()=None;
                 self.set_update("error", &[("error", jstr(&e))]);
                 if manual {
-                    self.notice("bad", &format!("Cannot check for updates: {e}"));
+                    self.notice("bad", &format!("无法检查 VI-MP-CN 中文更新：{e}"));
                 }
             }
             // A version picked to stay on: it is said, never installed by itself.
-            Ok(rel) if update::newer(&rel.tag, &cur) && pin.is_some() => {
+            Ok(None) => {
+                *self.release.lock().unwrap()=None;
+                self.set_update("no_release",&[]);
+                if manual {self.notice("info","当前版本保留，暂无可安装的新版本。");}
+            }
+            Ok(Some(rel)) if update::newer(&rel.tag, &cur) && pin.is_some() => {
                 let tag = rel.tag.clone();
                 *self.release.lock().unwrap() = Some(rel);
                 self.set_update("pinned", &[]);
@@ -2503,20 +2580,25 @@ impl Host {
                     );
                 }
             }
-            Ok(rel) if update::newer(&rel.tag, &cur) => {
+            Ok(Some(rel)) if update::newer(&rel.tag, &cur) => {
                 let tag = rel.tag.clone();
                 *self.release.lock().unwrap() = Some(rel);
                 self.set_update("available", &[]);
-                if !manual && mode == "auto" {
-                    self.notice("info", &format!("VI:MP {tag} is out: updating..."));
+                let current=Ctx::load();
+                if self.game.is_none() && !manual && mode=="auto" && update::mode(current.get("auto_update"))=="auto"
+                    && update::channel(current.get("update_channel"))==channel && crate::pinned(&current).is_none() {
+                    self.notice("info", &format!("VI-MP-CN {tag} 已发布，正在更新…"));
                     self.install_update();
                 }
             }
-            Ok(rel) => {
-                *self.release.lock().unwrap() = None;
-                self.set_update("current", &[]);
-                if manual {
-                    self.notice("ok", &format!("VI:MP {cur} is the latest ({} on GitHub).", rel.tag));
+            Ok(Some(rel)) => {
+                *self.release.lock().unwrap()=None;
+                if update::compare(&rel.tag,&cur).is_lt(){
+                    self.set_update("no_release",&[]);
+                    if manual{self.notice("info","当前测试版较新，暂无可用更新。");}
+                }else{
+                    self.set_update("current",&[]);
+                    if manual{self.notice("ok",&format!("VI-MP-CN {cur} 已是最新版（官方中文发布 {}）。",rel.tag));}
                 }
             }
         }
@@ -2686,6 +2768,7 @@ impl Host {
         match result {
             // `updating` stays set: this process is the old version now, and must not check or install again.
             Ok(_) => {
+                crate::hand_back_settings(&Ctx::load());
                 after();
                 self.restart()
             }
@@ -2701,6 +2784,31 @@ impl Host {
                     self.set_update("current", &[]);
                     self.notice("bad", &format!("Could not switch to {}: {e}", rel.tag));
                 }
+            }
+        }
+    }
+
+    /// The Chromium resource pages are shown with, when this version's is not here yet (chromium.rs). Playing does
+    /// not wait for it; an update that starts meanwhile stops it, and the next start goes on from there.
+    fn fetch_chromium(self: &Arc<Self>) {
+        let dir = exe_dir();
+        let off = update::mode(Ctx::load().get("auto_update")) == "off";
+        if off || update::dev_build(&dir) {
+            return;
+        }
+        let Some(wanted) = crate::chromium::missing(&dir).filter(|_| !self.updating.load(Ordering::SeqCst)) else { return };
+        self.notice(
+            "info",
+            &format!(
+                "Downloading Chromium for servers' pages ({:.0} MB, only this once). You can play meanwhile.",
+                wanted.size as f64 / 1e6
+            ),
+        );
+        match crate::chromium::install(&dir, &wanted, |_, _| !self.updating.load(Ordering::SeqCst)) {
+            Ok(()) => self.notice("ok", "Chromium is ready: servers' pages use it from the next time you play."),
+            Err(_) if self.updating.load(Ordering::SeqCst) => {}
+            Err(e) => {
+                self.notice("bad", &format!("Chromium was not installed, so servers' pages keep using WebView2. VI:MP tries again when it opens. {e}"))
             }
         }
     }
@@ -2725,11 +2833,15 @@ impl Host {
             if let Ok(mut p) = me.public.lock() {
                 p.at = Some(Instant::now());
                 match got {
-                    Ok(list) => {
+                    Ok((list, online)) => {
                         p.servers = list;
+                        p.online = online;
                         p.error = None;
                     }
-                    Err(e) => p.error = Some(e),
+                    Err(e) => {
+                        p.online = None;
+                        p.error = Some(e);
+                    }
                 }
             }
             me.public_busy.store(false, Ordering::SeqCst);
@@ -2773,6 +2885,7 @@ impl Host {
             let child = Command::new(std::env::current_exe().unwrap_or_else(|_| exe_dir().join("vimp.exe")))
                 .args(["play", &addr, "--name", &name])
                 .env("VIMP_PRESENCE", if mailbox.is_some() { section.as_str() } else { "" })
+                .env(crate::online::ENV, &me.online_id)
                 .env("VIMP_WINDOW_LANGUAGE", language.unwrap_or_default())
                 .args(password.iter().flat_map(|p| ["--password".to_string(), p.clone()]))
                 .args(known.then_some("--known-server"))
@@ -2812,6 +2925,43 @@ impl Host {
             me.set_session(STAGE_NONE, "", "");
             let _ = me.refresh.send(());
         });
+    }
+
+    /// Connect, in the game: the server's resources are downloaded here, with the game still up, and then the game is
+    /// asked to restart on the server (client/lobby.h). It answers with `join_failed` when it cannot, and closes when it can.
+    fn join_from_game(self: &Arc<Self>, addr: String, password: Option<String>, label: Option<String>) {
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let mut ctx = Ctx::load();
+            let known = played_before(&mut ctx.cfg, &addr);
+            ctx.cfg.set(RECENT, &addr, &now_ms().to_string());
+            let _ = ctx.save();
+            let name = profile_name(&ctx);
+            let mut log = vec![format!("Connecting to {addr}"), format!("Profile: {name}")];
+            me.prefetch(&addr, password.as_deref(), &mut log);
+            log.push("Restarting the game on the server…".into());
+            me.join_progress("Starting game", &format!("Joining {}", label.as_deref().unwrap_or(&addr)), 0.9, &log);
+            let known = if known { "1" } else { "0" };
+            crate::ingame::say("join", &[&addr, label.as_deref().unwrap_or(&addr), &name, known, password.as_deref().unwrap_or("")]);
+        });
+    }
+
+    /// The game could not restart on the server picked.
+    pub(crate) fn join_failed(&self, why: &str) {
+        let on = self.game.as_ref().is_some_and(|g| !g.server.is_empty());
+        self.stage.store(if on { STAGE_INGAME } else { STAGE_NONE }, Ordering::SeqCst);
+        self.notice("bad", why);
+    }
+
+    /// The player opened or closed the page in the game.
+    pub(crate) fn game_open(&self, on: bool) {
+        if let Some(g) = &self.game {
+            g.open.store(on, Ordering::SeqCst);
+        }
+        if !on {
+            *self.mic.lock().unwrap() = None; // a microphone test ends with the page
+        }
+        let _ = self.refresh.send(());
     }
 
     /// Waits for `vimp play` (the child) to end, showing each line it says in the join panel as it says it: the
@@ -2995,13 +3145,19 @@ impl Host {
                     let n = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                     parts.push(diag::Part::new(n, p));
                 }
-                for p in diag::newest(&rt.mods, "", ".log", 6) {
-                    let n = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                    parts.push(diag::Part::new(format!("mods-{n}"), p));
+                // The client's own (clientdata.rs), and in mods the other mods' and an older client's.
+                let data = crate::clientdata::dir(&rt);
+                summary.push_str(&format!("Client's files: {}\n", data.display()));
+                for (from, dir) in [("client", &data), ("mods", &rt.mods)] {
+                    for p in diag::newest(dir, "", ".log", 6) {
+                        let n = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                        parts.push(diag::Part::new(format!("{from}-{n}"), p));
+                    }
                 }
-                parts.push(diag::Part::new("mods-vimp.ini", rt.mods.join("vimp.ini")));
+                let ini = crate::clientdata::current_ini(&rt);
+                parts.push(diag::Part::new("client-vimp.ini", ini.clone()));
                 // The client's log of the last start (vimp.log, or vimp-<name>.log), for why a player saw the prologue.
-                let client = diag::newest(&rt.mods, "vimp", ".log", 8)
+                let client = diag::newest(ini.parent().unwrap_or(&data), "vimp", ".log", 8)
                     .into_iter()
                     .find(|p| {
                         let n = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
@@ -3496,6 +3652,116 @@ fn clipboard(text: &str) -> bool {
 
 // ---- the window ---------------------------------------------------------------------------------
 
+impl Host {
+    fn new(proxy: EventLoopProxy<UserEvent>, refresh: Sender<()>, link: Option<String>, online_id: String, game: Option<InGame>) -> Arc<Host> {
+        Arc::new(Host {
+            proxy,
+            refresh,
+            hosted: Mutex::new(None),
+            mic: Mutex::new(None),
+            update: Mutex::new(String::new()),
+            release: Mutex::new(None),
+            updating: AtomicBool::new(false),
+            versions: Mutex::new(None),
+            public: Mutex::new(masterlist::Public::default()),
+            public_busy: AtomicBool::new(false),
+            public_open: AtomicBool::new(false),
+            refresh_forced: AtomicBool::new(false),
+            // Not in the game: the launcher must be able to update these files while it runs.
+            client_hold: Mutex::new(game.is_none().then(|| crate::client_digest::hold_client_files(&exe_dir()))),
+            hub: Mutex::new(HubCatalog::default()),
+            hub_busy: AtomicBool::new(false),
+            news: Mutex::new(NewsFeed::default()),
+            link: Mutex::new(link),
+            playing: Mutex::new(None),
+            stage: AtomicU8::new(STAGE_NONE),
+            session_gen: AtomicU64::new(0),
+            online_id,
+            session: Mutex::new(String::new()),
+            game,
+        })
+    }
+
+    /// The host of the page drawn in the game (ingame.rs), on `server` ("": none), and its server list.
+    pub(crate) fn in_game(proxy: EventLoopProxy<UserEvent>, server: String) -> Arc<Host> {
+        let (refresh, wake) = channel::<()>();
+        // As the page writes a server's address.
+        let server = if server.is_empty() { server } else { resolve(&server).map(|a| a.to_string()).unwrap_or(server) };
+        let game = InGame { server: server.clone(), open: AtomicBool::new(false) };
+        let host = Host::new(proxy, refresh, None, String::new(), Some(game));
+        if !server.is_empty() {
+            host.stage.store(STAGE_INGAME, Ordering::SeqCst);
+            host.set_session(STAGE_INGAME, &server, "");
+        }
+        host.clone().list_loop(wake, None);
+        host
+    }
+
+    /// The server list, every few seconds or when something changed.
+    fn list_loop(self: Arc<Self>, wake: Receiver<()>, mut updated_from: Option<String>) {
+        let host = self;
+        // VIMP_UI_EVAL: a script run once after the first list, to drive the page in tests.
+        let mut test = std::env::var("VIMP_UI_EVAL").ok();
+        let mut checked = false;
+        let mut last = Measured::default();
+        std::thread::spawn(move || loop {
+            match wake.recv_timeout(Duration::from_secs(4)) {
+                Ok(()) | Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            while wake.try_recv().is_ok() {}
+            // Nobody looks at the page in the game: nobody is asked.
+            if host.game.as_ref().is_some_and(|g| !g.open.load(Ordering::SeqCst)) {
+                continue;
+            }
+            if !checked {
+                checked = true;
+                if host.game.is_none() {
+                    host.check_client();
+                }
+                if let Some(from) = updated_from.take() {
+                    host.notice("ok", &format!("Updated: VI:MP {from} to {}.", update::current()));
+                }
+                let h = host.clone();
+                std::thread::spawn(move || {
+                    h.check_update(false);
+                    if h.game.is_none() {
+                        h.fetch_chromium(); // the launcher's window downloads it, not the game's
+                    }
+                });
+            }
+            host.fetch_public(false);
+            let ctx = Ctx::load();
+            let public_open = host.public_open.load(Ordering::SeqCst);
+            let mut public = host.public.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            const CITY: &str = crate::CITY_SERVER;
+            if public_open && !public.servers.iter().any(|s| s.addr == CITY) {
+                public.servers.push(masterlist::Listed {
+                    addr: CITY.into(), name: "自由城：QQ群263262930".into(),
+                    locked: true, ..Default::default()
+                });
+            }
+            let known = known_servers(&ctx, &public, public_open);
+            // Servers not asked yet (the first list, the masterlist just came, one just added): the list first,
+            // at once, with what is known of them; their ping and the rest a moment later.
+            if known.iter().any(|a| !last.asked.contains(a)) {
+                let state = state_json(&ctx, &host.hosting_json(), &public, public_open, &last);
+                host.eval(format!("window.vimp&&window.vimp.state({state})"));
+            }
+            last = measure(&known, host.refresh_forced.swap(false, Ordering::SeqCst));
+            let state = state_json(&ctx, &host.hosting_json(), &public, public_open, &last);
+            host.eval(format!("window.vimp&&window.vimp.state({state})"));
+            // Again with every state until the page has it: the first ones can come before the page is up.
+            if let Some(server) = host.link.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                host.eval(format!("window.vimp&&window.vimp.link&&window.vimp.link({{addr:{}}})", jstr(&server)));
+            }
+            if let Some(js) = test.take() {
+                host.eval(js);
+            }
+        });
+    }
+}
+
 /// `link`: a server a vimp:// link named (link.rs), shown to the player once the page is up.
 pub fn run(from_explorer: bool, link: Option<String>) -> Result<(), String> {
     if from_explorer {
@@ -3526,30 +3792,10 @@ pub fn run(from_explorer: bool, link: Option<String>) -> Result<(), String> {
         .build(&event_loop)
         .map_err(|e| format!("cannot open the window: {e}"))?;
 
+    let online_id = crate::online::id();
+    crate::online::start(online_id.clone(), || Ctx::load().get("masterlist"));
     let (refresh, wake) = channel::<()>();
-    let host = Arc::new(Host {
-        proxy: proxy.clone(),
-        refresh,
-        hosted: Mutex::new(None),
-        mic: Mutex::new(None),
-        update: Mutex::new(String::new()),
-        release: Mutex::new(None),
-        updating: AtomicBool::new(false),
-        versions: Mutex::new(None),
-        public: Mutex::new(masterlist::Public::default()),
-        public_busy: AtomicBool::new(false),
-        public_open: AtomicBool::new(false),
-        refresh_forced: AtomicBool::new(false),
-        client_hold: Mutex::new(Some(crate::client_digest::hold_client_files(&exe_dir()))),
-        hub: Mutex::new(HubCatalog::default()),
-        hub_busy: AtomicBool::new(false),
-        news: Mutex::new(NewsFeed::default()),
-        link: Mutex::new(link),
-        playing: Mutex::new(None),
-        stage: AtomicU8::new(STAGE_NONE),
-        session_gen: AtomicU64::new(0),
-        session: Mutex::new(String::new()),
-    });
+    let host = Host::new(proxy.clone(), refresh, link, online_id.clone(), None);
 
     // vimp:// opens this copy (link.rs); Settings > Apps shows the version an update put in.
     if !update::dev_build(&exe_dir()) {
@@ -3581,59 +3827,7 @@ pub fn run(from_explorer: bool, link: Option<String>) -> Result<(), String> {
         std::thread::spawn(move || host.discord_loop());
     }
 
-    // The server list, every few seconds or when something changed.
-    {
-        let host = host.clone();
-        // VIMP_UI_EVAL: a script run once after the first list, to drive the page in tests.
-        let mut test = std::env::var("VIMP_UI_EVAL").ok();
-        let mut checked = false;
-        let mut updated_from = updated_from;
-        let mut last = Measured::default();
-        std::thread::spawn(move || loop {
-            match wake.recv_timeout(Duration::from_secs(4)) {
-                Ok(()) | Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return,
-            }
-            while wake.try_recv().is_ok() {}
-            if !checked {
-                checked = true;
-                host.check_client();
-                if let Some(from) = updated_from.take() {
-                    host.notice("ok", &format!("Updated: VI:MP {from} to {}.", update::current()));
-                }
-                let h = host.clone();
-                std::thread::spawn(move || h.check_update(false));
-            }
-            host.fetch_public(false);
-            let ctx = Ctx::load();
-            let public_open = host.public_open.load(Ordering::SeqCst);
-            let mut public = host.public.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            const CITY: &str = "39.105.22.221:7788";
-            if public_open && !public.servers.iter().any(|s| s.addr == CITY) {
-                public.servers.push(masterlist::Listed {
-                    addr: CITY.into(), name: "自由城：QQ群263262930".into(),
-                    locked: true, ..Default::default()
-                });
-            }
-            let known = known_servers(&ctx, &public, public_open);
-            // Servers not asked yet (the first list, the masterlist just came, one just added): the list first,
-            // at once, with what is known of them; their ping and the rest a moment later.
-            if known.iter().any(|a| !last.asked.contains(a)) {
-                let state = state_json(&ctx, &host.hosting_json(), &public, public_open, &last);
-                host.eval(format!("window.vimp&&window.vimp.state({state})"));
-            }
-            last = measure(&known, host.refresh_forced.swap(false, Ordering::SeqCst));
-            let state = state_json(&ctx, &host.hosting_json(), &public, public_open, &last);
-            host.eval(format!("window.vimp&&window.vimp.state({state})"));
-            // Again with every state until the page has it: the first ones can come before the page is up.
-            if let Some(server) = host.link.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-                host.eval(format!("window.vimp&&window.vimp.link&&window.vimp.link({{addr:{}}})", jstr(&server)));
-            }
-            if let Some(js) = test.take() {
-                host.eval(js);
-            }
-        });
-    }
+    host.clone().list_loop(wake, updated_from);
 
     let data = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("ViMP").join("webview"));
     let mut web = WebContext::new(data);
@@ -3707,6 +3901,24 @@ mod tests {
         // No guard was ever seen (Windows refused it): two minutes of doubt, then the line goes.
         assert_eq!(watch_step(STAGE_STARTING, s(60), false, false), Watch::Stay);
         assert_eq!(watch_step(STAGE_STARTING, s(121), false, false), Watch::Closed);
+    }
+
+    #[test]
+    fn what_the_page_can_do_in_the_game() {
+        let rule = |m: &str| game_rule(&field(m, "cmd").unwrap(), m);
+        assert_eq!(rule(r#"{"cmd":"play","id":"127.0.0.1:7788"}"#), GameRule::Join);
+        assert_eq!(rule(r#"{"cmd":"direct","addr":"127.0.0.1:7788"}"#), GameRule::Join);
+        assert_eq!(rule(r#"{"cmd":"win","what":"close"}"#), GameRule::Close);
+        assert_eq!(rule(r#"{"cmd":"win","what":"max"}"#), GameRule::Nothing);
+        // The game has these files open: only the launcher's window changes them.
+        for cmd in ["update_install", "update_resume", "update_restart", "version_use", "browse", "setup_done", "host_stop"] {
+            assert!(matches!(rule(&format!(r#"{{"cmd":"{cmd}"}}"#)), GameRule::Launcher(..)), "{cmd}");
+        }
+        assert!(matches!(rule(r#"{"cmd":"host_save","start":true}"#), GameRule::Launcher(..)));
+        assert_eq!(rule(r#"{"cmd":"host_save","start":false}"#), GameRule::Same);
+        for cmd in ["ready", "settings", "fav", "manual", "update_check", "hub_install", "refresh"] {
+            assert_eq!(rule(&format!(r#"{{"cmd":"{cmd}"}}"#)), GameRule::Same, "{cmd}");
+        }
     }
 
     #[test]
@@ -3964,18 +4176,6 @@ mod tests {
         assert!(check_game_setting("trace_level", "all").is_err());
         assert_eq!(check_game_setting("trace_snapshot_hz", "5"), Ok("5".into()));
         assert!(check_game_setting("trace_snapshot_hz", "50").is_err());
-        assert!(check_game_setting("stand_heading_deg", "6").is_ok());
-        assert!(check_game_setting("stand_heading_deg", "9999").is_err());
-        assert!(check_game_setting("jump_turn_pause_ms", "300").is_ok());
-        assert!(check_game_setting("jump_turn_pause_ms", "9999").is_err());
-        assert!(check_game_setting("order_budget", "16").is_ok());
-        assert!(check_game_setting("order_budget", "999").is_err());
-        assert!(check_game_setting("jump_vz_air", "1.2").is_ok());
-        assert!(check_game_setting("jump_vz_air", "50").is_err());
-        assert!(check_game_setting("jump_vz_air", "0.1").is_err());
-        assert!(check_game_setting("duck_drop_m", "0.28").is_ok());
-        assert!(check_game_setting("duck_drop_m", "0.05").is_err());
-        assert!(check_game_setting("duck_drop_m", "1").is_err());
         assert!(GAME_SETTINGS.iter().all(|(k, d)| check_game_setting(k, d).is_ok()));
         assert_eq!(check_game_setting("chat_lines", "7"), Ok("7".into()));
         assert!(check_game_setting("chat_lines", "0").is_err());
@@ -3990,6 +4190,15 @@ mod tests {
         assert_eq!(check_game_setting("voice_key", "CapsLock"), Ok("CAPSLOCK".into()));
         assert_eq!(check_game_setting("map_key", "none"), Ok("none".into()));
         assert_eq!(check_game_setting("map_key", "down"), Ok("DOWN".into()));
+        assert!(check_game_setting("big_map_key", "none").is_err(), "a server decides whether M is free");
+        let mut ini = Ini::default();
+        assert_eq!(game_setting(&ini, "big_map_key", "M"), "M");
+        ini.set("vimp", "big_map_key", "none");
+        assert_eq!(game_setting(&ini, "big_map_key", "M"), "M");
+        ini.set("vimp", "big_map_key", "K");
+        assert_eq!(game_setting(&ini, "big_map_key", "M"), "K");
+        ini.set("vimp", "map_key", "none");
+        assert_eq!(game_setting(&ini, "map_key", "DOWN"), "none");
         assert!(check_game_setting("point_key", "Space").is_err());
         assert!(check_game_setting("phone_key", "T").is_err(), "not a setting the launcher has");
     }

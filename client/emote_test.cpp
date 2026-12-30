@@ -35,9 +35,32 @@ struct Game {
 
 int main() {
     const Clip c{0x01020304, 5, 6, 0x0100};
-    CHECK((write(c) == std::vector<uint8_t>{4, 3, 2, 1, 5, 0, 0, 0, 6, 0, 0, 0, 0, 1, 0, 0}));  // as proto's emote()
+    CHECK((write(c) == std::vector<uint8_t>{4, 3, 2, 1, 5, 0, 0, 0, 6, 0, 0, 0, 0, 1, 0, 0, 1, 25, 25, 0, 0, 0, 0}));
     Clip r;
     CHECK(read(write(c), r) && r == c && read({}, r) && !r.any() && !read({1, 2, 3}, r) && write(Clip{}).empty());
+
+    // The first 16 bytes are proto's emote(), all an older client sends: repeated, as it always was here.
+    CHECK(read({4, 3, 2, 1, 5, 0, 0, 0, 6, 0, 0, 0, 0, 1, 0, 0}, r) && r == c && r.flags == kLoop);
+    Clip up = c;
+    up.flags = kUpper | kHold, up.in = 12, up.out = 50, up.len = 70000;
+    CHECK(read(write(up), r) && r == up && r.upper() && !r.ends() && r != c);
+
+    // How long a clip of 2.5 s is, from where our ped is in it: told after 0.4, 6 and 60 s, each time finer.
+    {
+        Mine l;
+        l.start(c, 0);
+        int told = 0;
+        uint32_t was = 0;
+        for (uint64_t t = 100; t < 70000; t += 100) {
+            l.phase(static_cast<float>((t + 8) % 2500) / 2500.0f, t);
+            if (l.now.len != was) ++told, was = l.now.len;
+            CHECK(l.now.any() && (t < 700 || (was > 2400 && was < 2600)));
+        }
+        CHECK(told >= 1 && told <= 3 && was >= 2498 && was <= 2502 && l.now.same(c));
+        l.start(c, 80000);
+        for (uint64_t t = 80100; t < 90000; t += 100) l.phase(0.999f, t);  // held on its last frame: says nothing
+        CHECK(l.now.len == 0);
+    }
 
     // Ours: begun a little later, over once the game no longer plays it.
     Mine m;
@@ -110,6 +133,38 @@ int main() {
     e.t.heard({1, 9, 1000, 0});
     for (int i = 0; i < 300; ++i) e.endsAt = 0, e.run(20);
     CHECK(e.plays == 1 + kAgain && e.overs == 1 && !e.t.on);
+
+    // Its length becomes known: nothing starts over. Who comes later begins where its player has it.
+    Game h;
+    Clip loop{1, 2, 1000, 0};
+    h.t.heard(loop);
+    h.run(1000);
+    loop.len = 4000;
+    h.t.heard(loop);
+    h.run(1000);
+    CHECK(h.plays == 1 && h.stops == 0 && h.t.on && h.t.from == 0);
+    h.in.ped = 2, h.endsAt = 0;
+    h.run(3000);
+    CHECK(h.plays == 2 && h.t.from > 0.45f && h.t.from < 0.56f);
+    // One that ends by itself is not played again when it has, its length known or not.
+    for (const uint32_t len : {0u, 2000u}) {
+        Game k;
+        Clip once{1, 2, 1000, 0};
+        once.flags = 0, once.len = len;
+        k.t.heard(once);
+        k.run(2000);
+        k.endsAt = 0;
+        k.run(3000);
+        CHECK(k.plays == 1 && k.overs == 1 && !k.t.on);
+    }
+    // One that keeps its last frame: who comes later sees that frame.
+    Game n;
+    n.now = 9000;
+    Clip hold{1, 2, 1000, 0};
+    hold.flags = kHold, hold.len = 2000;
+    n.t.heard(hold);
+    n.run(1000);
+    CHECK(n.plays == 1 && n.t.from > 0.99f && n.t.on);
 
     // A dictionary this game does not have is never asked for; one that never loads is given up.
     Game f;

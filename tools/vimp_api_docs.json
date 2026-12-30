@@ -228,6 +228,98 @@
       "example": "exports('doWork', function()\n    print('called by:', GetInvokingResource() or 'self')\nend)"
     },
     {
+      "name": "RegisterServerCallback",
+      "category": "Events",
+      "side": "server",
+      "origin": "vimp",
+      "params": [
+        {"name": "name", "type": "string", "desc": "Callback name in this resource, 1 to 128 bytes."},
+        {"name": "fn", "type": "function", "desc": "Handler receiving (playerId, ...). May yield and return multiple values."}
+      ],
+      "returns": [],
+      "summary": "Registers a Lua callback that the client can call in this resource.",
+      "notes": "Validate all input on the server.",
+      "example": "RegisterServerCallback('ready', function(playerId, ...) return true end)"
+    },
+    {
+      "name": "TriggerClientCallback",
+      "category": "Events",
+      "side": "server",
+      "origin": "vimp",
+      "params": [
+        {"name": "name", "type": "string|VimpCallbackOptions", "desc": "Callback name in this resource (1 to 128 bytes) or a table with name and optional timeout and cooldown in milliseconds."},
+        {"name": "target", "type": "integer|string", "desc": "One connected player ID. Broadcasting is not supported."},
+        {"name": "fn", "type": "function", "desc": "Receives the returned values or nil and an error code."},
+        {"name": "...", "type": "any", "optional": true, "desc": "MessagePack arguments."}
+      ],
+      "returns": [],
+      "summary": "Calls a client Lua callback and passes the result to fn. Timeout and cooldown are optional.",
+      "notes": "Timeout accepts 1 to 2147483647 ms and defaults to vimp_callback_timeout_ms or 5000 ms. A positive cooldown (up to 2147483647 ms) limits calls locally per resource, callback name and peer. While it is active, another call with a positive cooldown calls fn(nil, 'cooldown') without sending a request. Omit cooldown or set it to 0 to bypass it. Both durations must be integers.",
+      "example": "TriggerClientCallback('ready', source, function(ready, err) print(ready, err) end)"
+    },
+    {
+      "name": "TriggerClientCallbackAwait",
+      "category": "Events",
+      "side": "server",
+      "origin": "vimp",
+      "params": [
+        {"name": "name", "type": "string|VimpCallbackOptions", "desc": "Callback name in this resource (1 to 128 bytes) or a table with name and optional timeout and cooldown in milliseconds."},
+        {"name": "target", "type": "integer|string", "desc": "One connected player ID. Broadcasting is not supported."},
+        {"name": "...", "type": "any", "optional": true, "desc": "MessagePack arguments."}
+      ],
+      "returns": [
+        {"name": "result", "type": "any", "desc": "Returned values, or nil and an error code."}
+      ],
+      "summary": "Calls a client Lua callback with optional timeout and cooldown, waiting in the current coroutine.",
+      "notes": "Timeout accepts 1 to 2147483647 ms and defaults to vimp_callback_timeout_ms or 5000 ms. A positive cooldown (up to 2147483647 ms) limits calls locally per resource, callback name and peer. While it is active, another call with a positive cooldown returns nil, 'cooldown' without sending a request. Omit cooldown or set it to 0 to bypass it. Both durations must be integers.",
+      "example": "local ready, err = TriggerClientCallbackAwait({ name = 'ready', timeout = 1500, cooldown = 300 }, source)"
+    },
+    {
+      "name": "RegisterClientCallback",
+      "category": "Events",
+      "side": "client",
+      "origin": "vimp",
+      "params": [
+        {"name": "name", "type": "string", "desc": "Callback name in this resource, 1 to 128 bytes."},
+        {"name": "fn", "type": "function", "desc": "Handler receiving (...). May yield and return multiple values."}
+      ],
+      "returns": [],
+      "summary": "Registers a Lua callback that the server can call in this resource.",
+      "notes": "The server must treat client results as untrusted.",
+      "example": "RegisterClientCallback('ready', function(...) return true end)"
+    },
+    {
+      "name": "TriggerServerCallback",
+      "category": "Events",
+      "side": "client",
+      "origin": "vimp",
+      "params": [
+        {"name": "name", "type": "string|VimpCallbackOptions", "desc": "Callback name in this resource (1 to 128 bytes) or a table with name and optional timeout and cooldown in milliseconds."},
+        {"name": "fn", "type": "function", "desc": "Receives the returned values or nil and an error code."},
+        {"name": "...", "type": "any", "optional": true, "desc": "MessagePack arguments."}
+      ],
+      "returns": [],
+      "summary": "Calls a server Lua callback and passes the result to fn. Timeout and cooldown are optional.",
+      "notes": "Timeout accepts 1 to 2147483647 ms and defaults to vimp_callback_timeout_ms or 5000 ms. A positive cooldown (up to 2147483647 ms) limits calls locally per resource, callback name and peer. While it is active, another call with a positive cooldown calls fn(nil, 'cooldown') without sending a request. Omit cooldown or set it to 0 to bypass it. Both durations must be integers.",
+      "example": "TriggerServerCallback('ready', function(ready, err) print(ready, err) end)"
+    },
+    {
+      "name": "TriggerServerCallbackAwait",
+      "category": "Events",
+      "side": "client",
+      "origin": "vimp",
+      "params": [
+        {"name": "name", "type": "string|VimpCallbackOptions", "desc": "Callback name in this resource (1 to 128 bytes) or a table with name and optional timeout and cooldown in milliseconds."},
+        {"name": "...", "type": "any", "optional": true, "desc": "MessagePack arguments."}
+      ],
+      "returns": [
+        {"name": "result", "type": "any", "desc": "Returned values, or nil and an error code."}
+      ],
+      "summary": "Calls a server Lua callback with optional timeout and cooldown, waiting in the current coroutine.",
+      "notes": "Timeout accepts 1 to 2147483647 ms and defaults to vimp_callback_timeout_ms or 5000 ms. A positive cooldown (up to 2147483647 ms) limits calls locally per resource, callback name and peer. While it is active, another call with a positive cooldown returns nil, 'cooldown' without sending a request. Omit cooldown or set it to 0 to bypass it. Both durations must be integers.",
+      "example": "local ready, err = TriggerServerCallbackAwait({ name = 'ready', timeout = 1500, cooldown = 300 })"
+    },
+    {
       "name": "TriggerClientEvent",
       "category": "Events",
       "side": "server",
@@ -1340,6 +1432,175 @@
       "example": "SetEntityDistanceCullingRadius(vehNetId, 800.0)"
     },
     {
+      "name": "GetPlayerWantedLevel",
+      "category": "Players & Identity",
+      "side": "server",
+      "origin": "fivem",
+      "params": [
+        {"name": "player", "type": "integer", "desc": "Server player ID."}
+      ],
+      "returns": [
+        {"name": "stars", "type": "integer", "desc": "0 to 5."}
+      ],
+      "summary": "The wanted stars a player's own game shows them.",
+      "notes": "0 for a client that does not say them (0.3.9 and older).",
+      "example": "print(GetPlayerWantedLevel(source))"
+    },
+    {
+      "name": "SetEntityCoords",
+      "category": "Routing",
+      "side": "server",
+      "origin": "fivem",
+      "params": [
+        {"name": "ped", "type": "integer", "desc": "The player's ped on the server (GetPlayerPed(id)), or a vehicle."},
+        {"name": "x", "type": "number|vector3", "desc": "Metres, or the whole place as a vector3."},
+        {"name": "y", "type": "number", "desc": "Metres."},
+        {"name": "z", "type": "number", "desc": "Metres."}
+      ],
+      "returns": [
+        {"name": "ok", "type": "boolean", "desc": "True once the player's game was told."},
+        {"name": "error", "type": "string", "desc": "Why not."}
+      ],
+      "summary": "Moves a player or a vehicle: the server tells their game, or the vehicle's owner's, which does it.",
+      "notes": "Whoever is in a vehicle moves with it; one the server keeps because no one is near answers false. Not for NPCs. No VimpAllowTeleport is needed. After more than 150 m the player is held still for 1.5 s while the ground loads. An older client does nothing.",
+      "example": "SetEntityCoords(GetPlayerPed(source), 100.0, 200.0, 5.0)"
+    },
+    {
+      "name": "SetEntityHeading",
+      "category": "Routing",
+      "side": "server",
+      "origin": "fivem",
+      "params": [
+        {"name": "ped", "type": "integer", "desc": "The player's ped on the server: GetPlayerPed(id)."},
+        {"name": "heading", "type": "number", "desc": "As in a client script."}
+      ],
+      "returns": [
+        {"name": "ok", "type": "boolean", "desc": "True once the player's game was told."},
+        {"name": "error", "type": "string", "desc": "Why not."}
+      ],
+      "summary": "Turns a player.",
+      "notes": "Players only. An older client does nothing.",
+      "example": "SetEntityHeading(GetPlayerPed(source), 0.0)"
+    },
+    {
+      "name": "FreezeEntityPosition",
+      "category": "Routing",
+      "side": "server",
+      "origin": "fivem",
+      "params": [
+        {"name": "ped", "type": "integer", "desc": "The player's ped on the server: GetPlayerPed(id)."},
+        {"name": "on", "type": "boolean", "desc": "True holds the player still, false lets it move."}
+      ],
+      "returns": [
+        {"name": "ok", "type": "boolean", "desc": "True once the player's game was told."},
+        {"name": "error", "type": "string", "desc": "Why not."}
+      ],
+      "summary": "Holds a player still until told otherwise.",
+      "notes": "Players only. It lasts over a change of body and ends when the player leaves the server. An older client does nothing.",
+      "example": "FreezeEntityPosition(GetPlayerPed(source), true)"
+    },
+    {
+      "name": "SetPlayerWantedLevel",
+      "category": "Routing",
+      "side": "server",
+      "origin": "fivem",
+      "params": [
+        {"name": "player", "type": "integer", "desc": "Server player ID."},
+        {"name": "level", "type": "integer", "desc": "0 to 5 stars."}
+      ],
+      "returns": [
+        {"name": "ok", "type": "boolean", "desc": "True once the player's game was told."},
+        {"name": "error", "type": "string", "desc": "Why not."}
+      ],
+      "summary": "Gives a player that many wanted stars.",
+      "notes": "Going down clears them first. The game may change them again. An older client does nothing.",
+      "example": "SetPlayerWantedLevel(source, 2)"
+    },
+    {
+      "name": "ClearPlayerWantedLevel",
+      "category": "Routing",
+      "side": "server",
+      "origin": "fivem",
+      "params": [
+        {"name": "player", "type": "integer", "desc": "Server player ID."}
+      ],
+      "returns": [
+        {"name": "ok", "type": "boolean", "desc": "True once the player's game was told."},
+        {"name": "error", "type": "string", "desc": "Why not."}
+      ],
+      "summary": "Takes a player's wanted stars away.",
+      "notes": "The same as SetPlayerWantedLevel(player, 0).",
+      "example": "ClearPlayerWantedLevel(source)"
+    },
+    {
+      "name": "GiveWeaponToPed",
+      "category": "Routing",
+      "side": "server",
+      "origin": "fivem",
+      "params": [
+        {"name": "ped", "type": "integer", "desc": "The player's ped on the server: GetPlayerPed(id)."},
+        {"name": "weapon", "type": "string|integer", "desc": "A WEAPONSPEC_* name or its hash."},
+        {"name": "ammo", "type": "integer", "desc": "Rounds, 0 to 9999 (default 120).", "optional": true}
+      ],
+      "returns": [
+        {"name": "ok", "type": "boolean", "desc": "True once the player's game was told."},
+        {"name": "error", "type": "string", "desc": "Why not."}
+      ],
+      "summary": "Gives a player a weapon.",
+      "notes": "It waits up to a minute for a player who is still joining. An older client does nothing.",
+      "example": "GiveWeaponToPed(GetPlayerPed(source), weapon, 60)"
+    },
+    {
+      "name": "RemoveWeaponFromPed",
+      "category": "Routing",
+      "side": "server",
+      "origin": "fivem",
+      "params": [
+        {"name": "ped", "type": "integer", "desc": "The player's ped on the server: GetPlayerPed(id)."},
+        {"name": "weapon", "type": "string|integer", "desc": "A WEAPONSPEC_* name or its hash."}
+      ],
+      "returns": [
+        {"name": "ok", "type": "boolean", "desc": "True once the player's game was told."},
+        {"name": "error", "type": "string", "desc": "Why not."}
+      ],
+      "summary": "Takes a weapon from a player.",
+      "notes": "The game keeps the ones that came with the save. An older client does nothing.",
+      "example": "RemoveWeaponFromPed(GetPlayerPed(source), weapon)"
+    },
+    {
+      "name": "RemoveAllPedWeapons",
+      "category": "Routing",
+      "side": "server",
+      "origin": "fivem",
+      "params": [
+        {"name": "ped", "type": "integer", "desc": "The player's ped on the server: GetPlayerPed(id)."}
+      ],
+      "returns": [
+        {"name": "ok", "type": "boolean", "desc": "True once the player's game was told."},
+        {"name": "error", "type": "string", "desc": "Why not."}
+      ],
+      "summary": "Takes every weapon from a player.",
+      "notes": "The game keeps the ones that came with the save. An older client does nothing.",
+      "example": "RemoveAllPedWeapons(GetPlayerPed(source))"
+    },
+    {
+      "name": "SetPedArmour",
+      "category": "Routing",
+      "side": "server",
+      "origin": "fivem",
+      "params": [
+        {"name": "ped", "type": "integer", "desc": "The player's ped on the server: GetPlayerPed(id)."},
+        {"name": "amount", "type": "integer", "desc": "0 to 100."}
+      ],
+      "returns": [
+        {"name": "ok", "type": "boolean", "desc": "True once the player's game was told."},
+        {"name": "error", "type": "string", "desc": "Why not."}
+      ],
+      "summary": "Sets the armour on each piece of body armour a player wears.",
+      "notes": "A player who wears none gets none. An older client does nothing.",
+      "example": "SetPedArmour(GetPlayerPed(source), 100)"
+    },
+    {
       "name": "SetPlayerRoutingBucket",
       "category": "Routing",
       "side": "server",
@@ -1704,6 +1965,33 @@
       "example": "RegisterNuiCallbackType('buy')\nAddEventHandler('__cfx_nui:buy', function(data, cb) cb({ ok = true }) end)"
     },
     {
+      "name": "RegisterRawNuiCallback",
+      "category": "NUI",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "name", "type": "string", "desc": "Callback type or first path segment."},
+        {"name": "cb", "type": "function", "desc": "Handler called with the raw request and a response callback."}
+      ],
+      "returns": [],
+      "summary": "Registers a raw NUI HTTP callback.",
+      "notes": "The request includes method, path with query, headers, rawHeaders, body bytes and optional resource. Reply with a table containing optional status, headers and body. Requires an updated NUI helper.",
+      "example": "RegisterRawNuiCallback('api', function(req, cb)\n    cb({ status = 200, headers = { ['content-type'] = 'text/plain' }, body = req.body })\nend)"
+    },
+    {
+      "name": "UnregisterRawNuiCallback",
+      "category": "NUI",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "name", "type": "string", "desc": "Callback type to remove."}
+      ],
+      "returns": [],
+      "summary": "Removes every NUI callback registered for a type.",
+      "notes": "This also removes normal callbacks and callback types under the same name.",
+      "example": "UnregisterRawNuiCallback('api')"
+    },
+    {
       "name": "SetDiscordAppId",
       "category": "Discord",
       "side": "client",
@@ -1812,6 +2100,19 @@
       "example": "SetNuiFocus(true, true)"
     },
     {
+      "name": "SetNuiZindex",
+      "category": "NUI",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "index", "type": "integer", "desc": "Signed 32-bit drawing layer."}
+      ],
+      "returns": [],
+      "summary": "Sets the calling resource's NUI drawing layer without changing input focus.",
+      "notes": "Higher layers draw above lower ones; unset pages use layer 0 and ties follow creation order. While no page has an explicit layer, the focused page draws on top. The layer is cleared when the resource stops. Guard the function on older clients.",
+      "example": "if SetNuiZindex then SetNuiZindex(10) end"
+    },
+    {
       "name": "SetNuiFocusKeepInput",
       "category": "NUI",
       "side": "client",
@@ -1915,7 +2216,7 @@
         {"name": "reason", "type": "string|nil", "desc": "Failure reason ('unknown weapon', 'refused', 'not allowed') when ok is false."}
       ],
       "summary": "Adds a GTA VI weapon item to the local player's inventory.",
-      "notes": "GTA VI stores weapons as inventory items rather than GTA V weapon hashes. Remote players see the weapon once drawn.",
+      "notes": "GTA VI stores weapons as inventory items rather than GTA V weapon hashes. Remote players see the weapon once drawn. Refused with rounds, it is asked again with no ammo, for an item that has none. It also gives the game's car tools, 'tool_slim_jim' and 'tool_key_cloner', one per call: the game then offers its own way into a locked car, with its minigame (game build 1.0.2.1).",
       "example": "local ok, err = GiveWeaponToPed(PlayerPedId(), 'WEAPONSPEC_PISTOL', 120)"
     },
     {
@@ -1934,6 +2235,23 @@
       "summary": "Takes a GTA VI weapon item out of the local player's inventory.",
       "notes": "Every item of that weapon goes: it leaves the weapon wheel and the hand, and can be given again later with GiveWeaponToPed. Weapons a resource gave are removed; the game keeps the ones that came with the save, so check with HasPedGotWeapon. Removed by the item's GUID with _REMOVE_WEAPON_FROM_PED_BY_GUID.",
       "example": "local ok, err = RemoveWeaponFromPed(PlayerPedId(), 'WEAPONSPEC_PISTOL_CIVILIAN_DEFAULT')"
+    },
+    {
+      "name": "DrawPedWeapon",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "vimp",
+      "params": [
+        {"name": "ped", "type": "integer", "desc": "Must be the local player's ped (PlayerPedId())."},
+        {"name": "weapon", "type": "string|integer", "desc": "GTA VI inventory weapon item name ('WEAPONSPEC_...') or its joaat hash."}
+      ],
+      "returns": [
+        {"name": "ok", "type": "boolean", "desc": "True once the game was asked to put the weapon in the hand, false on failure."},
+        {"name": "reason", "type": "string|nil", "desc": "Failure reason ('not carried', 'refused', 'not allowed') when ok is false."}
+      ],
+      "summary": "Puts a weapon the local player carries in the hand, by the inventory item itself.",
+      "notes": "For an item that is in the inventory but on no place of the body, for which SetCurrentPedWeapon does nothing. True means the game was asked: read GetCurrentPedWeapon a moment later. With several items of the weapon each call starts at the next one. Not defined in older clients.",
+      "example": "local ok, err = DrawPedWeapon(PlayerPedId(), 'WEAPONSPEC_SPORTS_FISHINGROD_DEFAULT')"
     },
     {
       "name": "RemoveAllPedWeapons",
@@ -2122,6 +2440,20 @@
       "example": "local st = GetPlayerOutfitRefsState()"
     },
     {
+      "name": "RebuildPlayerOutfit",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "vimp",
+      "params": [],
+      "returns": [
+        {"name": "started", "type": "boolean", "desc": "True once the game started the build."},
+        {"name": "reason", "type": "string", "desc": "Why not, when false."}
+      ],
+      "summary": "VI:MP extension: builds what the local player wears again as a whole.",
+      "notes": "For pieces put on one by one with SetPlayerOutfitPiece(): a hair colour on an NPC model shows only after the build. Once a second at most ('busy' before that, or while a piece is loading). Not defined in older clients.",
+      "example": "if SetPlayerOutfitPiece(0x88F3B695) then\n    Wait(1000)\n    if RebuildPlayerOutfit then RebuildPlayerOutfit() end\nend"
+    },
+    {
       "name": "SetPlayerOutfit",
       "category": "Game Helpers",
       "side": "client",
@@ -2230,6 +2562,421 @@
       "summary": "VI:MP extension: returns the MetaPed outfit items currently worn by the local player.",
       "notes": "Updated once per second; returns an empty table before the first read.",
       "example": "for _, item in ipairs(GetPlayerOutfit()) do\n    print(('0x%X cat=%d var=%d'):format(item.hash, item.category, item.variant))\nend"
+    },
+    {
+      "name": "CreateColshapeCircle",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "x", "type": "number", "units": "meters", "desc": "World X coordinate."},
+        {"name": "y", "type": "number", "units": "meters", "desc": "World Y coordinate."},
+        {"name": "radius", "type": "number", "units": "meters", "desc": "Radius."}
+      ],
+      "returns": [
+        {"name": "shape", "type": "integer", "desc": "Colshape id, or -1 when the zone cannot be made."}
+      ],
+      "summary": "Creates a flat circular zone.",
+      "notes": "Any height is inside. It goes with the resource that made it. onColshapeEnter and onColshapeExit tell when an entity enters or leaves.",
+      "example": "local zone = CreateColshapeCircle(215.0, -810.0, 6.0)"
+    },
+    {
+      "name": "CreateColshapeSphere",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "x", "type": "number", "units": "meters", "desc": "World X coordinate."},
+        {"name": "y", "type": "number", "units": "meters", "desc": "World Y coordinate."},
+        {"name": "z", "type": "number", "units": "meters", "desc": "World Z coordinate."},
+        {"name": "radius", "type": "number", "units": "meters", "desc": "Radius."}
+      ],
+      "returns": [
+        {"name": "shape", "type": "integer", "desc": "Colshape id, or -1 when the zone cannot be made."}
+      ],
+      "summary": "Creates a spherical zone.",
+      "notes": "It goes with the resource that made it. onColshapeEnter and onColshapeExit tell when an entity enters or leaves.",
+      "example": "local zone = CreateColshapeSphere(215.0, -810.0, 30.0, 6.0)"
+    },
+    {
+      "name": "CreateColshapeCylinder",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "x", "type": "number", "units": "meters", "desc": "World X coordinate."},
+        {"name": "y", "type": "number", "units": "meters", "desc": "World Y coordinate."},
+        {"name": "z", "type": "number", "units": "meters", "desc": "Middle of the height."},
+        {"name": "radius", "type": "number", "units": "meters", "desc": "Radius."},
+        {"name": "height", "type": "number", "units": "meters", "desc": "Whole height."}
+      ],
+      "returns": [
+        {"name": "shape", "type": "integer", "desc": "Colshape id, or -1 when the zone cannot be made."}
+      ],
+      "summary": "Creates a cylindrical zone.",
+      "notes": "It goes with the resource that made it. onColshapeEnter and onColshapeExit tell when an entity enters or leaves.",
+      "example": "local zone = CreateColshapeCylinder(215.0, -810.0, 30.0, 6.0, 4.0)"
+    },
+    {
+      "name": "CreateColshapeCuboid",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "x", "type": "number", "units": "meters", "desc": "World X coordinate."},
+        {"name": "y", "type": "number", "units": "meters", "desc": "World Y coordinate."},
+        {"name": "z", "type": "number", "units": "meters", "desc": "Middle of the height."},
+        {"name": "width", "type": "number", "units": "meters", "desc": "Whole size along x."},
+        {"name": "depth", "type": "number", "units": "meters", "desc": "Whole size along y."},
+        {"name": "height", "type": "number", "units": "meters", "desc": "Whole height."}
+      ],
+      "returns": [
+        {"name": "shape", "type": "integer", "desc": "Colshape id, or -1 when the zone cannot be made."}
+      ],
+      "summary": "Creates a box zone that is not turned.",
+      "notes": "The coordinates are its middle. It goes with the resource that made it. onColshapeEnter and onColshapeExit tell when an entity enters or leaves.",
+      "example": "local zone = CreateColshapeCuboid(215.0, -810.0, 30.0, 10.0, 6.0, 4.0)"
+    },
+    {
+      "name": "CreateColshapeRectangle",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "x", "type": "number", "units": "meters", "desc": "World X coordinate."},
+        {"name": "y", "type": "number", "units": "meters", "desc": "World Y coordinate."},
+        {"name": "z", "type": "number", "units": "meters", "desc": "Kept, but any height is inside."},
+        {"name": "width", "type": "number", "units": "meters", "desc": "Whole width."},
+        {"name": "depth", "type": "number", "units": "meters", "desc": "Whole depth, the way an entity with that heading looks."},
+        {"name": "heading", "type": "number", "units": "radians", "desc": "Turned as GetEntityHeading."}
+      ],
+      "returns": [
+        {"name": "shape", "type": "integer", "desc": "Colshape id, or -1 when the zone cannot be made."}
+      ],
+      "summary": "Creates a flat rectangular zone that can be turned.",
+      "notes": "Any height is inside. It goes with the resource that made it. onColshapeEnter and onColshapeExit tell when an entity enters or leaves.",
+      "example": "local zone = CreateColshapeRectangle(215.0, -810.0, 30.0, 10.0, 6.0, 1.57)"
+    },
+    {
+      "name": "CreateColshapePolygon",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "minZ", "type": "number", "units": "meters", "desc": "Lowest height inside."},
+        {"name": "maxZ", "type": "number", "units": "meters", "desc": "Highest height inside."},
+        {"name": "points", "type": "table", "units": "meters", "desc": "Flat list { x1, y1, x2, y2, x3, y3, ... } of 3 points or more."}
+      ],
+      "returns": [
+        {"name": "shape", "type": "integer", "desc": "Colshape id, or -1 when the zone cannot be made."}
+      ],
+      "summary": "Creates a polygonal zone between two heights.",
+      "notes": "It goes with the resource that made it. onColshapeEnter and onColshapeExit tell when an entity enters or leaves.",
+      "example": "local zone = CreateColshapePolygon(28.0, 34.0, { 210.0, -815.0, 220.0, -815.0, 215.0, -805.0 })"
+    },
+    {
+      "name": "IsColshapeCircle",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "shape", "type": "integer", "desc": "Colshape id."}
+      ],
+      "returns": [
+        {"name": "matches", "type": "boolean", "desc": "True when the colshape exists and is a circle."}
+      ],
+      "summary": "Checks whether a colshape is a circle.",
+      "notes": "",
+      "example": "if IsColshapeCircle(zone) then print('circle') end"
+    },
+    {
+      "name": "IsColshapeSphere",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "shape", "type": "integer", "desc": "Colshape id."}
+      ],
+      "returns": [
+        {"name": "matches", "type": "boolean", "desc": "True when the colshape exists and is a sphere."}
+      ],
+      "summary": "Checks whether a colshape is a sphere.",
+      "notes": "",
+      "example": "if IsColshapeSphere(zone) then print('sphere') end"
+    },
+    {
+      "name": "IsColshapeCylinder",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "shape", "type": "integer", "desc": "Colshape id."}
+      ],
+      "returns": [
+        {"name": "matches", "type": "boolean", "desc": "True when the colshape exists and is a cylinder."}
+      ],
+      "summary": "Checks whether a colshape is a cylinder.",
+      "notes": "",
+      "example": "if IsColshapeCylinder(zone) then print('cylinder') end"
+    },
+    {
+      "name": "IsColshapeCuboid",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "shape", "type": "integer", "desc": "Colshape id."}
+      ],
+      "returns": [
+        {"name": "matches", "type": "boolean", "desc": "True when the colshape exists and is a cuboid."}
+      ],
+      "summary": "Checks whether a colshape is a cuboid.",
+      "notes": "",
+      "example": "if IsColshapeCuboid(zone) then print('cuboid') end"
+    },
+    {
+      "name": "IsColshapeRectangle",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "shape", "type": "integer", "desc": "Colshape id."}
+      ],
+      "returns": [
+        {"name": "matches", "type": "boolean", "desc": "True when the colshape exists and is a rectangle."}
+      ],
+      "summary": "Checks whether a colshape is a rectangle.",
+      "notes": "",
+      "example": "if IsColshapeRectangle(zone) then print('rectangle') end"
+    },
+    {
+      "name": "IsColshapePolygon",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "shape", "type": "integer", "desc": "Colshape id."}
+      ],
+      "returns": [
+        {"name": "matches", "type": "boolean", "desc": "True when the colshape exists and is a polygon."}
+      ],
+      "summary": "Checks whether a colshape is a polygon.",
+      "notes": "",
+      "example": "if IsColshapePolygon(zone) then print('polygon') end"
+    },
+    {
+      "name": "GetColshapeCircleData",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "shape", "type": "integer", "desc": "Colshape id."}
+      ],
+      "returns": [
+        {"name": "found", "type": "boolean", "desc": "False alone when there is no circle with that id."},
+        {"name": "x", "type": "number|nil", "units": "meters", "desc": "World X coordinate."},
+        {"name": "y", "type": "number|nil", "units": "meters", "desc": "World Y coordinate."},
+        {"name": "radius", "type": "number|nil", "units": "meters", "desc": "Radius."}
+      ],
+      "summary": "Returns the numbers a circle colshape was made with.",
+      "notes": "",
+      "example": "local found, x, y, radius = GetColshapeCircleData(zone)"
+    },
+    {
+      "name": "GetColshapeSphereData",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "shape", "type": "integer", "desc": "Colshape id."}
+      ],
+      "returns": [
+        {"name": "found", "type": "boolean", "desc": "False alone when there is no sphere with that id."},
+        {"name": "x", "type": "number|nil", "units": "meters", "desc": "World X coordinate."},
+        {"name": "y", "type": "number|nil", "units": "meters", "desc": "World Y coordinate."},
+        {"name": "z", "type": "number|nil", "units": "meters", "desc": "World Z coordinate."},
+        {"name": "radius", "type": "number|nil", "units": "meters", "desc": "Radius."}
+      ],
+      "summary": "Returns the numbers a sphere colshape was made with.",
+      "notes": "",
+      "example": "local found, x, y, z, radius = GetColshapeSphereData(zone)"
+    },
+    {
+      "name": "GetColshapeCylinderData",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "shape", "type": "integer", "desc": "Colshape id."}
+      ],
+      "returns": [
+        {"name": "found", "type": "boolean", "desc": "False alone when there is no cylinder with that id."},
+        {"name": "x", "type": "number|nil", "units": "meters", "desc": "World X coordinate."},
+        {"name": "y", "type": "number|nil", "units": "meters", "desc": "World Y coordinate."},
+        {"name": "z", "type": "number|nil", "units": "meters", "desc": "Middle of the height."},
+        {"name": "radius", "type": "number|nil", "units": "meters", "desc": "Radius."},
+        {"name": "height", "type": "number|nil", "units": "meters", "desc": "Whole height."}
+      ],
+      "summary": "Returns the numbers a cylinder colshape was made with.",
+      "notes": "",
+      "example": "local found, x, y, z, radius, height = GetColshapeCylinderData(zone)"
+    },
+    {
+      "name": "GetColshapeCuboidData",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "shape", "type": "integer", "desc": "Colshape id."}
+      ],
+      "returns": [
+        {"name": "found", "type": "boolean", "desc": "False alone when there is no cuboid with that id."},
+        {"name": "x", "type": "number|nil", "units": "meters", "desc": "World X coordinate."},
+        {"name": "y", "type": "number|nil", "units": "meters", "desc": "World Y coordinate."},
+        {"name": "z", "type": "number|nil", "units": "meters", "desc": "Middle of the height."},
+        {"name": "width", "type": "number|nil", "units": "meters", "desc": "Whole size along x."},
+        {"name": "depth", "type": "number|nil", "units": "meters", "desc": "Whole size along y."},
+        {"name": "height", "type": "number|nil", "units": "meters", "desc": "Whole height."}
+      ],
+      "summary": "Returns the numbers a cuboid colshape was made with.",
+      "notes": "",
+      "example": "local found, x, y, z, width, depth, height = GetColshapeCuboidData(zone)"
+    },
+    {
+      "name": "GetColshapeRectangleData",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "shape", "type": "integer", "desc": "Colshape id."}
+      ],
+      "returns": [
+        {"name": "found", "type": "boolean", "desc": "False alone when there is no rectangle with that id."},
+        {"name": "x", "type": "number|nil", "units": "meters", "desc": "World X coordinate."},
+        {"name": "y", "type": "number|nil", "units": "meters", "desc": "World Y coordinate."},
+        {"name": "z", "type": "number|nil", "units": "meters", "desc": "Kept, but any height is inside."},
+        {"name": "width", "type": "number|nil", "units": "meters", "desc": "Whole width."},
+        {"name": "depth", "type": "number|nil", "units": "meters", "desc": "Whole depth, the way an entity with that heading looks."},
+        {"name": "heading", "type": "number|nil", "units": "radians", "desc": "Turned as GetEntityHeading."}
+      ],
+      "summary": "Returns the numbers a rectangle colshape was made with.",
+      "notes": "",
+      "example": "local found, x, y, z, width, depth, heading = GetColshapeRectangleData(zone)"
+    },
+    {
+      "name": "GetColshapePolygonData",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "shape", "type": "integer", "desc": "Colshape id."}
+      ],
+      "returns": [
+        {"name": "found", "type": "boolean", "desc": "False alone when there is no polygon with that id."},
+        {"name": "minZ", "type": "number|nil", "units": "meters", "desc": "Lowest height inside."},
+        {"name": "maxZ", "type": "number|nil", "units": "meters", "desc": "Highest height inside."}
+      ],
+      "summary": "Returns the numbers a polygon colshape was made with.",
+      "notes": "The points are not returned.",
+      "example": "local found, minZ, maxZ = GetColshapePolygonData(zone)"
+    },
+    {
+      "name": "DeleteColshape",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "shape", "type": "integer", "desc": "Colshape id."}
+      ],
+      "returns": [],
+      "summary": "Deletes a colshape.",
+      "notes": "onColshapeExit does not fire for what was inside.",
+      "example": "DeleteColshape(zone)"
+    },
+    {
+      "name": "DoesColshapeExist",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "shape", "type": "integer", "desc": "Colshape id."}
+      ],
+      "returns": [
+        {"name": "exists", "type": "boolean", "desc": "True when the colshape exists."}
+      ],
+      "summary": "Checks whether a colshape exists.",
+      "notes": "",
+      "example": "if DoesColshapeExist(zone) then DeleteColshape(zone) end"
+    },
+    {
+      "name": "IsPointInsideColshape",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "shape", "type": "integer", "desc": "Colshape id."},
+        {"name": "x", "type": "number|vector3", "units": "meters", "desc": "World X coordinate or a vector3 position."},
+        {"name": "y", "type": "number", "units": "meters", "optional": true, "desc": "World Y coordinate."},
+        {"name": "z", "type": "number", "units": "meters", "optional": true, "desc": "World Z coordinate."}
+      ],
+      "returns": [
+        {"name": "inside", "type": "boolean", "desc": "True when the point is inside."}
+      ],
+      "summary": "Checks whether a position is inside a colshape.",
+      "notes": "Answers at once, whatever entity types the colshape sees.",
+      "example": "local inside = IsPointInsideColshape(zone, vector3(215.0, -810.0, 30.0))"
+    },
+    {
+      "name": "SetColshapeEntityType",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "shape", "type": "integer", "desc": "Colshape id."},
+        {"name": "entityType", "type": "integer", "desc": "11 a player, 6 an NPC, 0 a vehicle of any class. Others up to 13 are kept and match nothing."},
+        {"name": "on", "type": "boolean", "desc": "False leaves the type out."}
+      ],
+      "returns": [],
+      "summary": "Chooses whether a colshape sees an entity type.",
+      "notes": "A new colshape sees every type.",
+      "example": "SetColshapeEntityType(zone, 0, false) -- no vehicles"
+    },
+    {
+      "name": "IsColshapeEntityTypeSet",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "shape", "type": "integer", "desc": "Colshape id."},
+        {"name": "entityType", "type": "integer", "desc": "11 a player, 6 an NPC, 0 a vehicle of any class. Others up to 13 are kept and match nothing."}
+      ],
+      "returns": [
+        {"name": "on", "type": "boolean", "desc": "True when the colshape sees that type."}
+      ],
+      "summary": "Checks whether a colshape sees an entity type.",
+      "notes": "",
+      "example": "local vehicles = IsColshapeEntityTypeSet(zone, 0)"
+    },
+    {
+      "name": "GetEntitiesInRadius",
+      "category": "Entities",
+      "side": "shared",
+      "origin": "fivem",
+      "params": [
+        {"name": "x", "type": "number", "units": "meters", "desc": "World X coordinate."},
+        {"name": "y", "type": "number", "units": "meters", "desc": "World Y coordinate."},
+        {"name": "z", "type": "number", "units": "meters", "desc": "World Z coordinate."},
+        {"name": "radius", "type": "number", "units": "meters", "desc": "Radius."},
+        {"name": "entityType", "type": "integer", "desc": "1 people, 2 vehicles. Any other type gives an empty list."},
+        {"name": "sort", "type": "any", "optional": true, "desc": "Ignored: the nearest always comes first."},
+        {"name": "models", "type": "table", "optional": true, "desc": "Only these models, as GetEntityModel gives them."}
+      ],
+      "returns": [
+        {"name": "entities", "type": "table", "desc": "Entity handles, the nearest first."}
+      ],
+      "summary": "Lists the people or vehicles around a position.",
+      "notes": "No colshape needed.",
+      "example": "local vehicles = GetEntitiesInRadius(215.0, -810.0, 30.0, 20.0, 2)"
     },
     {
       "name": "DeleteEntity",
@@ -2527,6 +3274,1255 @@
       "example": "SetVehicleSignText(vehicle, '041')"
     },
     {
+      "name": "UseParticleFxAsset",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "wrapper",
+      "params": [
+        {
+          "name": "asset",
+          "type": "string|integer",
+          "desc": "The asset's name or its hash."
+        }
+      ],
+      "returns": [],
+      "summary": "Names the asset the next particle effect comes from.",
+      "notes": "Load it first with RequestNamedPtfxAsset and wait for HasNamedPtfxAssetLoaded. Name it again before each start.",
+      "example": "UseParticleFxAsset('my_asset')"
+    },
+    {
+      "name": "UseParticleFxAssetNextCall",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "wrapper",
+      "params": [
+        {
+          "name": "asset",
+          "type": "string|integer",
+          "desc": "The asset's name or its hash."
+        }
+      ],
+      "returns": [],
+      "summary": "Names the asset the next particle effect comes from.",
+      "notes": "Load it first with RequestNamedPtfxAsset and wait for HasNamedPtfxAssetLoaded. Name it again before each start.",
+      "example": "UseParticleFxAssetNextCall('my_asset')"
+    },
+    {
+      "name": "StartParticleFxLoopedAtCoord",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "wrapper",
+      "params": [
+        {
+          "name": "effect",
+          "type": "string|integer",
+          "desc": "The effect's name in the asset, or its hash."
+        },
+        {
+          "name": "x",
+          "type": "number",
+          "desc": "X in meters."
+        },
+        {
+          "name": "y",
+          "type": "number",
+          "desc": "Y in meters."
+        },
+        {
+          "name": "z",
+          "type": "number",
+          "desc": "Z in meters."
+        },
+        {
+          "name": "rotX",
+          "type": "number",
+          "desc": "Turn around X in degrees."
+        },
+        {
+          "name": "rotY",
+          "type": "number",
+          "desc": "Turn around Y in degrees."
+        },
+        {
+          "name": "rotZ",
+          "type": "number",
+          "desc": "Turn around Z in degrees."
+        },
+        {
+          "name": "scale",
+          "type": "number",
+          "desc": "Above 0, at most 100."
+        },
+        {
+          "name": "flipX",
+          "type": "boolean",
+          "desc": "Turns the X axis over."
+        },
+        {
+          "name": "flipY",
+          "type": "boolean",
+          "desc": "Turns the Y axis over."
+        },
+        {
+          "name": "flipZ",
+          "type": "boolean",
+          "desc": "Turns the Z axis over."
+        }
+      ],
+      "returns": [
+        {
+          "name": "handle",
+          "type": "integer",
+          "desc": "Its handle, 0 when it did not start."
+        },
+        {
+          "name": "reason",
+          "type": "string|nil",
+          "desc": "Why it did not start."
+        }
+      ],
+      "summary": "Starts a looped particle effect at a place, in this game only.",
+      "notes": "Name the asset with UseParticleFxAsset before each start. It goes on until StopParticleFxLooped or RemoveParticleFx, or until the resource stops.",
+      "example": "local fx = StartParticleFxLoopedAtCoord('smoke', x, y, z, 0.0, 0.0, 0.0, 1.0)"
+    },
+    {
+      "name": "StartParticleFxLoopedOnEntity",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "wrapper",
+      "params": [
+        {
+          "name": "effect",
+          "type": "string|integer",
+          "desc": "The effect's name in the asset, or its hash."
+        },
+        {
+          "name": "entity",
+          "type": "entity",
+          "desc": "What it is on."
+        },
+        {
+          "name": "offX",
+          "type": "number",
+          "desc": "Offset X in meters."
+        },
+        {
+          "name": "offY",
+          "type": "number",
+          "desc": "Offset Y in meters."
+        },
+        {
+          "name": "offZ",
+          "type": "number",
+          "desc": "Offset Z in meters."
+        },
+        {
+          "name": "rotX",
+          "type": "number",
+          "desc": "Turn around X in degrees."
+        },
+        {
+          "name": "rotY",
+          "type": "number",
+          "desc": "Turn around Y in degrees."
+        },
+        {
+          "name": "rotZ",
+          "type": "number",
+          "desc": "Turn around Z in degrees."
+        },
+        {
+          "name": "scale",
+          "type": "number",
+          "desc": "Above 0, at most 100."
+        },
+        {
+          "name": "flipX",
+          "type": "boolean",
+          "desc": "Turns the X axis over."
+        },
+        {
+          "name": "flipY",
+          "type": "boolean",
+          "desc": "Turns the Y axis over."
+        },
+        {
+          "name": "flipZ",
+          "type": "boolean",
+          "desc": "Turns the Z axis over."
+        }
+      ],
+      "returns": [
+        {
+          "name": "handle",
+          "type": "integer",
+          "desc": "Its handle, 0 when it did not start."
+        },
+        {
+          "name": "reason",
+          "type": "string|nil",
+          "desc": "Why it did not start."
+        }
+      ],
+      "summary": "Starts a looped particle effect on an entity, in this game only.",
+      "notes": "Name the asset with UseParticleFxAsset before each start. It goes on until StopParticleFxLooped or RemoveParticleFx, or until the resource stops.",
+      "example": "local fx = StartParticleFxLoopedOnEntity('smoke', PlayerPedId(), 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)"
+    },
+    {
+      "name": "StartParticleFxLoopedOnEntityBone",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "wrapper",
+      "params": [
+        {
+          "name": "effect",
+          "type": "string|integer",
+          "desc": "The effect's name in the asset, or its hash."
+        },
+        {
+          "name": "entity",
+          "type": "entity",
+          "desc": "What it is on."
+        },
+        {
+          "name": "offX",
+          "type": "number",
+          "desc": "Offset X in meters."
+        },
+        {
+          "name": "offY",
+          "type": "number",
+          "desc": "Offset Y in meters."
+        },
+        {
+          "name": "offZ",
+          "type": "number",
+          "desc": "Offset Z in meters."
+        },
+        {
+          "name": "rotX",
+          "type": "number",
+          "desc": "Turn around X in degrees."
+        },
+        {
+          "name": "rotY",
+          "type": "number",
+          "desc": "Turn around Y in degrees."
+        },
+        {
+          "name": "rotZ",
+          "type": "number",
+          "desc": "Turn around Z in degrees."
+        },
+        {
+          "name": "boneIndex",
+          "type": "integer",
+          "desc": "The bone's index; -1 for none."
+        },
+        {
+          "name": "scale",
+          "type": "number",
+          "desc": "Above 0, at most 100."
+        },
+        {
+          "name": "flipX",
+          "type": "boolean",
+          "desc": "Turns the X axis over."
+        },
+        {
+          "name": "flipY",
+          "type": "boolean",
+          "desc": "Turns the Y axis over."
+        },
+        {
+          "name": "flipZ",
+          "type": "boolean",
+          "desc": "Turns the Z axis over."
+        }
+      ],
+      "returns": [
+        {
+          "name": "handle",
+          "type": "integer",
+          "desc": "Its handle, 0 when it did not start."
+        },
+        {
+          "name": "reason",
+          "type": "string|nil",
+          "desc": "Why it did not start."
+        }
+      ],
+      "summary": "Starts a looped particle effect on a bone of an entity, in this game only.",
+      "notes": "Name the asset with UseParticleFxAsset before each start. It goes on until StopParticleFxLooped or RemoveParticleFx, or until the resource stops.",
+      "example": "local fx = StartParticleFxLoopedOnEntityBone('smoke', PlayerPedId(), 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, bone, 1.0)"
+    },
+    {
+      "name": "StartParticleFxNonLoopedAtCoord",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "wrapper",
+      "params": [
+        {
+          "name": "effect",
+          "type": "string|integer",
+          "desc": "The effect's name in the asset, or its hash."
+        },
+        {
+          "name": "x",
+          "type": "number",
+          "desc": "X in meters."
+        },
+        {
+          "name": "y",
+          "type": "number",
+          "desc": "Y in meters."
+        },
+        {
+          "name": "z",
+          "type": "number",
+          "desc": "Z in meters."
+        },
+        {
+          "name": "rotX",
+          "type": "number",
+          "desc": "Turn around X in degrees."
+        },
+        {
+          "name": "rotY",
+          "type": "number",
+          "desc": "Turn around Y in degrees."
+        },
+        {
+          "name": "rotZ",
+          "type": "number",
+          "desc": "Turn around Z in degrees."
+        },
+        {
+          "name": "scale",
+          "type": "number",
+          "desc": "Above 0, at most 100."
+        },
+        {
+          "name": "flipX",
+          "type": "boolean",
+          "desc": "Turns the X axis over."
+        },
+        {
+          "name": "flipY",
+          "type": "boolean",
+          "desc": "Turns the Y axis over."
+        },
+        {
+          "name": "flipZ",
+          "type": "boolean",
+          "desc": "Turns the Z axis over."
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "boolean",
+          "desc": "True once the game was asked for it."
+        },
+        {
+          "name": "reason",
+          "type": "string|nil",
+          "desc": "Why it did not start."
+        }
+      ],
+      "summary": "Plays a particle effect once at a place, in this game only.",
+      "notes": "Name the asset with UseParticleFxAsset before each start.",
+      "example": "StartParticleFxNonLoopedAtCoord('smoke', x, y, z, 0.0, 0.0, 0.0, 1.0)"
+    },
+    {
+      "name": "StartParticleFxNonLoopedOnEntity",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "wrapper",
+      "params": [
+        {
+          "name": "effect",
+          "type": "string|integer",
+          "desc": "The effect's name in the asset, or its hash."
+        },
+        {
+          "name": "entity",
+          "type": "entity",
+          "desc": "What it is on."
+        },
+        {
+          "name": "offX",
+          "type": "number",
+          "desc": "Offset X in meters."
+        },
+        {
+          "name": "offY",
+          "type": "number",
+          "desc": "Offset Y in meters."
+        },
+        {
+          "name": "offZ",
+          "type": "number",
+          "desc": "Offset Z in meters."
+        },
+        {
+          "name": "rotX",
+          "type": "number",
+          "desc": "Turn around X in degrees."
+        },
+        {
+          "name": "rotY",
+          "type": "number",
+          "desc": "Turn around Y in degrees."
+        },
+        {
+          "name": "rotZ",
+          "type": "number",
+          "desc": "Turn around Z in degrees."
+        },
+        {
+          "name": "scale",
+          "type": "number",
+          "desc": "Above 0, at most 100."
+        },
+        {
+          "name": "flipX",
+          "type": "boolean",
+          "desc": "Turns the X axis over."
+        },
+        {
+          "name": "flipY",
+          "type": "boolean",
+          "desc": "Turns the Y axis over."
+        },
+        {
+          "name": "flipZ",
+          "type": "boolean",
+          "desc": "Turns the Z axis over."
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "boolean",
+          "desc": "True once the game was asked for it."
+        },
+        {
+          "name": "reason",
+          "type": "string|nil",
+          "desc": "Why it did not start."
+        }
+      ],
+      "summary": "Plays a particle effect once on an entity, in this game only.",
+      "notes": "Name the asset with UseParticleFxAsset before each start.",
+      "example": "StartParticleFxNonLoopedOnEntity('smoke', PlayerPedId(), 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)"
+    },
+    {
+      "name": "StartParticleFxNonLoopedOnEntityBone",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "wrapper",
+      "params": [
+        {
+          "name": "effect",
+          "type": "string|integer",
+          "desc": "The effect's name in the asset, or its hash."
+        },
+        {
+          "name": "entity",
+          "type": "entity",
+          "desc": "What it is on."
+        },
+        {
+          "name": "offX",
+          "type": "number",
+          "desc": "Offset X in meters."
+        },
+        {
+          "name": "offY",
+          "type": "number",
+          "desc": "Offset Y in meters."
+        },
+        {
+          "name": "offZ",
+          "type": "number",
+          "desc": "Offset Z in meters."
+        },
+        {
+          "name": "rotX",
+          "type": "number",
+          "desc": "Turn around X in degrees."
+        },
+        {
+          "name": "rotY",
+          "type": "number",
+          "desc": "Turn around Y in degrees."
+        },
+        {
+          "name": "rotZ",
+          "type": "number",
+          "desc": "Turn around Z in degrees."
+        },
+        {
+          "name": "boneIndex",
+          "type": "integer",
+          "desc": "The bone's index; -1 for none."
+        },
+        {
+          "name": "scale",
+          "type": "number",
+          "desc": "Above 0, at most 100."
+        },
+        {
+          "name": "flipX",
+          "type": "boolean",
+          "desc": "Turns the X axis over."
+        },
+        {
+          "name": "flipY",
+          "type": "boolean",
+          "desc": "Turns the Y axis over."
+        },
+        {
+          "name": "flipZ",
+          "type": "boolean",
+          "desc": "Turns the Z axis over."
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "boolean",
+          "desc": "True once the game was asked for it."
+        },
+        {
+          "name": "reason",
+          "type": "string|nil",
+          "desc": "Why it did not start."
+        }
+      ],
+      "summary": "Plays a particle effect once on a bone of an entity, in this game only.",
+      "notes": "Name the asset with UseParticleFxAsset before each start.",
+      "example": "StartParticleFxNonLoopedOnEntityBone('smoke', PlayerPedId(), 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, bone, 1.0)"
+    },
+    {
+      "name": "StartNetworkedParticleFxLoopedAtCoord",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "wrapper",
+      "params": [
+        {
+          "name": "effect",
+          "type": "string|integer",
+          "desc": "The effect's name in the asset, or its hash."
+        },
+        {
+          "name": "x",
+          "type": "number",
+          "desc": "X in meters."
+        },
+        {
+          "name": "y",
+          "type": "number",
+          "desc": "Y in meters."
+        },
+        {
+          "name": "z",
+          "type": "number",
+          "desc": "Z in meters."
+        },
+        {
+          "name": "rotX",
+          "type": "number",
+          "desc": "Turn around X in degrees."
+        },
+        {
+          "name": "rotY",
+          "type": "number",
+          "desc": "Turn around Y in degrees."
+        },
+        {
+          "name": "rotZ",
+          "type": "number",
+          "desc": "Turn around Z in degrees."
+        },
+        {
+          "name": "scale",
+          "type": "number",
+          "desc": "Above 0, at most 100."
+        },
+        {
+          "name": "flipX",
+          "type": "boolean",
+          "desc": "Turns the X axis over."
+        },
+        {
+          "name": "flipY",
+          "type": "boolean",
+          "desc": "Turns the Y axis over."
+        },
+        {
+          "name": "flipZ",
+          "type": "boolean",
+          "desc": "Turns the Z axis over."
+        }
+      ],
+      "returns": [
+        {
+          "name": "handle",
+          "type": "integer",
+          "desc": "Its handle, 0 when it did not start."
+        },
+        {
+          "name": "reason",
+          "type": "string|nil",
+          "desc": "Why it did not start."
+        }
+      ],
+      "summary": "Starts a looped particle effect at a place, for everyone near.",
+      "notes": "Name the asset with UseParticleFxAsset before each start. It goes on until StopParticleFxLooped or RemoveParticleFx, or until the resource stops. The players near this one see it too, at most 8 at once.",
+      "example": "local fx = StartNetworkedParticleFxLoopedAtCoord('smoke', x, y, z, 0.0, 0.0, 0.0, 1.0)"
+    },
+    {
+      "name": "StartNetworkedParticleFxLoopedOnEntity",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "wrapper",
+      "params": [
+        {
+          "name": "effect",
+          "type": "string|integer",
+          "desc": "The effect's name in the asset, or its hash."
+        },
+        {
+          "name": "entity",
+          "type": "entity",
+          "desc": "What it is on."
+        },
+        {
+          "name": "offX",
+          "type": "number",
+          "desc": "Offset X in meters."
+        },
+        {
+          "name": "offY",
+          "type": "number",
+          "desc": "Offset Y in meters."
+        },
+        {
+          "name": "offZ",
+          "type": "number",
+          "desc": "Offset Z in meters."
+        },
+        {
+          "name": "rotX",
+          "type": "number",
+          "desc": "Turn around X in degrees."
+        },
+        {
+          "name": "rotY",
+          "type": "number",
+          "desc": "Turn around Y in degrees."
+        },
+        {
+          "name": "rotZ",
+          "type": "number",
+          "desc": "Turn around Z in degrees."
+        },
+        {
+          "name": "scale",
+          "type": "number",
+          "desc": "Above 0, at most 100."
+        },
+        {
+          "name": "flipX",
+          "type": "boolean",
+          "desc": "Turns the X axis over."
+        },
+        {
+          "name": "flipY",
+          "type": "boolean",
+          "desc": "Turns the Y axis over."
+        },
+        {
+          "name": "flipZ",
+          "type": "boolean",
+          "desc": "Turns the Z axis over."
+        }
+      ],
+      "returns": [
+        {
+          "name": "handle",
+          "type": "integer",
+          "desc": "Its handle, 0 when it did not start."
+        },
+        {
+          "name": "reason",
+          "type": "string|nil",
+          "desc": "Why it did not start."
+        }
+      ],
+      "summary": "Starts a looped particle effect on an entity, for everyone near.",
+      "notes": "Name the asset with UseParticleFxAsset before each start. It goes on until StopParticleFxLooped or RemoveParticleFx, or until the resource stops. The players near this one see it too, at most 8 at once. The entity must be a player or a shared car or person.",
+      "example": "local fx = StartNetworkedParticleFxLoopedOnEntity('smoke', PlayerPedId(), 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)"
+    },
+    {
+      "name": "StartNetworkedParticleFxLoopedOnEntityBone",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "wrapper",
+      "params": [
+        {
+          "name": "effect",
+          "type": "string|integer",
+          "desc": "The effect's name in the asset, or its hash."
+        },
+        {
+          "name": "entity",
+          "type": "entity",
+          "desc": "What it is on."
+        },
+        {
+          "name": "offX",
+          "type": "number",
+          "desc": "Offset X in meters."
+        },
+        {
+          "name": "offY",
+          "type": "number",
+          "desc": "Offset Y in meters."
+        },
+        {
+          "name": "offZ",
+          "type": "number",
+          "desc": "Offset Z in meters."
+        },
+        {
+          "name": "rotX",
+          "type": "number",
+          "desc": "Turn around X in degrees."
+        },
+        {
+          "name": "rotY",
+          "type": "number",
+          "desc": "Turn around Y in degrees."
+        },
+        {
+          "name": "rotZ",
+          "type": "number",
+          "desc": "Turn around Z in degrees."
+        },
+        {
+          "name": "boneIndex",
+          "type": "integer",
+          "desc": "The bone's index; -1 for none."
+        },
+        {
+          "name": "scale",
+          "type": "number",
+          "desc": "Above 0, at most 100."
+        },
+        {
+          "name": "flipX",
+          "type": "boolean",
+          "desc": "Turns the X axis over."
+        },
+        {
+          "name": "flipY",
+          "type": "boolean",
+          "desc": "Turns the Y axis over."
+        },
+        {
+          "name": "flipZ",
+          "type": "boolean",
+          "desc": "Turns the Z axis over."
+        }
+      ],
+      "returns": [
+        {
+          "name": "handle",
+          "type": "integer",
+          "desc": "Its handle, 0 when it did not start."
+        },
+        {
+          "name": "reason",
+          "type": "string|nil",
+          "desc": "Why it did not start."
+        }
+      ],
+      "summary": "Starts a looped particle effect on a bone of an entity, for everyone near.",
+      "notes": "Name the asset with UseParticleFxAsset before each start. It goes on until StopParticleFxLooped or RemoveParticleFx, or until the resource stops. The players near this one see it too, at most 8 at once. The entity must be a player or a shared car or person.",
+      "example": "local fx = StartNetworkedParticleFxLoopedOnEntityBone('smoke', PlayerPedId(), 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, bone, 1.0)"
+    },
+    {
+      "name": "StartNetworkedParticleFxNonLoopedAtCoord",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "wrapper",
+      "params": [
+        {
+          "name": "effect",
+          "type": "string|integer",
+          "desc": "The effect's name in the asset, or its hash."
+        },
+        {
+          "name": "x",
+          "type": "number",
+          "desc": "X in meters."
+        },
+        {
+          "name": "y",
+          "type": "number",
+          "desc": "Y in meters."
+        },
+        {
+          "name": "z",
+          "type": "number",
+          "desc": "Z in meters."
+        },
+        {
+          "name": "rotX",
+          "type": "number",
+          "desc": "Turn around X in degrees."
+        },
+        {
+          "name": "rotY",
+          "type": "number",
+          "desc": "Turn around Y in degrees."
+        },
+        {
+          "name": "rotZ",
+          "type": "number",
+          "desc": "Turn around Z in degrees."
+        },
+        {
+          "name": "scale",
+          "type": "number",
+          "desc": "Above 0, at most 100."
+        },
+        {
+          "name": "flipX",
+          "type": "boolean",
+          "desc": "Turns the X axis over."
+        },
+        {
+          "name": "flipY",
+          "type": "boolean",
+          "desc": "Turns the Y axis over."
+        },
+        {
+          "name": "flipZ",
+          "type": "boolean",
+          "desc": "Turns the Z axis over."
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "boolean",
+          "desc": "True once the game was asked for it."
+        },
+        {
+          "name": "reason",
+          "type": "string|nil",
+          "desc": "Why it did not start."
+        }
+      ],
+      "summary": "Plays a particle effect once at a place, for everyone near.",
+      "notes": "Name the asset with UseParticleFxAsset before each start. The players near this one see it too, at most 20 a second.",
+      "example": "StartNetworkedParticleFxNonLoopedAtCoord('smoke', x, y, z, 0.0, 0.0, 0.0, 1.0)"
+    },
+    {
+      "name": "StartNetworkedParticleFxNonLoopedOnEntity",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "wrapper",
+      "params": [
+        {
+          "name": "effect",
+          "type": "string|integer",
+          "desc": "The effect's name in the asset, or its hash."
+        },
+        {
+          "name": "entity",
+          "type": "entity",
+          "desc": "What it is on."
+        },
+        {
+          "name": "offX",
+          "type": "number",
+          "desc": "Offset X in meters."
+        },
+        {
+          "name": "offY",
+          "type": "number",
+          "desc": "Offset Y in meters."
+        },
+        {
+          "name": "offZ",
+          "type": "number",
+          "desc": "Offset Z in meters."
+        },
+        {
+          "name": "rotX",
+          "type": "number",
+          "desc": "Turn around X in degrees."
+        },
+        {
+          "name": "rotY",
+          "type": "number",
+          "desc": "Turn around Y in degrees."
+        },
+        {
+          "name": "rotZ",
+          "type": "number",
+          "desc": "Turn around Z in degrees."
+        },
+        {
+          "name": "scale",
+          "type": "number",
+          "desc": "Above 0, at most 100."
+        },
+        {
+          "name": "flipX",
+          "type": "boolean",
+          "desc": "Turns the X axis over."
+        },
+        {
+          "name": "flipY",
+          "type": "boolean",
+          "desc": "Turns the Y axis over."
+        },
+        {
+          "name": "flipZ",
+          "type": "boolean",
+          "desc": "Turns the Z axis over."
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "boolean",
+          "desc": "True once the game was asked for it."
+        },
+        {
+          "name": "reason",
+          "type": "string|nil",
+          "desc": "Why it did not start."
+        }
+      ],
+      "summary": "Plays a particle effect once on an entity, for everyone near.",
+      "notes": "Name the asset with UseParticleFxAsset before each start. The players near this one see it too, at most 20 a second. The entity must be a player or a shared car or person.",
+      "example": "StartNetworkedParticleFxNonLoopedOnEntity('smoke', PlayerPedId(), 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)"
+    },
+    {
+      "name": "StartNetworkedParticleFxNonLoopedOnEntityBone",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "wrapper",
+      "params": [
+        {
+          "name": "effect",
+          "type": "string|integer",
+          "desc": "The effect's name in the asset, or its hash."
+        },
+        {
+          "name": "entity",
+          "type": "entity",
+          "desc": "What it is on."
+        },
+        {
+          "name": "offX",
+          "type": "number",
+          "desc": "Offset X in meters."
+        },
+        {
+          "name": "offY",
+          "type": "number",
+          "desc": "Offset Y in meters."
+        },
+        {
+          "name": "offZ",
+          "type": "number",
+          "desc": "Offset Z in meters."
+        },
+        {
+          "name": "rotX",
+          "type": "number",
+          "desc": "Turn around X in degrees."
+        },
+        {
+          "name": "rotY",
+          "type": "number",
+          "desc": "Turn around Y in degrees."
+        },
+        {
+          "name": "rotZ",
+          "type": "number",
+          "desc": "Turn around Z in degrees."
+        },
+        {
+          "name": "boneIndex",
+          "type": "integer",
+          "desc": "The bone's index; -1 for none."
+        },
+        {
+          "name": "scale",
+          "type": "number",
+          "desc": "Above 0, at most 100."
+        },
+        {
+          "name": "flipX",
+          "type": "boolean",
+          "desc": "Turns the X axis over."
+        },
+        {
+          "name": "flipY",
+          "type": "boolean",
+          "desc": "Turns the Y axis over."
+        },
+        {
+          "name": "flipZ",
+          "type": "boolean",
+          "desc": "Turns the Z axis over."
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "boolean",
+          "desc": "True once the game was asked for it."
+        },
+        {
+          "name": "reason",
+          "type": "string|nil",
+          "desc": "Why it did not start."
+        }
+      ],
+      "summary": "Plays a particle effect once on a bone of an entity, for everyone near.",
+      "notes": "Name the asset with UseParticleFxAsset before each start. The players near this one see it too, at most 20 a second. The entity must be a player or a shared car or person.",
+      "example": "StartNetworkedParticleFxNonLoopedOnEntityBone('smoke', PlayerPedId(), 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, bone, 1.0)"
+    },
+    {
+      "name": "GetVehicleDrivetrain",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "vimp",
+      "params": [
+        {
+          "name": "vehicle",
+          "type": "integer",
+          "desc": "Local vehicle handle."
+        }
+      ],
+      "returns": [
+        {
+          "name": "drivetrain",
+          "type": "table|nil",
+          "desc": "gear, nextGear (-1 reverse), gears, hasReverse, ratios, finalDrive, clutch, slipping, wheelRpm, rpm, idleRpm, maxRpm, load, temperature, electric, turbo; nil on failure."
+        },
+        {
+          "name": "reason",
+          "type": "string|nil",
+          "desc": "Reason if the read failed."
+        }
+      ],
+      "summary": "Reads a vehicle's engine and gearbox.",
+      "notes": "Read-only, build 1.0.2.1. turbo is the level of its sound, not a pressure."
+    },
+    {
+      "name": "GetVehicleCurrentGear",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "wrapper",
+      "params": [
+        {
+          "name": "vehicle",
+          "type": "integer",
+          "desc": "Local vehicle handle."
+        }
+      ],
+      "returns": [
+        {
+          "name": "gear",
+          "type": "integer",
+          "desc": "The gear engaged; 0 is reverse."
+        }
+      ],
+      "summary": "Reads the gear a vehicle is in.",
+      "notes": "0 when the vehicle cannot be read. See GetVehicleDrivetrain."
+    },
+    {
+      "name": "GetVehicleNextGear",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "wrapper",
+      "params": [
+        {
+          "name": "vehicle",
+          "type": "integer",
+          "desc": "Local vehicle handle."
+        }
+      ],
+      "returns": [
+        {
+          "name": "gear",
+          "type": "integer",
+          "desc": "The gear asked for; 0 is reverse."
+        }
+      ],
+      "summary": "Reads the gear a vehicle is changing to.",
+      "notes": "0 when the vehicle cannot be read. See GetVehicleDrivetrain."
+    },
+    {
+      "name": "GetVehicleHighGear",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "wrapper",
+      "params": [
+        {
+          "name": "vehicle",
+          "type": "integer",
+          "desc": "Local vehicle handle."
+        }
+      ],
+      "returns": [
+        {
+          "name": "gears",
+          "type": "integer",
+          "desc": "Number of forward gears."
+        }
+      ],
+      "summary": "Reads how many forward gears a vehicle has.",
+      "notes": "0 when the vehicle cannot be read. See GetVehicleDrivetrain."
+    },
+    {
+      "name": "GetVehicleCurrentRpm",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "wrapper",
+      "params": [
+        {
+          "name": "vehicle",
+          "type": "integer",
+          "desc": "Local vehicle handle."
+        }
+      ],
+      "returns": [
+        {
+          "name": "rpm",
+          "type": "number",
+          "desc": "0.0 to 1.0 of the engine's maximum rpm."
+        }
+      ],
+      "summary": "Reads the engine speed as a fraction of its maximum.",
+      "notes": "0 when the vehicle cannot be read. See GetVehicleDrivetrain."
+    },
+    {
+      "name": "GetVehicleClutch",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "wrapper",
+      "params": [
+        {
+          "name": "vehicle",
+          "type": "integer",
+          "desc": "Local vehicle handle."
+        }
+      ],
+      "returns": [
+        {
+          "name": "clutch",
+          "type": "number",
+          "desc": "1.0 engaged, 0.0 open."
+        }
+      ],
+      "summary": "Reads a vehicle's clutch.",
+      "notes": "0 when the vehicle cannot be read. See GetVehicleDrivetrain."
+    },
+    {
+      "name": "SetVehicleClutch",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "vimp",
+      "params": [
+        {
+          "name": "vehicle",
+          "type": "integer",
+          "desc": "Local vehicle handle."
+        },
+        {
+          "name": "clutch",
+          "type": "number",
+          "desc": "0.0 open to 1.0 engaged; 1.0 gives it back to the game."
+        }
+      ],
+      "returns": [
+        {
+          "name": "ok",
+          "type": "boolean",
+          "desc": "True if the clutch is held, or given back."
+        },
+        {
+          "name": "reason",
+          "type": "string|nil",
+          "desc": "Reason if it failed."
+        }
+      ],
+      "summary": "Holds a vehicle's clutch open or slipping.",
+      "notes": "It lapses after 250 ms: call it every frame. One vehicle at a time, build 1.0.2.1; nothing is sent to other players.",
+      "example": "SetVehicleClutch(vehicle, 0.0)"
+    },
+    {
+      "name": "GetVehicleEngineTemperature",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "wrapper",
+      "params": [
+        {
+          "name": "vehicle",
+          "type": "integer",
+          "desc": "Local vehicle handle."
+        }
+      ],
+      "returns": [
+        {
+          "name": "temperature",
+          "type": "number",
+          "desc": "Celsius."
+        }
+      ],
+      "summary": "Reads the engine's temperature.",
+      "notes": "0 when the vehicle cannot be read. See GetVehicleDrivetrain."
+    },
+    {
+      "name": "GetVehicleGearRatio",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "wrapper",
+      "params": [
+        {
+          "name": "vehicle",
+          "type": "integer",
+          "desc": "Local vehicle handle."
+        },
+        {
+          "name": "gear",
+          "type": "integer",
+          "desc": "Forward gear, from 1."
+        }
+      ],
+      "returns": [
+        {
+          "name": "ratio",
+          "type": "number",
+          "desc": "Ratio without the final drive; 0.0 for a gear it does not have."
+        }
+      ],
+      "summary": "Reads the ratio of a forward gear.",
+      "notes": "0 when the vehicle cannot be read. See GetVehicleDrivetrain."
+    },
+    {
       "name": "GetVehicleFuelState",
       "category": "Game Helpers",
       "side": "client",
@@ -2652,6 +4648,190 @@
       "summary": "Returns whether the GTA VI pause menu is currently open.",
       "notes": "GTA VI has no IS_PAUSE_MENU_ACTIVE native; VI:MP detects it from the game's pause state.",
       "example": "if IsPauseMenuActive() then return end"
+    },
+    {
+      "name": "CreateDui",
+      "category": "DUI",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "url", "type": "string", "desc": "nui://<resource>/<file>, https://cfx-nui-<resource>/<file>, or any http(s) address."},
+        {"name": "width", "type": "integer", "desc": "Pixels, 16 to 4096."},
+        {"name": "height", "type": "integer", "desc": "Pixels, 16 to 4096."}
+      ],
+      "returns": [
+        {"name": "dui", "type": "integer", "desc": "The DUI, or 0 when it could not be made (the reason is in vimp.log)."}
+      ],
+      "summary": "Opens a web page that is not on the screen, to be shown on an object of the world.",
+      "notes": "Up to 8 at once for all the resources together. It goes with the resource that made it. GTA VI has no runtime textures: put it on an object with SetVimpDuiOnEntity.",
+      "example": "local dui = CreateDui('nui://tv/html/index.html', 1280, 720)\nwhile not IsDuiAvailable(dui) do Wait(50) end"
+    },
+    {
+      "name": "DestroyDui",
+      "category": "DUI",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "dui", "type": "integer", "desc": "What CreateDui returned."}
+      ],
+      "returns": [],
+      "summary": "Closes the page of a DUI.",
+      "notes": "Call it before you delete the object that shows it: the game frees the object's texture with it.",
+      "example": "DestroyDui(dui)"
+    },
+    {
+      "name": "IsDuiAvailable",
+      "category": "DUI",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "dui", "type": "integer", "desc": "What CreateDui returned."}
+      ],
+      "returns": [
+        {"name": "available", "type": "boolean", "desc": "True once its page has loaded and draws."}
+      ],
+      "summary": "Whether a DUI has a picture to show.",
+      "notes": "Messages sent earlier wait for the page.",
+      "example": "while not IsDuiAvailable(dui) do Wait(50) end"
+    },
+    {
+      "name": "GetDuiHandle",
+      "category": "DUI",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "dui", "type": "integer", "desc": "What CreateDui returned."}
+      ],
+      "returns": [
+        {"name": "handle", "type": "string", "desc": "'dui_' and the number."}
+      ],
+      "summary": "FiveM's name for the picture of a DUI.",
+      "notes": "In FiveM it goes to CreateRuntimeTextureFromDuiHandle, which VI:MP does not have; use SetVimpDuiOnEntity.",
+      "example": "local handle = GetDuiHandle(dui)"
+    },
+    {
+      "name": "SetDuiUrl",
+      "category": "DUI",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "dui", "type": "integer", "desc": "What CreateDui returned."},
+        {"name": "url", "type": "string", "desc": "As in CreateDui."}
+      ],
+      "returns": [],
+      "summary": "Opens another address in a DUI.",
+      "notes": "An address that is not allowed changes nothing.",
+      "example": "SetDuiUrl(dui, 'https://example.com')"
+    },
+    {
+      "name": "SendDuiMessage",
+      "category": "DUI",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "dui", "type": "integer", "desc": "What CreateDui returned."},
+        {"name": "jsonString", "type": "string", "desc": "JSON text. VI:MP also takes a table."}
+      ],
+      "returns": [],
+      "summary": "Sends a message event to the page of a DUI.",
+      "notes": "The page receives it as window's 'message' event, with the value in event.data.",
+      "example": "SendDuiMessage(dui, json.encode({ channel = 3 }))"
+    },
+    {
+      "name": "SendDuiMouseMove",
+      "category": "DUI",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "dui", "type": "integer", "desc": "What CreateDui returned."},
+        {"name": "x", "type": "integer", "desc": "Pixels from the left of the DUI."},
+        {"name": "y", "type": "integer", "desc": "Pixels from its top."}
+      ],
+      "returns": [],
+      "summary": "Moves the mouse of a DUI.",
+      "notes": "The page sees a mouse of its own; the player's cursor does not move.",
+      "example": "SendDuiMouseMove(dui, 640, 360)"
+    },
+    {
+      "name": "SendDuiMouseDown",
+      "category": "DUI",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "dui", "type": "integer", "desc": "What CreateDui returned."},
+        {"name": "button", "type": "string", "desc": "'left', 'right' or 'middle'."}
+      ],
+      "returns": [],
+      "summary": "Presses a mouse button in a DUI, where its mouse is.",
+      "notes": "A click is a SendDuiMouseDown and a SendDuiMouseUp.",
+      "example": "SendDuiMouseDown(dui, 'left')"
+    },
+    {
+      "name": "SendDuiMouseUp",
+      "category": "DUI",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "dui", "type": "integer", "desc": "What CreateDui returned."},
+        {"name": "button", "type": "string", "desc": "'left', 'right' or 'middle'."}
+      ],
+      "returns": [],
+      "summary": "Lets go of a mouse button in a DUI.",
+      "notes": "A click is a SendDuiMouseDown and a SendDuiMouseUp.",
+      "example": "SendDuiMouseUp(dui, 'left')"
+    },
+    {
+      "name": "SendDuiMouseWheel",
+      "category": "DUI",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "dui", "type": "integer", "desc": "What CreateDui returned."},
+        {"name": "deltaY", "type": "integer", "desc": "Vertical: 120 is a step up."},
+        {"name": "deltaX", "type": "integer", "desc": "Horizontal."}
+      ],
+      "returns": [],
+      "summary": "Turns the mouse wheel in a DUI, where its mouse is.",
+      "notes": "120 is one step of a wheel.",
+      "example": "SendDuiMouseWheel(dui, -120, 0)"
+    },
+    {
+      "name": "SetVimpDuiOnEntity",
+      "category": "DUI",
+      "side": "client",
+      "origin": "vimp",
+      "params": [
+        {"name": "dui", "type": "integer", "desc": "What CreateDui returned."},
+        {"name": "entity", "type": "integer", "desc": "An object with a screen, such as a television made with CreateObject."},
+        {"name": "target", "type": "integer", "optional": true, "desc": "Which of the object's screens (default 0)."},
+        {"name": "perSecond", "type": "integer", "optional": true, "desc": "New pictures a second (default 30)."}
+      ],
+      "returns": [
+        {"name": "ok", "type": "boolean", "desc": "True when it is set."},
+        {"name": "error", "type": "string", "desc": "Why not, when ok is false."}
+      ],
+      "summary": "Shows a DUI on the screen of an object, in place of FiveM's runtime textures.",
+      "notes": "The object's model must have a screen the game can draw on (_GET_RENDERTARGET_HASH_OF_ENTITY). One DUI can be on several objects. Before you delete the object call SetVimpDuiTexture(dui) or DestroyDui(dui).",
+      "example": "local ok, err = SetVimpDuiOnEntity(dui, tv)"
+    },
+    {
+      "name": "SetVimpDuiTexture",
+      "category": "DUI",
+      "side": "client",
+      "origin": "vimp",
+      "params": [
+        {"name": "dui", "type": "integer", "desc": "What CreateDui returned."},
+        {"name": "texWidth", "type": "integer", "optional": true, "desc": "Width in pixels of the game textures to fill; nothing takes the DUI off every texture."},
+        {"name": "texHeight", "type": "integer", "optional": true, "desc": "Height in pixels of the game textures to fill."},
+        {"name": "perSecond", "type": "integer", "optional": true, "desc": "New pictures a second (default 30)."}
+      ],
+      "returns": [
+        {"name": "ok", "type": "boolean", "desc": "True when it is set."},
+        {"name": "error", "type": "string", "desc": "Why not, when ok is false."}
+      ],
+      "summary": "Shows a DUI in every game texture of the given size, for a render target the script made itself.",
+      "notes": "Use a size nothing else in the game has (not 1280x720, for one). The whole DUI is shown, scaled to it. Without a size it takes the DUI off, which is needed before the object that shows it is deleted.",
+      "example": "SetVimpDuiTexture(dui, 1022, 574)"
     },
     {
       "name": "SetVimpPageTexture",
@@ -2814,16 +4994,16 @@
       "name": "DisableControlAction",
       "category": "Input & Keymaps",
       "side": "client",
-      "origin": "stub",
+      "origin": "wrapper",
       "params": [
         {"name": "padIndex", "type": "integer", "desc": "Pad index."},
-        {"name": "control", "type": "integer", "desc": "Control ID."},
+        {"name": "control", "type": "string|integer", "desc": "A GTA VI action ('INPUT_...' name or its joaat hash), or 199 / 200 for the pause key."},
         {"name": "disable", "type": "boolean", "desc": "Disable flag."}
       ],
       "returns": [],
-      "summary": "Compatibility no-op stub for FiveM scripts.",
-      "notes": "Use GTA VI's native DisableControlAction / PAD natives via Citizen.InvokeNative when available for specific inputs.",
-      "example": "DisableControlAction(0, 24, true)"
+      "summary": "Turns one of the game's actions off for this frame, with its prompt.",
+      "notes": "Call it every frame. 199 and 200 keep Escape from the game, for a pause menu of your own. FiveM's other control numbers do nothing.",
+      "example": "DisableControlAction(0, 'INPUT_TALK', true)"
     },
     {
       "name": "RegisterKeyMapping",
@@ -2838,7 +5018,7 @@
       ],
       "returns": [],
       "summary": "Binds a keyboard key to a client command registered with RegisterCommand().",
-      "notes": "Avoid F4 (ViceHook), F5-F10 (game layer / VODKA), and OEM_3/` (ViceHook console) because the game layer also receives those keys.",
+      "notes": "Avoid F5-F10 (game layer / VODKA), and OEM_3/` (the native console) because the game layer also receives those keys.",
       "example": "RegisterCommand('+radio', function() print('down') end)\nRegisterCommand('-radio', function() print('up') end)\nRegisterKeyMapping('+radio', 'Radio PTT', 'keyboard', 'LMENU')"
     },
     {
@@ -2856,6 +5036,156 @@
       "summary": "Registers press/release callbacks directly on a Windows virtual-key code.",
       "notes": "Callbacks run in coroutines and are cleaned up when the resource stops.",
       "example": "RegisterRawKeymap('my_toggle', function() print('pressed') end, function() print('released') end, 0x4B)"
+    },
+    {
+      "name": "IsRawKeyDown",
+      "category": "Input & Keymaps",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "vkCode", "type": "integer", "desc": "Windows virtual-key code (e.g. 0x45 for 'E')."}
+      ],
+      "returns": [
+        {"name": "result", "type": "boolean", "desc": "Whether the key is held."}
+      ],
+      "summary": "Whether a key is held, while the game has the keyboard.",
+      "notes": "Read once a frame from the first call on; a key held when the game gets the keyboard back counts as up until it is let go. A key DisableRawKeyThisFrame hid this frame is up here.",
+      "example": "if IsRawKeyDown(0x45) then print('E') end"
+    },
+    {
+      "name": "IsRawKeyPressed",
+      "category": "Input & Keymaps",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "vkCode", "type": "integer", "desc": "Windows virtual-key code (e.g. 0x45 for 'E')."}
+      ],
+      "returns": [
+        {"name": "result", "type": "boolean", "desc": "Whether the key went down this frame."}
+      ],
+      "summary": "Whether a key went down this frame, while the game has the keyboard.",
+      "notes": "Read once a frame from the first call on; a key held when the game gets the keyboard back counts as up until it is let go. A key DisableRawKeyThisFrame hid this frame is up here.",
+      "example": "if IsRawKeyPressed(0x45) then print('E') end"
+    },
+    {
+      "name": "IsRawKeyReleased",
+      "category": "Input & Keymaps",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "vkCode", "type": "integer", "desc": "Windows virtual-key code (e.g. 0x45 for 'E')."}
+      ],
+      "returns": [
+        {"name": "result", "type": "boolean", "desc": "Whether the key was let go this frame."}
+      ],
+      "summary": "Whether a key was let go this frame, while the game has the keyboard.",
+      "notes": "Read once a frame from the first call on; a key held when the game gets the keyboard back counts as up until it is let go. A key DisableRawKeyThisFrame hid this frame is up here.",
+      "example": "if IsRawKeyReleased(0x45) then print('E') end"
+    },
+    {
+      "name": "IsRawKeyUp",
+      "category": "Input & Keymaps",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "vkCode", "type": "integer", "desc": "Windows virtual-key code (e.g. 0x45 for 'E')."}
+      ],
+      "returns": [
+        {"name": "result", "type": "boolean", "desc": "Whether the key is not held."}
+      ],
+      "summary": "Whether a key is not held, while the game has the keyboard.",
+      "notes": "A key DisableRawKeyThisFrame hid this frame is up here. An index out of range gives false.",
+      "example": "if IsRawKeyUp(0x45) then print('E') end"
+    },
+    {
+      "name": "IsDisabledRawKeyDown",
+      "category": "Input & Keymaps",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "vkCode", "type": "integer", "desc": "Windows virtual-key code (e.g. 0x45 for 'E')."}
+      ],
+      "returns": [
+        {"name": "result", "type": "boolean", "desc": "Whether the key is held."}
+      ],
+      "summary": "As IsRawKeyDown, also for a key DisableRawKeyThisFrame hid this frame.",
+      "notes": "",
+      "example": "if IsDisabledRawKeyDown(0x45) then print('E') end"
+    },
+    {
+      "name": "IsDisabledRawKeyPressed",
+      "category": "Input & Keymaps",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "vkCode", "type": "integer", "desc": "Windows virtual-key code (e.g. 0x45 for 'E')."}
+      ],
+      "returns": [
+        {"name": "result", "type": "boolean", "desc": "Whether the key went down this frame."}
+      ],
+      "summary": "As IsRawKeyPressed, also for a key DisableRawKeyThisFrame hid this frame.",
+      "notes": "",
+      "example": "if IsDisabledRawKeyPressed(0x45) then print('E') end"
+    },
+    {
+      "name": "IsDisabledRawKeyReleased",
+      "category": "Input & Keymaps",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "vkCode", "type": "integer", "desc": "Windows virtual-key code (e.g. 0x45 for 'E')."}
+      ],
+      "returns": [
+        {"name": "result", "type": "boolean", "desc": "Whether the key was let go this frame."}
+      ],
+      "summary": "As IsRawKeyReleased, also for a key DisableRawKeyThisFrame hid this frame.",
+      "notes": "",
+      "example": "if IsDisabledRawKeyReleased(0x45) then print('E') end"
+    },
+    {
+      "name": "IsDisabledRawKeyUp",
+      "category": "Input & Keymaps",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "vkCode", "type": "integer", "desc": "Windows virtual-key code (e.g. 0x45 for 'E')."}
+      ],
+      "returns": [
+        {"name": "result", "type": "boolean", "desc": "Whether the key is not held."}
+      ],
+      "summary": "As IsRawKeyUp, also for a key DisableRawKeyThisFrame hid this frame.",
+      "notes": "",
+      "example": "if IsDisabledRawKeyUp(0x45) then print('E') end"
+    },
+    {
+      "name": "DisableRawKeyThisFrame",
+      "category": "Input & Keymaps",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "vkCode", "type": "integer", "desc": "Windows virtual-key code (e.g. 0x45 for 'E')."}
+      ],
+      "returns": [
+        {"name": "down", "type": "boolean", "desc": "Whether the key is held."}
+      ],
+      "summary": "Hides a key from the IsRawKey* functions until the next frame, and says whether it is held.",
+      "notes": "Only scripts are affected: the game still gets the key (SetGameKeyboardBlocked blocks the whole keyboard). The IsDisabledRawKey* functions still see it.",
+      "example": "if DisableRawKeyThisFrame(0x47) then -- G, for this resource only\nend"
+    },
+    {
+      "name": "GetGamepadAxes",
+      "category": "Input & Keymaps",
+      "side": "client",
+      "origin": "vimp",
+      "params": [],
+      "returns": [
+        {"name": "leftX", "type": "number|nil", "desc": "Left stick horizontal axis, positive right."},
+        {"name": "leftY", "type": "number|nil", "desc": "Left stick vertical axis, positive up."},
+        {"name": "rightX", "type": "number|nil", "desc": "Right stick horizontal axis, positive right."},
+        {"name": "rightY", "type": "number|nil", "desc": "Right stick vertical axis, positive up."}
+      ],
+      "summary": "Reads the two controller sticks in the range -1 to 1.",
+      "notes": "Returns nil when the game lacks focus or no controller is connected. The same merged pad as GetGamepadButtons is available to focused pages. Apply a dead zone in the resource. Check for the function on older clients."
     },
     {
       "name": "GetVimpMovementInput",
@@ -2971,8 +5301,36 @@
       ],
       "returns": [],
       "summary": "Places the local player into a voice channel.",
-      "notes": "Handed to vimp.asi's Opus voice engine once per frame when changed.",
+      "notes": "Handed to vimp.dll's Opus voice engine once per frame when changed.",
       "example": "MumbleSetVoiceChannel(10)"
+    },
+    {
+      "name": "MumbleDoesChannelExist",
+      "category": "Voice (Mumble)",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "channel", "type": "integer", "desc": "Voice channel number."}
+      ],
+      "returns": [
+        {"name": "exists", "type": "boolean", "desc": "True for every channel from 0 up."}
+      ],
+      "summary": "Whether a voice channel exists.",
+      "notes": "VI:MP's channels are numbers that need no making, so every one from 0 up exists.",
+      "example": "while not MumbleDoesChannelExist(ch) do Wait(100) end"
+    },
+    {
+      "name": "MumbleCreateChannel",
+      "category": "Voice (Mumble)",
+      "side": "client",
+      "origin": "fivem",
+      "params": [
+        {"name": "channel", "type": "integer", "desc": "Voice channel number."}
+      ],
+      "returns": [],
+      "summary": "Does nothing: VI:MP's voice channels need no making.",
+      "notes": "Kept so FiveM voice resources that call it run.",
+      "example": "MumbleCreateChannel(5)"
     },
     {
       "name": "MumbleClearVoiceChannel",
@@ -3525,10 +5883,10 @@
       "params": [
         {"name": "playerName", "type": "string", "desc": "Display name the connecting client sent in HELLO."},
         {"name": "setKickReason", "type": "function", "desc": "Function(reason) to set a rejection message if canceling synchronously."},
-        {"name": "deferrals", "type": "table", "desc": "Object with .defer(), .update(msg), .presentCard(card), .done(rejectReason?), .handover()."}
+        {"name": "deferrals", "type": "table", "desc": "Object with .defer(), .update(msg), .presentCard(card, function(data, rawData)), .done(rejectReason?), .handover()."}
       ],
       "summary": "Fired when a player initiates connection, before joining the session.",
-      "notes": "Call deferrals.defer() synchronously to hold the connection for async checks (whitelist, DB lookup, queue), then finish with deferrals.done() to allow or deferrals.done('reason') to reject. GetPlayerIdentifiers(source) works during this event. Adaptive Card presentCard() extracts and displays TextBlock text only.",
+      "notes": "Call deferrals.defer() synchronously to hold the connection for async checks (whitelist, DB lookup, queue), then finish with deferrals.done() to allow or deferrals.done('reason') to reject. GetPlayerIdentifiers(source) works during this event. presentCard() shows an Adaptive Card and runs its function with the player's answer: data has each input by its id, and submitId.",
       "example": "AddEventHandler('playerConnecting', function(name, setKickReason, deferrals)\n    local src = source\n    deferrals.defer()\n    Wait(0)\n    local lic = GetPlayerIdentifierByType(src, 'license')\n    if not lic then\n        deferrals.done('Missing VI:MP identity key')\n        return\n    end\n    deferrals.done()\nend)"
     },
     {
@@ -3570,6 +5928,19 @@
       "example": "AddEventHandler('chatMessage', function(id, name, msg)\n    CancelEvent()\n    -- re-broadcast only to players within 20 m\nend)"
     },
     {
+      "name": "gameEventTriggered",
+      "side": "client",
+      "source": "none",
+      "cancelable": false,
+      "params": [
+        {"name": "name", "type": "string", "desc": "CEventNetworkEntityDamage or CEventNetworkPlayerEnteredVehicle."},
+        {"name": "args", "type": "table", "desc": "Damage: [1] victim ped, [2] attacker (-1 if none or not known), [6] 1 if it died, [7] weapon hash (signed; 0 a vehicle or not known), [12] 1 for melee, [14] health points lost (VI:MP only), the rest 0. Entered vehicle: [1] player index, [2] vehicle."}
+      ],
+      "summary": "FiveM's game events for damage, deaths and getting into a vehicle, made by VI:MP from what it knows.",
+      "notes": "Vehicles and objects raise no damage event, and no other CEvent exists. See the client API's Game events for the differences from FiveM.",
+      "example": "AddEventHandler('gameEventTriggered', function(name, args)\n    if name == 'CEventNetworkEntityDamage' and args[6] == 1 and args[1] == PlayerPedId() then\n        print('killed by', args[2], 'with', args[7])\n    end\nend)"
+    },
+    {
       "name": "weaponDamageEvent",
       "side": "server",
       "source": "attacker player ID (integer)",
@@ -3602,9 +5973,9 @@
       "cancelable": true,
       "params": [
         {"name": "sender", "type": "integer", "desc": "Player server ID who broke them."},
-        {"name": "data", "type": "table", "desc": "{ hitGlobalId = vehicleNetId, owner = playerId, model = '0x...', posX, posY, posZ, windows = bits, tyres = bits }."}
+        {"name": "data", "type": "table", "desc": "{ hitGlobalId = vehicleNetId, owner = playerId, model = '0x...', posX, posY, posZ, windows = bits, tyres = bits, engineDamage, tankDamage }. engineDamage and tankDamage: health lost, 1.0 all of it."}
       ],
-      "summary": "Fired before windows or tyres a player broke on someone else's vehicle are broken for everyone; cancelable.",
+      "summary": "Fired before what a player shot on someone else's vehicle (windows, tyres, engine, petrol tank) reaches everyone; cancelable.",
       "notes": "VI:MP only. Damage a player does to a vehicle of their own does not raise it.",
       "example": "AddEventHandler('vehicleDamageEvent', function(sender, ev)\n    if ev.tyres ~= 0 then CancelEvent() end\nend)"
     },

@@ -74,4 +74,17 @@ inline float slowTo(float ownMps, float limitMps, bool goesBack) {
     return std::fmin(1.0f, std::fmax(limitMps, kKeepMps) / ownMps);
 }
 
+// A player who raises a weapon out of a run stands within 0.1 s. The game lets a copy run on for over a second under any
+// aim order, and a velocity written on it does nothing: 3 to 4 m past (every one of 8 stops, a real player's run played by
+// bots, 25-12). Its tasks are cleared at once instead, when it goes that much faster than its player goes that way and it
+// still has to go.
+constexpr float kAimCloseGain = 5.0f, kAimOverMps = 1.0f;
+constexpr uint64_t kAimStopRestMs = 700;
+inline bool aimStops(const float own[2], const float newest[2], const float off[2]) {
+    const float o = std::hypot(own[0], own[1]);
+    if (!(o > gait::kStartRunMps)) return false;
+    const float x = own[0] / o, y = own[1] / o;
+    return o > std::fmax(0.0f, newest[0] * x + newest[1] * y) + kAimCloseGain * std::fmax(0.0f, off[0] * x + off[1] * y) + kAimOverMps;
+}
+
 }  // namespace turns

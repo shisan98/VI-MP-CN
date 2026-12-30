@@ -407,6 +407,8 @@ if IS_SERVER then
 	function GetEntityHeading(ent) return host.entity_heading(tonumber(ent) or 0) or 0.0 end
 	function GetEntityModel(ent) return host.entity_model(tonumber(ent) or 0) or 0 end
 	function GetEntityHealth(ent) return host.entity_health(tonumber(ent) or 0) or 0 end
+	-- The wanted stars a player's own game shows them; 0 for a client that does not say them (0.3.9 and older).
+	function GetPlayerWantedLevel(player) return host.entity_stars(tonumber(player) or 0) or 0 end
 	function GetSelectedPedWeapon(ped)
 		local weapon = host.entity_weapon(tonumber(ped) or 0)
 		return weapon == 0 and UNARMED or weapon or 0

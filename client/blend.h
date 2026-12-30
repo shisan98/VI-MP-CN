@@ -1,11 +1,11 @@
 // A copy's corrections and its player's teleports, between games (blend_test.exe checks it, no game).
 //
-// - The error blend (error_blend_ms): the pose a copy follows is drawn on its player's timeline (interp.h). When a pose
+// - The error blend (vimp_error_blend_ms): the pose a copy follows is drawn on its player's timeline (interp.h). When a pose
 //   comes late, the copy has been carried past the newest one by its velocity (poseAt), and the late pose then moves
 //   where it should be at once: a jump back, or forward after a pause, that the copy followed as a turn or a slide.
 //   GTA V's network blender hides most of these by easing the error out over a fixed time. Here the same: a step of
 //   the followed point that its own motion does not explain is kept as an offset that goes to nothing in
-//   error_blend_ms, whatever its size, so a 40 ms spike and a 400 ms one both show as a short ease. A step past
+//   that time, whatever its size, so a 40 ms spike and a 400 ms one both show as a short ease. A step past
 //   maxM (a teleport, a respawn) is not eased: the offset is dropped and the copy is placed as before.
 // - The teleport mark (teleport_mark): a sender that moved more than kTeleportM between two of its poses faster than
 //   any run, fall or car (kTeleportSpeed), or after a pause of a second (a loading screen), says so with an
@@ -18,7 +18,7 @@
 
 namespace blend {
 
-constexpr float kTeleportM = 8.0f;        // a step shorter than this is never a teleport (drive's teleport_m too)
+constexpr float kTeleportM = 8.0f;        // a step shorter than this is never a teleport (drive's teleportM too)
 constexpr float kTeleportSpeed = 60.0f;   // m/s: faster than a run (7), a fall (55) or the poses of a car on foot
 constexpr float kPauseS = 1.0f;           // a step after a pause this long (a loading screen) is one too
 constexpr float kMinStepM = 0.3f;         // a step of the followed point under this is the curve's own wobble: left

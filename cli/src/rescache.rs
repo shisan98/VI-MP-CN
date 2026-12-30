@@ -4,7 +4,7 @@
 //! A VI:MP server lists its client files with their SHA-256 at `/vimp/files.json` and sends each at
 //! `/vimp/file/<sha256>`, over HTTP on the game's port (server/src/http.rs). Files are kept by their hash in
 //! `%LOCALAPPDATA%\ViMP\cache\files\<first two hex digits>\<sha256>`: the same file of two servers is kept once, and
-//! a file is taken only when its bytes give its name back. The game (vimp.asi, client/filecache.h) reads the same
+//! a file is taken only when its bytes give its name back. The game (vimp.dll, client/filecache.h) reads the same
 //! folder: the server sends it the hashes (blob::KIND_FILE_REF) and it asks only for the files it does not find.
 //!
 //! The files come over up to CONNECTIONS connections at once. A server that keeps its connections

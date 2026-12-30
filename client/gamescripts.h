@@ -10,7 +10,7 @@
 //   scripts is ended (TERMINATE_THREAD); "game scripts: ended thread <id> <hash>" the first times. Default: none.
 // - "scripts" in the chat: the list now, in the chat and the log. "scripts kill <hash>": end that script now and
 //   for the rest of the session (only in this game).
-// Our own thread (the one ViceHook runs us in) is never ended. Every native here is guarded.
+// Our own thread (the one the host runs us in) is never ended. Every native here is guarded.
 #pragma once
 
 #include <set>
@@ -76,11 +76,11 @@ const char* guess(uint32_t h) {
 bool walk(std::vector<std::pair<int, uint32_t>>& out) {
     out.clear();
     __try {
-        vh::invoke<void>(kResetIter);
+        gta::invoke<void>(kResetIter);
         for (int i = 0; i < kMaxThreads; ++i) {
-            int id = vh::invoke<int>(kNextIter);
+            int id = gta::invoke<int>(kNextIter);
             if (id == 0) break;
-            uint32_t h = static_cast<uint32_t>(vh::invoke<int>(kHashOf, id));
+            uint32_t h = static_cast<uint32_t>(gta::invoke<int>(kHashOf, id));
             out.emplace_back(id, h);
         }
         return true;
@@ -89,13 +89,13 @@ bool walk(std::vector<std::pair<int, uint32_t>>& out) {
 
 bool terminate(int id) {
     __try {
-        vh::invoke<void>(kTerminate, id);
+        gta::invoke<void>(kTerminate, id);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
 int thisThread() {
-    __try { return vh::invoke<int>(kThisThread); } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+    __try { return gta::invoke<int>(kThisThread); } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 
 std::string label(uint32_t h) {
@@ -185,7 +185,7 @@ void step(Ped me, uint64_t now) {
         logf("game scripts: our thread %d; ending %zu script(s) when they run", g.self, g.kill.size());
     }
     if (g.broken) return;
-    bool up = me.valid() && !DLC::GET_IS_LOADING_SCREEN_ACTIVE() && CAM::IS_SCREEN_FADED_IN();
+    bool up = me.valid() && !DLC::GET_IS_LOADING_SCREEN_ACTIVE() && vimp::gamehost::GameCamera::is_screen_faded_in();
     if (!up) { g.upSince = 0; return; }
     if (!g.upSince) g.upSince = now;
     if (now - g.upSince < 3000) return;

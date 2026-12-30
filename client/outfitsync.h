@@ -2,9 +2,8 @@
 // second and send the list when it changes (NODE_OUTFIT, outfit.h); a copy of another player is dressed in theirs,
 // one copy at a time (the next one starts once it is read back), with the game's outfit commands and its own outfit
 // request, then read back and dressed again while items are missing (outfit.h decides). A copy whose model is not its player's is not dressed.
-// vimp.ini: outfit_sync=1 (default); 0: nothing read, sent or put on. outfit_body=1 (default): the copy's own body goes
-// into the outfit first and only items that have a slot are put in (2: also only those the game says fit the body).
-// outfit_allow=1 (default): before a copy is dressed, the body key of each of its items is added to the game's list of
+// The copy's own body goes into the outfit first and only items that have a slot are put in.
+// Before a copy is dressed, the body key of each of its items is added to the game's list of
 // allowed bodies, which the title fills only for its two lead characters (ReVIved's A115: without it the game drops
 // those items, and a copy wore 13 to 17 of its player's 33). Included by vimp.cpp inside its namespace, after
 // weaponsync.h; log lines start "outfit:".
@@ -14,27 +13,24 @@
 // GPL-3.0-or-later, Copyright (c) the ReVIvedMP contributors; and from viper (https://github.com/viper-community/viper,
 // commit e13baa4), crates/viper-rt/src/engine.rs (`outfit_items`, `outfit_request`) with the addresses, offsets and
 // native hashes of crates/viper-layout/src/game.rs, GPL-3.0-or-later, Copyright (c) the viper contributors.
-// Changed: written in C++ for VI:MP's client; natives are called by hash through ViceHook, the game's functions only
+// Changed: written in C++ for VI:MP's client; natives are called by hash through the host, the game's functions only
 // after their first bytes match the dump, every call and read guarded; the list is not written into the outfit
 // directly and the outfit's asset references are not used (see outfit.h); the copy must pass the ped guard and have
-// its clothes part before it is captured or dressed (ReVIved's A126 crash). `outfit_allow` from the same file (A115),
+// its clothes part before it is captured or dressed (ReVIved's A126 crash). The allowed bodies from the same file (A115),
 // with longer first bytes checked (they also pin the list the add writes and its count).
-// The body step (outfit_body) is ported from vimp (gecko-vimp, https://github.com/Geckomacabre/vimp, commit c4a47fe),
+// The body step is ported from vimp (gecko-vimp, https://github.com/Geckomacabre/vimp, commit c4a47fe),
 // crates/vimp-asi/src/look.rs (`Dresser`, Step::Create), GPL-3.0-or-later, Copyright (c) the vimp contributors.
-// Changed: the fit test that gecko took out (it answers only for items already loaded) is kept as outfit_body=2 and is
-// skipped when it would leave nothing.
-// outfit_mode (vimp.ini): 0 pool (default), 1 metaped inventory dress (Kerosene), 2 auto — pool then metaped if partial.
-// Shared people (npcsync.h, npc_outfit=1): their owner reads what each wears (`wears`) and sends it on the person's
+// Shared people (npcsync.h): their owner reads what each wears (`wears`) and sends it on the person's
 // entity in the same nodes; their copies are dressed here the same way, after every player's copy that needs it.
 // Their owner also sends the outfit assets the game dressed each from (`wearsRefs`, NODE_OUTFIT_REF, outfit.h); with
-// npc_outfit_ref=1 a copy is dressed from the first of them the way the game dresses a new ped (`stepRefs`: stream the
+// vimp_npc_outfit_ref 1 a copy is dressed from the first of them the way the game dresses a new ped (`stepRefs`: stream the
 // reference with the game's OutfitRef_Stream, wait until it is loaded, apply it), and the items are not put on after
 // it (2: they are). A copy whose asset does not load in 15 s is dressed from the items. ReVIved-MP's A115 and its mode
 // 3 (`preset_stream` and the dressing in dedicated.rs, commit 60ea182, GPL-3.0-or-later, Copyright (c) the ReVIvedMP
 // contributors), with OutfitRef_Stream's address and first bytes from viper (crates/viper-layout/src/game.rs, commit
 // 0983f67, GPL-3.0-or-later, Copyright (c) the viper contributors). Not done (ReVIved found it crashed the game):
 // writing references into an outfit.
-// Players (outfit_ref, the server's vimp_player_outfit_ref; 1 by default, 0 turns it off): we send the outfit assets our own ped was
+// Players (the server's vimp_player_outfit_ref; 0, the default, turns it off): we send the outfit assets our own ped was
 // dressed from in the same node (one empty reference when it has none), and a player's copy is dressed from the first
 // of them the same way before any item is put on. For players on people's models (SetPlayerModel), whose copies the
 // item dressing leaves short of a third of their list. When that player's item list changes afterwards (they changed
@@ -78,12 +74,11 @@ constexpr uint64_t kRequestId = 0xAFA09F8BEEEE7FB7ull;  // (u32 outfit) -> 12 by
 constexpr uint64_t kIsLoaded = 0xFCB8DFE9665755DBull;   // (12-byte request in 2 cells) -> bool
 constexpr uint64_t kApply = 0x33E80177B03DA5B6ull;      // (ped, 12-byte request in 2 cells, bool false) -> bool
 constexpr int kClothesPart = 5;                         // kPedParts[5] in animsync.h: the ped's clothing component
-// The body step (outfit_body; gecko's look.rs, as the game's shower script dresses a ped).
+// The body step (gecko's look.rs, as the game's shower script dresses a ped).
 constexpr uint64_t kBody = 0xC4A66B60B1AB2291ull;  // (ped, u32 outfit) -> bool: the ped's own body, no clothes, into it
 constexpr uint64_t kSlot = 0xDD880D8F2B9452E2ull;  // (u32 item) -> u32: the item's slot (0: none)
-constexpr uint64_t kFits = 0x8822848B713C385Eull;  // (ped, u32 item) -> bool: fits the ped's body (loaded items only)
 
-// outfit_allow (ReVIved's A115). An item with an owner-specific variant has an "owner body" property: the lookup gives
+// The allowed bodies (ReVIved's A115). An item with an owner-specific variant has an "owner body" property: the lookup gives
 // its entry (the body key at +8), and both the add-item command and the outfit request drop the item unless that key
 // is on the game's list (count +0x78A94DC, array +0x78A94E0), which the title fills for its two lead characters only.
 // void* ItemBody_Find(u32 hash, u32 variant, u32 0), 17 bytes checked.
@@ -98,10 +93,10 @@ int g_on = -1;  // -1 not checked, 0 off, 1 on
 bool g_allow = false;
 std::unordered_set<uint64_t> g_allowSeen;  // items whose body was looked up already
 int g_bodiesAdded = 0;
-int g_body = 0;  // the body step: 0 off, 1 body and slots, 2 also the fit test
+bool g_body = false;  // the body step: the body first, then only items with a slot
 uintptr_t g_base = 0;
 wsync::RateLog g_rate;
-int g_fallbacks = 0;  // npc_outfit_fallback: copies dressed back in their own clothes
+int g_fallbacks = 0;  // people's copies dressed back in their own clothes
 
 // Ours: what we last read and sent.
 outfit::List g_mine;
@@ -109,7 +104,7 @@ uint32_t g_mineFold = 0, g_sentFold = 0;
 bool g_haveMine = false;
 uint64_t g_lastRead = 0;
 int g_readFails = 0;
-std::vector<uint8_t> g_mineRefsSent;  // outfit_ref: our asset references as last sent (empty: none sent yet)
+std::vector<uint8_t> g_mineRefsSent;  // our asset references as last sent (empty: none sent yet)
 // For GetPlayerOutfit (scripts.h): our clothes as last read.
 const outfit::List& mine() { return g_mine; }
 
@@ -152,15 +147,13 @@ struct Copy {
     uint64_t req[2] = {0, 0};
     int refused = 0;
     std::vector<uint32_t> refusedHashes;
-    // npc_outfit_fallback: a person's copy left missing much of its list (12-12 test of 0.2.8-beta.4: 11 of 23 items,
+    // A person's copy left missing much of its list (12-12 test of 0.2.8-beta.4: 11 of 23 items,
     // seen without clothes) is dressed back in what it wore before we dressed it.
     outfit::List own;
     bool ownRead = false, ownTried = false, useOwn = false;  // for the "differs" line (a person's copy looked unlike it, 12-12)
     outfit::List put;  // the items put into the outfit (all of the list without the body step)
     int left = 0;      // items left off by the body step
-    bool metapedPath = false;  // dress through ometa::dressPed instead of the outfit pool
-    bool metapedTried = false; // auto mode: already tried metaped after a partial pool dress
-    // npc_outfit_ref: a person's copy dressed from its original's outfit asset (`stepRefs`).
+    // vimp_npc_outfit_ref: a person's copy dressed from its original's outfit asset (`stepRefs`).
     outfit::Refs refs;          // as its owner sent them
     enum RefState : uint8_t { REF_NONE, REF_STREAMING, REF_APPLIED, REF_FAILED } refState = REF_NONE;
     outfit::AssetRef refUsed;   // the reference streamed or applied
@@ -178,11 +171,7 @@ int g_dressed = 0, g_partial = 0, g_failed = 0;
 bool on() {
     if (g_on >= 0) return g_on == 1;
     g_on = 0;
-    if (!g_cfg.outfitSync) {
-        logf("outfit: off: outfit_sync=0");
-        return false;
-    }
-    g_base = reinterpret_cast<uintptr_t>(getGameBase());
+    g_base = reinterpret_cast<uintptr_t>(vimp::host::gameBase());
     if (!g_base) {
         logf("outfit: off: no game image");
         return false;
@@ -198,7 +187,7 @@ bool on() {
         return false;
     }
     for (uint64_t n : {kCreate, kRelease, kCapture, kAddItem, kRequestId, kIsLoaded, kApply})
-        if (!nativeExists(n)) {
+        if (!vimp::gamehost::has_native({n})) {
             logf("outfit: off: native 0x%016llX is not in this game", (unsigned long long)n);
             return false;
         }
@@ -206,17 +195,14 @@ bool on() {
     logf("outfit: on (node %u; 5 functions match the dump, 7 natives found; ours read once a second, copies dressed one at "
          "a time, nearest first, the next once one is read back: up to %d passes, %d attempts, kept %llu s)",
          outfit::NODE_OUTFIT, outfit::Dress::kPasses, outfit::Dress::kAttempts, (unsigned long long)(outfit::Dress::kKeep / 1000));
-    g_body = g_cfg.outfitBody;
-    for (uint64_t n : {kBody, kSlot, kFits}) {
-        if (!g_body || (n == kFits && g_body < 2) || nativeExists(n)) continue;
-        logf("outfit: native 0x%016llX is not in this game: %s", (unsigned long long)n,
-             n == kFits ? "no fit test (outfit_body=1)" : "body step off, every item put in");
-        g_body = n == kFits ? 1 : 0;
+    g_body = true;
+    for (uint64_t n : {kBody, kSlot}) {
+        if (vimp::gamehost::has_native({n})) continue;
+        logf("outfit: native 0x%016llX is not in this game: body step off, every item put in", (unsigned long long)n);
+        g_body = false;
     }
     g_allow = false;
-    if (!g_cfg.outfitAllow) {
-        logf("outfit: allowed bodies off (outfit_allow=0)");
-    } else {
+    {
         uint8_t a[17] = {}, b[24] = {};
         if (!readBytes(g_base + kItemBody, a, sizeof a) || std::memcmp(a, kItemBodyHead, sizeof a) != 0)
             logf("outfit: allowed bodies off: the item body lookup at +0x%X is not what the dump has (%s)", kItemBody, headText(g_base, kItemBody).c_str());
@@ -229,10 +215,7 @@ bool on() {
             logf("outfit: allowed bodies on (2 functions match the dump; %u bodies in the game's list now)", n);
         }
     }
-    if (!g_body) logf("outfit: body step off%s", g_cfg.outfitBody ? "" : " (outfit_body=0)");
-    else logf("outfit: body step on: the copy's body first, then only items with a slot%s", g_body == 2 ? " that fit it" : "");
-    if (g_cfg.outfitMode == 1 || g_cfg.outfitMode == 2) (void)ometa::ready();
-    logf("outfit: mode %s (outfit_mode=%d)", g_cfg.outfitMode == 1 ? "metaped" : g_cfg.outfitMode == 2 ? "auto" : "pool", g_cfg.outfitMode);
+    if (g_body) logf("outfit: body step on: the copy's body first, then only items with a slot");
     return true;
 }
 
@@ -240,39 +223,36 @@ bool on() {
 struct Cells { uint64_t a, b; };
 
 bool nCreate(uint32_t& h) {
-    __try { h = vh::invoke<uint32_t>(kCreate); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    __try { h = gta::invoke<uint32_t>(kCreate); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     return (h & 0xFFFF) != 0xFFFF;
 }
 void nRelease(uint32_t h) {
-    __try { vh::invoke<void>(kRelease, h); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    __try { gta::invoke<void>(kRelease, h); } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 bool nCapture(Ped p, uint32_t h) {
-    __try { return vh::invoke<bool>(kCapture, p, h); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    __try { return gta::invoke<bool>(kCapture, p, h); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 bool nAddItem(uint32_t h, uint64_t key) {
-    __try { return vh::invoke<bool>(kAddItem, h, key); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    __try { return gta::invoke<bool>(kAddItem, h, key); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 bool nRequestId(uint32_t h, uint64_t out[2]) {
     Cells c{};
-    __try { c = vh::invoke<Cells>(kRequestId, h); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    __try { c = gta::invoke<Cells>(kRequestId, h); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     out[0] = c.a;
     out[1] = c.b & 0xFFFFFFFFull;
     return true;
 }
 bool nIsLoaded(const uint64_t r[2]) {
-    __try { return vh::invoke<bool>(kIsLoaded, r[0], r[1]); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    __try { return gta::invoke<bool>(kIsLoaded, r[0], r[1]); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 bool nBody(Ped p, uint32_t h) {
-    __try { return vh::invoke<bool>(kBody, p, h); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    __try { return gta::invoke<bool>(kBody, p, h); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 uint32_t nSlot(uint32_t item) {
-    __try { return vh::invoke<uint32_t>(kSlot, item); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
-}
-bool nFits(Ped p, uint32_t item) {
-    __try { return vh::invoke<bool>(kFits, p, item); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    __try { return gta::invoke<uint32_t>(kSlot, item); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 bool nApply(Ped p, const uint64_t r[2]) {
-    __try { return vh::invoke<bool>(kApply, p, r[0], r[1], false); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    __try { return gta::invoke<bool>(kApply, p, r[0], r[1], false); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 bool request(uint32_t h) {
     alignas(16) uint64_t done[4] = {0, 0, 0, 0}, failed[4] = {0, 0, 0, 0};
@@ -441,7 +421,7 @@ void readMine(Ped me, uint64_t now) {
             logf("outfit: our own clothes could not be read (%d times so far)", g_readFails);
         return;
     }
-    // outfit_ref: the assets our ped was dressed from, when they change. A ped with none (or after a model with some)
+    // The assets our ped was dressed from, when they change. A ped with none (or after a model with some)
     // sends one empty reference, which no game takes for an asset: its copies go back to the items.
     if (withRefs && g_myId >= 0) {
         refs = outfit::keepPlausible(refs);
@@ -507,13 +487,12 @@ void onRefsNode(uint16_t net, const std::vector<uint8_t>& d) {
 
 int g_refsApplied = 0, g_refsFailed = 0, g_refsStreaming = 0;
 
-// npc_outfit_ref: the copies of shared people whose owner sent an asset reference, a few at a time: stream the first
+// vimp_npc_outfit_ref: the copies of shared people whose owner sent an asset reference, a few at a time: stream the first
 // reference, wait until it is loaded (15 s at most), apply it. Apart from the item dressing (one copy at a time), as
 // streaming takes the game a moment for each.
 // Which way a copy of that kind is dressed from its asset: 0 not, 1 the asset alone, 2 the asset then the items.
-// Shared people: npc_outfit_ref; players: outfit_ref.
 int refMode(uint8_t kind) {
-    if (kind == ENTITY_PED) return g_cfg.npcOutfit ? g_cfg.npcOutfitRef : 0;
+    if (kind == ENTITY_PED) return g_cfg.npcOutfitRef;
     if (kind == ENTITY_PLAYER) return g_cfg.outfitRef;
     return 0;
 }
@@ -578,8 +557,8 @@ void stepRefs(uint64_t now) {
 
 // A person's copy that its asset dresses (npc_outfit_ref): no item dressing before the asset is applied or given up
 // (it would be undone), nor after it with npc_outfit_ref=1.
-// A player's copy (outfit_ref=1): the asset stands for the item list that came with it. A list that changes after
-// that is its player changing clothes, which the asset does not know: the items are put on then, as without outfit_ref.
+// A player's copy (vimp_player_outfit_ref 1): the asset stands for the item list that came with it. A list that changes after
+// that is its player changing clothes, which the asset does not know: the items are put on then, as without it.
 bool refsDress(Copy& c, uint8_t kind) {
     const int mode = refMode(kind);
     if (!mode || g_refStream != 1) return false;
@@ -627,22 +606,11 @@ void forgetAll() {
 }
 
 // A session ends (a new one starts): copies and what the server has of ours start over.
-// outfit_mode changed while playing (the settings menu): MetaPed is looked up if the new mode uses it, and every
-// copy not being dressed now is dressed again the new way.
-void modeChanged() {
-    if (g_cfg.outfitMode == 1 || g_cfg.outfitMode == 2) (void)ometa::ready();
-    int n = 0;
-    for (auto& [id, c] : g_copies)
-        if (!c.busy) { c.dressedFold = 0; c.metapedTried = false; ++n; }
-    logf("outfit: mode %s (outfit_mode=%d, from the settings menu): %d copies dressed again",
-         g_cfg.outfitMode == 1 ? "metaped" : g_cfg.outfitMode == 2 ? "auto" : "pool", g_cfg.outfitMode, n);
-}
-
 bool wearLocalPiece(Ped p, const uint8_t* key);  // below
 
 void startLoose(Loose& l, Ped p, outfit::List want, outfit::List worn, uint64_t now) {
     l.clear();
-    if (!g_body || !ometa::pieceReady() || !nativeExists(ometa::kWearNative)) return;
+    if (!g_body || !ometa::pieceReady() || !vimp::gamehost::has_native({ometa::kWearNative})) return;
     for (outfit::Item& it : want) it.cat = nSlot(it.hash);
     for (outfit::Item& it : worn) it.cat = nSlot(it.hash);
     for (const outfit::Item& it : outfit::leftOff(want, worn)) {
@@ -699,7 +667,7 @@ struct LocalPiece {
 
 bool removeLocalPiece(Ped p, uint32_t item) {
     __try {
-        vh::invoke<void>(ometa::kTakeOffNative, p, item);
+        gta::invoke<void>(ometa::kTakeOffNative, p, item);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -709,13 +677,13 @@ bool wearLocalPiece(Ped p, const uint8_t* key) {
     memcpy(&lo, key, 8);
     memcpy(&hi, key + 8, 4);
     __try {
-        return vh::invoke<bool>(ometa::kWearNative, p, lo, hi, true);
+        return gta::invoke<bool>(ometa::kWearNative, p, lo, hi, true);
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
 const char* changeLocalPiece(Ped me, uint32_t hash, uint32_t variant, bool remove, uint32_t expectedCategory = 0) {
     if (!on() || !g_body || !me.valid() || !hasClothes(me) || !ometa::pieceReady() ||
-        !nativeExists(ometa::kWearNative) || !nativeExists(ometa::kTakeOffNative)) return "not available";
+        !vimp::gamehost::has_native({ometa::kWearNative}) || !vimp::gamehost::has_native({ometa::kTakeOffNative})) return "not available";
     if (g_localPiece.active) return "busy";
     if (remove) {
         outfit::List worn;
@@ -775,7 +743,7 @@ void retireLocalDress();
 void endLocalDress();
 
 const char* wearLocalRefs(Ped me, const outfit::Refs& refs) {
-    if (!on() || !me.valid() || !hasClothes(me) || !nativeExists(kIsLoaded) || !nativeExists(kApply) || !refStreamOk()) return "not available";
+    if (!on() || !me.valid() || !hasClothes(me) || !vimp::gamehost::has_native({kIsLoaded}) || !vimp::gamehost::has_native({kApply}) || !refStreamOk()) return "not available";
     if (refs.empty() || !refs.refs[0].plausible()) return "no outfit refs";
     if (g_localRefs.state == 1 || g_localPiece.active || dressingLocal()) return "busy";
     LocalRefs job;
@@ -843,7 +811,7 @@ bool addBody(uint64_t key) {
     }
 }
 
-// outfit_allow: the body key of each item of `l` not looked up before goes on the game's list, under the outfit
+// The allowed bodies: the body key of each item of `l` not looked up before goes on the game's list, under the outfit
 // pool's lock. Logged per player when it looked at new items. who: whose items, for the log ("player 3 (name)").
 void allow(const std::string& who, const outfit::List& l, uint64_t now) {
     if (!g_allow) return;
@@ -880,10 +848,8 @@ void allow(uint16_t id, const Remote& rm, const outfit::List& l, uint64_t now) {
     if (g_allow) allow("player " + std::to_string(id) + " (" + rm.name + ")", l, now);
 }
 
-// The items of `l` to put into the copy's outfit. Without the body step, all; with it, those that have a slot and, at
-// outfit_body=2, fit the body (a fresh copy has none of its items loaded, so the game says none fits: then the fit test
-// is skipped, as gecko found applying an empty look strips the ped).
-void choose(Ped p, const outfit::List& l, outfit::List& put, int& left) {
+// The items of `l` to put into the copy's outfit. Without the body step, all; with it, those that have a slot.
+void choose(const outfit::List& l, outfit::List& put, int& left) {
     put.clear();
     left = 0;
     if (!g_body) {
@@ -894,13 +860,6 @@ void choose(Ped p, const outfit::List& l, outfit::List& put, int& left) {
         if (nSlot(it.hash)) put.push_back(it);
         else ++left;
     }
-    if (g_body < 2) return;
-    outfit::List fit;
-    for (const outfit::Item& it : put)
-        if (nFits(p, it.hash)) fit.push_back(it);
-    if (fit.empty()) return;
-    left += static_cast<int>(put.size() - fit.size());
-    put.swap(fit);
 }
 
 // SetPlayerOutfit and SetPlayerOutfitItem: our own ped dressed the way the copies are (work): an outfit of the pool with
@@ -939,6 +898,21 @@ void endLocalDress() {
 
 bool dressingLocal() { return g_localDress.active && !g_localDress.job.pass; }
 
+// RebuildPlayerOutfit: what the player wears, built again as a whole.
+const char* rebuildLocal(Ped me) {
+    if (!on() || !ometa::ready()) return "not available";
+    if (g_localPiece.active || g_localRefs.state == 1 || dressingLocal() || !g_localLoose.pieces.empty()) return "busy";
+    if (!me.valid() || !hasClothes(me)) return "no clothing component";
+    outfit::List worn;
+    if (!wears(me, worn)) return "capture failed";
+    allow("us", worn, GetTickCount64());  // the build leaves out what is made for a body not on the game's list
+    // Filled by the capture, which reads everything the ped wears. Kerosene's copy (0x01905CE10F8F2159) had 7 of the 25
+    // items of a person's model, and the build then dropped the head (2026-12-23).
+    const char* why = ometa::rebuildPed(me, [](Ped p, uint32_t h) { return nCapture(p, h); });
+    if (!why) logf("outfit: our look built again as a whole: %zu items", worn.size());
+    return why;
+}
+
 const char* dressLocal(Ped me, const outfit::List& list, uint64_t now) {
     if (!on() || !g_body) return "not available";
     if (!me.valid() || !hasClothes(me)) return "no clothing component";
@@ -975,7 +949,7 @@ void stepLocalDress(Ped me, uint64_t now) {
     switch (d.job.next(now)) {
     case outfit::NOTHING: break;
     case outfit::BUILD: {
-        choose(me, d.list, d.put, d.left);
+        choose(d.list, d.put, d.left);
         outfit::List worn;
         if (d.job.pass > 0 && wears(me, worn) && outfit::nothingToAdd(d.put, worn)) {
             d.job.keep();
@@ -1044,7 +1018,7 @@ void work(uint16_t id, Remote& rm, Copy& c, uint64_t now) {
     case outfit::NOTHING:
         break;
     case outfit::BUILD: {
-        if (rm.kind == ENTITY_PED && g_cfg.npcOutfitFallback && !c.ownRead && !c.useOwn) {
+        if (rm.kind == ENTITY_PED && !c.ownRead && !c.useOwn) {
             outfit::List mine;
             if (wears(rm.ped, mine) && !mine.empty()) {
                 c.own = mine;
@@ -1056,7 +1030,7 @@ void work(uint16_t id, Remote& rm, Copy& c, uint64_t now) {
         if (c.job.pass > 0) {
             outfit::List put, worn;
             int left = 0;
-            choose(rm.ped, *l, put, left);
+            choose(*l, put, left);
             if (wears(rm.ped, worn) && outfit::nothingToAdd(put, worn)) {
                 if (g_rate.ok(now, "outfit:"))
                     logf("outfit: player %u (%s): pass %d not applied: the copy wears all %zu items it would put on (%d more have no slot): it "
@@ -1071,27 +1045,6 @@ void work(uint16_t id, Remote& rm, Copy& c, uint64_t now) {
         c.left = 0;
         c.put.clear();
         const char* why = "the outfit could not be made or requested";
-        if (c.metapedPath && ometa::g_on == 1) {
-            choose(rm.ped, *l, c.put, c.left);
-            if (c.put.empty() && !l->empty()) {
-                c.job.built(false, now, "none of its items has a slot");
-                break;
-            }
-            allow(id, rm, c.put, now);
-            const char* mwhy = nullptr;
-            const bool ok = ometa::dressPed(rm.ped, c.put, &mwhy);
-            c.job.built(ok, now, mwhy ? mwhy : why);
-            if (ok) {
-                c.job.phase = outfit::Dress::APPLIED;
-                c.job.at = now;
-                c.job.pass = 1;
-                c.job.checked = false;
-            }
-            if (g_rate.ok(now, "outfit:"))
-                logf("outfit: player %u (%s): metaped dress from %zu items, pass %d%s", id, rm.name.c_str(), l->size(), c.job.pass + 1,
-                     ok ? "" : (mwhy ? std::string(": ") + mwhy : "").c_str());
-            break;
-        }
         uint32_t h = 0;
         bool ok = nCreate(h);
         if (ok) {
@@ -1102,7 +1055,7 @@ void work(uint16_t id, Remote& rm, Copy& c, uint64_t now) {
                 why = "the game could not read the copy's body";
             }
             if (ok) {
-                choose(rm.ped, *l, c.put, c.left);
+                choose(*l, c.put, c.left);
                 if (c.put.empty() && !l->empty()) {
                     ok = false;  // applied empty, it would strip the copy (gecko)
                     why = "none of its items has a slot";
@@ -1194,9 +1147,8 @@ void work(uint16_t id, Remote& rm, Copy& c, uint64_t now) {
         break;
     case outfit::DONE: {
         const outfit::Dress& j = c.job;
-        const bool autoRetry = j.last > 0 && g_cfg.outfitMode == 2 && !c.metapedTried && ometa::g_on == 1 && !c.metapedPath;
         c.busy = false;
-        c.dressedFold = autoRetry ? c.dressedFold : c.jobFold;
+        c.dressedFold = c.jobFold;
         freeTurn(id);
         if (j.pass == 0) {
             ++g_failed;
@@ -1209,9 +1161,9 @@ void work(uint16_t id, Remote& rm, Copy& c, uint64_t now) {
             logf("outfit: player %u (%s): dressed, %zu of %zu items after %d pass%s (%d refused by the game, %d of %zu left off)", id,
                  rm.name.c_str(), outfit::itemsOn(l->size(), j.last), l->size(), j.pass, j.pass == 1 ? "" : "es", c.refused, c.left, l->size());
         }
-        // npc_outfit_fallback: much of a person's list left off: back in what its copy wore (dressed, if not as it is).
+        // Much of a person's list left off: back in what its copy wore (dressed, if not as it is).
         int missed = j.pass > 0 && j.last > 0 ? j.last : 0;
-        if (!autoRetry && rm.kind == ENTITY_PED && g_cfg.npcOutfitFallback && c.ownRead && !c.ownTried && !c.useOwn && missed >= 3 &&
+        if (rm.kind == ENTITY_PED && c.ownRead && !c.ownTried && !c.useOwn && missed >= 3 &&
             missed * 4 >= static_cast<int>(c.put.size())) {
             c.ownTried = true;
             c.useOwn = true;
@@ -1222,14 +1174,6 @@ void work(uint16_t id, Remote& rm, Copy& c, uint64_t now) {
             logf("outfit: player %u (npc): %d of %zu items left off: dressed back in its own %zu (%d so far)", id, missed, c.put.size(),
                  c.own.size(), g_fallbacks);
             break;  // it starts when it has the turn (step)
-        }
-        if (autoRetry) {
-            c.metapedTried = true;
-            c.metapedPath = true;
-            c.busy = true;
-            c.job = outfit::Dress(now);
-            c.jobFold = c.fold;
-            logf("outfit: player %u (%s): auto mode retry with metaped (%d missing)", id, rm.name.c_str(), j.last);
         }
         break;
     }
@@ -1296,10 +1240,10 @@ void step(Ped me, uint64_t now) {
         if (c.holding) ++kept;
     }
     if (g_activeSet || kept >= outfit::kMaxKept) return;
-    // The next copy that needs dressing (outfit.h, turn): players' copies first, then shared people's (npc_outfit).
+    // The next copy that needs dressing (outfit.h, turn): players' copies first, then shared people's.
     if (!me.valid()) return;
     const Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
-    for (int pass = 0; pass < (g_cfg.npcOutfit ? 2 : 1); ++pass) {
+    for (int pass = 0; pass < 2; ++pass) {
         uint8_t kind = pass ? ENTITY_PED : ENTITY_PLAYER;
         Copy* best = nullptr;
         uint16_t bestId = 0;
@@ -1345,8 +1289,6 @@ void step(Ped me, uint64_t now) {
         best->waitsSince = 0;
         best->job = outfit::Dress(now);
         best->jobFold = bestFold;
-        best->metapedPath = g_cfg.outfitMode == 1 && ometa::g_on == 1;
-        best->metapedTried = best->metapedPath;
         g_active = bestId;
         g_activeSet = true;
         work(bestId, g_remotes.find(bestId)->second, *best, now);

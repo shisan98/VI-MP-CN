@@ -53,7 +53,7 @@ fn forget() {
 }
 
 /// 32 hex digits nobody can guess (std's hash keys are seeded from the system's random numbers).
-fn state() -> String {
+pub fn random_hex() -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut out = String::new();
     for i in 0..2u64 {
@@ -105,7 +105,7 @@ pub fn link(hub: &str, open_in_browser: impl FnOnce(&str) -> bool) -> Result<Str
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("could not listen on this PC ({e})"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-    let st = state();
+    let st = random_hex();
     let url = format!("{hub}/auth/game?port={port}&state={st}");
     if !open_in_browser(&url) {
         return Err(format!("could not open {url}"));
@@ -208,8 +208,8 @@ mod tests {
         assert_eq!(query(line, "nope"), None);
         assert_eq!(unescape("100%"), "100%");
         assert_eq!(unescape("%zz"), "%zz");
-        let a = state();
-        assert!(a.len() == 32 && a != state());
+        let a = random_hex();
+        assert!(a.len() == 32 && a != random_hex());
         assert!(hex64(&"ab".repeat(32)) && !hex64(&"AB".repeat(32)) && !hex64("ab"));
     }
 }

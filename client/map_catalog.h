@@ -185,7 +185,6 @@ struct Catalog {
         std::vector<Item> out;
         const auto& node = nodes.at(key);
         if (!node.visible) return out;
-        if (node.parent) out.push_back({{Kind::Heading, node.label}});
         uint32_t section = 0;
         for (auto item : node.items) {
             if (item.row.kind == Kind::Section) { section = item.row.value; continue; }
@@ -194,7 +193,6 @@ struct Catalog {
             section = 0;
             out.push_back(item);
         }
-        if (node.parent && out.size() == 1) out.clear();
         return out;
     }
 };

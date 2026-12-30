@@ -4,9 +4,9 @@ It reads names and their registration guards from the sources:
   - FiveM's own natives: ext/native-decls/*.md of a citizenfx/fivem checkout (name, side, game).
   - GTA V's natives as FiveM names them: ext/natives/natives_stash/gta_universal.lua.
   - VI:MP: the Lua preludes, their host tables in script.rs and scripts.cpp, and client/natives_fivem.inc.
-  - GTA VI's natives: ViceHook's data/natives-*.json.
+  - GTA VI's natives: client/host/data/natives-*.json.
 
-    python tools/compat_report.py [fivem checkout] [ViceHook folder]
+    python tools/compat_report.py [fivem checkout] [NativeDB folder]
 """
 import collections
 import json
@@ -16,7 +16,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FIVEM = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else str(ROOT.parent / "cfx-ref" / "fivem"))
-VH = pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else str(ROOT.parent / "vicehook"))
+VH = pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else str(ROOT / "client" / "host" / "data"))
 
 # The game natives that FiveM resources call the most (hand-picked from ESX, QBCore, ox and
 # pma-voice client code), to see at a glance what a typical resource would find.
@@ -166,8 +166,8 @@ def missing_side(name, side, has):
 
 
 def vi_natives():
-    """GTA VI's natives from ViceHook: ({ FiveM name } with a checked name, { FiveM name } with a guide name)."""
-    src = sorted((VH / "data").glob("natives-*.json"))[-1]
+    """GTA VI's natives from the NativeDB: ({ FiveM name } with a checked name, { FiveM name } with a guide name)."""
+    src = sorted(VH.glob("natives-*.json"))[-1]
     db = json.loads(src.read_text(encoding="utf-8"))["natives"]
     plain, guide = set(), set()
     for name in db:

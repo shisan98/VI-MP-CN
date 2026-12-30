@@ -18,6 +18,12 @@ int main() {
     assert(room(1000, 500, refbudget::For::List) == 0);
     assert(room(1000, 500) == 250);
 
+    // The objects the client looks at stop between the two: what is left after them is for people and traffic.
+    assert(room(1000, 624, refbudget::For::Objects) == 1);
+    assert(room(1000, 625, refbudget::For::Objects) == 0);
+    assert(room(1000, 625) == 125);
+    assert(room(1850, 1157, refbudget::For::Objects) == 0 && room(1850, 1157) == 231);  // the game's own table
+
     // Asking for everything, over and over, never takes the game's part.
     uint32_t used = 300;
     for (int i = 0; i < 5000; ++i)

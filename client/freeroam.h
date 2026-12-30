@@ -3,18 +3,19 @@
 // Included inside vimp.cpp's namespace, just before tick() (it uses logf, iniString, sendMsg, vec, nowMs).
 // What it does, once the world is up:
 // - Asks the server where players start (INFO; the server's --spawn) and puts us there, once per start.
-//   freeroam_spawn=x,y,z[,heading] in vimp.ini wins over the server's.
-// - No police: wanted level capped at 0 and cleared every second (freeroam_wanted=1 leaves it alone).
+// - No police: wanted level capped at 0 and cleared every second.
 // - Lists the game's script threads (hash of each) in vimp.log at start and whenever the list changes, so
-//   the story's scripts can be named; freeroam_kill=hash,hash,... ends those threads whenever they run. The story
+//   the story's scripts can be named; freeroam_kill=hash,hash,... asks those threads to exit whenever they run. The story
 //   starts its prologue again about once a second; looked for once a second (as before 0.2.7), each new one ran up
 //   to a second before it was ended, and in that time it took the player's tasks away: getting into a car was
 //   cancelled 5 times in 6. Now they are looked for every frame (freeroam_kill_ms=0; 1000 is the old way).
-// - freeroam_peds / freeroam_cars (0..1): how many people and cars the game puts around (default: as is).
 // - The story's mission icons go from the map and the minimap. No running script
 //   keeps them: with every story script ended they are still there.
 // - The story's missions and the side jobs go from the pause map too: its Story list, their icons, and the purple
 //   icons of the side characters (Shirley's errands). See hideMissions().
+// - After a death the story's scripts are ended with the screen black too: the death's fade gave the prologue time to
+//   start and take the player to its own place. If it still does, the player goes back to where they came back to
+//   life. See AfterDeath in freeroam_handoff.h.
 // - Says in vimp.log how the start went, so a player who is left in the prologue can send why: a "freeroam: start
 //   report:" line 30 s after the world is up (was the prologue seen, ended, did it stay ended, the spawn), and a line
 //   when the world is not up a minute after our ped exists (nothing is ended until it is). See report().
@@ -26,10 +27,7 @@ namespace freeroam {
 
 struct State {
     bool loaded = false, on = false;
-    bool wanted = false;               // freeroam_wanted=1: keep the police
-    float peds = -1.0f, cars = -1.0f;  // density multipliers, -1: leave the game's
     std::vector<uint32_t> kill;        // script hashes to end
-    bool haveLocalSpawn = false;
     float spawn[4] = {};
     // the server's answer
     bool asked = false, answered = false, serverSpawn = false;
@@ -48,6 +46,10 @@ struct State {
     uint64_t intruderSince = 0;        // a script to end is running since then (0: none)
     uint64_t lastIntruderStart = 0, lastIntruderRan = 0;  // the last one: when it started, how long it ran
     StoryHandoff storyHandoff;
+    uint64_t prologueSeen = 0;         // the prologue was last in the list of scripts (0: never)
+    AfterDeath afterDeath;
+    bool goingBack = false;            // place() takes the player to back, not to the spawn point
+    float back[4] = {};
     // the story's map icons
     uint64_t blipNext = 0;
     int blipPass = 0, blipHidden = 0;
@@ -61,24 +63,10 @@ struct State {
     bool reported = false, notUpSaid = false, spawnFailed = false;
     int prologueEnded = 0, prologueKept = 0;  // F024C932 ended, and still there with the same thread after it
     uint64_t prologueFirst = 0;               // when it was first ended (0: never)
-    std::vector<int> endedIds;                // the threads ended at the last pass
+    std::vector<int> exitAsked;               // the threads already asked to exit: each is asked once
 } g;
 
 constexpr uint32_t kPrologue = 0xF024C932u;
-
-std::vector<float> floats(const std::string& s) {
-    std::vector<float> out;
-    const char* p = s.c_str();
-    while (*p) {
-        char* end = nullptr;
-        float v = std::strtof(p, &end);
-        if (end == p) break;
-        out.push_back(v);
-        p = end;
-        while (*p == ',' || *p == ' ') ++p;
-    }
-    return out;
-}
 
 void load() {
     g.loaded = true;
@@ -88,11 +76,6 @@ void load() {
         logf("freeroam: off (story mode): the story's scripts are left alone, a new game plays its prologue");
         return;
     }
-    g.wanted = iniString("freeroam_wanted", "0") == "1";
-    auto peds = floats(iniString("freeroam_peds", ""));
-    auto cars = floats(iniString("freeroam_cars", ""));
-    if (!peds.empty()) g.peds = peds[0];
-    if (!cars.empty()) g.cars = cars[0];
     // Always ended: F024C932, the prologue (a new game starts it; the story starts it again whenever it ends), and
     // 02FF4AE9, the story's script of a game past the prologue (a save). freeroam_kill adds to
     // them (a vimp.ini written by an older version names only the prologue).
@@ -107,13 +90,7 @@ void load() {
         while (*p == ',' || *p == ' ') ++p;
     }
     g.killMs = std::clamp(std::atoi(iniString("freeroam_kill_ms", "0").c_str()), 0, 5000);
-    auto sp = floats(iniString("freeroam_spawn", ""));
-    if (sp.size() >= 3) {
-        g.haveLocalSpawn = true;
-        for (size_t k = 0; k < 4; ++k) g.spawn[k] = k < sp.size() ? sp[k] : 0.0f;
-    }
-    logf("freeroam: on (police %s, peds %.2f, cars %.2f, %zu scripts to end, looked for every %d ms, spawn %s)",
-         g.wanted ? "on" : "off", g.peds, g.cars, g.kill.size(), g.killMs, g.haveLocalSpawn ? "from vimp.ini" : "from the server");
+    logf("freeroam: on (no police, %zu scripts to end, looked for every %d ms, spawn from the server)", g.kill.size(), g.killMs);
 }
 
 // INFO_REPLY (type 13): u64 t, u16 version, string name, u8 players, u8 max, u8 has spawn, [4 Ã— f32].
@@ -135,7 +112,7 @@ void onInfo(const uint8_t* b, size_t n) {
     if (!r.ok || g.answered) return;
     g.answered = true;
     logf("freeroam: server \"%s\" (%d/%d players)%s", name.c_str(), players, max, has ? "" : ", no spawn point");
-    if (has && !g.haveLocalSpawn) {
+    if (has) {
         g.serverSpawn = true;
         std::memcpy(g.spawn, s, sizeof s);
         logf("freeroam: spawn %.1f %.1f %.1f, heading %.0f", s[0], s[1], s[2], s[3]);
@@ -144,7 +121,9 @@ void onInfo(const uint8_t* b, size_t n) {
 
 constexpr float kMissionRange = 120.0f;
 
-void scanScripts(Ped me, uint64_t now) {
+// `shown`: the world is up. Without it (a death's black screen) the story's scripts are ended all the same, but no new
+// ones are learned: what the game starts to bring the player back is not a mission's.
+void scanScripts(Ped me, uint64_t now, bool shown) {
     std::vector<std::pair<int, uint32_t>> now_list;
     g_step = "freeroam: script iterator";
     SCRIPT::SCRIPT_THREAD_ITERATOR_RESET();
@@ -155,9 +134,13 @@ void scanScripts(Ped me, uint64_t now) {
         now_list.emplace_back(id, static_cast<uint32_t>(SCRIPT::_GET_HASH_OF_THREAD(id)));
         g_step = "freeroam: script iterator";
     }
+    // Forget the ones that are gone: the list stays short, and an id the game uses again is asked again.
+    g.exitAsked.erase(std::remove_if(g.exitAsked.begin(), g.exitAsked.end(), [&](int id) {
+        return std::none_of(now_list.begin(), now_list.end(), [&](auto& t) { return t.first == id; });
+    }), g.exitAsked.end());
     // A mission's own script starts when the player comes near its blip, story script or not: one that starts within
     // kMissionRange of a mission blip joins the scripts to end. 71BD9CF7 starts everywhere, all the time; 5B5EEFFE is ours.
-    if (!g.storyAt.empty() && !g.threads.empty()) {
+    if (shown && !g.storyAt.empty() && !g.threads.empty()) {
         g_step = "freeroam: our coords";
         Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
         bool close = false;
@@ -176,18 +159,21 @@ void scanScripts(Ped me, uint64_t now) {
     bool pass = g.killMs <= 0 || now - g.lastKillPass >= static_cast<uint64_t>(g.killMs);
     if (pass) g.lastKillPass = now;
     bool intruder = false;
-    std::vector<int> ended;
     for (auto& [id, h] : now_list) {
         if (std::find(g.kill.begin(), g.kill.end(), h) != g.kill.end()) {
             intruder = true;
+            if (h == kPrologue) g.prologueSeen = now;
             if (!g.intruderSince) g.intruderSince = g.lastIntruderStart = now;
             if (!pass) continue;
-            // The same thread, ended at the last pass and still listed: TERMINATE_THREAD did not take in this game.
-            if (h == kPrologue && std::find(g.endedIds.begin(), g.endedIds.end(), id) != g.endedIds.end() && g.prologueKept++ == 0)
-                logf("freeroam: the prologue (thread %d) is still running after it was ended: this game does not let it go", id);
-            g_step = "freeroam: end script";
-            SCRIPT::TERMINATE_THREAD(id);
-            ended.push_back(id);
+            // Asked, never TERMINATE_THREAD: that can fault in the game's script table and freeze the screen.
+            if (std::find(g.exitAsked.begin(), g.exitAsked.end(), id) != g.exitAsked.end()) {
+                if (h == kPrologue && now - g.lastKill > 5000 && g.prologueKept++ == 0)
+                    logf("freeroam: the prologue (thread %d) is still running after it was asked to exit: this game does not let it go", id);
+                continue;
+            }
+            g.exitAsked.push_back(id);
+            g_step = "freeroam: ask script to exit";
+            SCRIPT::_REQUEST_THREAD_EXIT(id);
             if (h == kPrologue) {
                 if (!g.prologueFirst) g.prologueFirst = now;
                 ++g.prologueEnded;
@@ -195,7 +181,7 @@ void scanScripts(Ped me, uint64_t now) {
             g.lastKill = now;
             g.lastIntruderRan = now - g.intruderSince;
             // The story starts it again about once a second: log the first time, then every 100.
-            if (g.killed % 100 == 0) logf("freeroam: ended script %08X (thread %d), %d times so far", h, id, g.killed + 1);
+            if (g.killed % 100 == 0) logf("freeroam: asked script %08X to exit (thread %d), %d times so far", h, id, g.killed + 1);
             ++g.killed;
         }
     }
@@ -204,8 +190,8 @@ void scanScripts(Ped me, uint64_t now) {
         v.erase(std::remove_if(v.begin(), v.end(), [](auto& t) { return std::find(g.kill.begin(), g.kill.end(), t.second) != g.kill.end(); }), v.end());
         return v;
     };
-    if (pass) g.endedIds = ended;
     if (!intruder || pass) g.intruderSince = 0;
+    if (!shown) return;
     if (quiet(now_list) != quiet(g.threads)) {
         std::string added, gone;
         char one[24];
@@ -227,28 +213,33 @@ void scanScripts(Ped me, uint64_t now) {
 }
 
 void place(Ped me, uint64_t now) {
+    const float* goal = g.goingBack ? g.back : g.spawn;
+    const char* where = g.goingBack ? "where the player came back to life" : "the spawn point";
     Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
-    float dx = at.x - g.spawn[0], dy = at.y - g.spawn[1];
+    float dx = at.x - goal[0], dy = at.y - goal[1];
     if (dx * dx + dy * dy < 3.0f * 3.0f) {
         g.placed = true;
-        logf("freeroam: at the spawn point (try %d)", g.tries);
+        logf("freeroam: at %s (try %d)", where, g.tries);
+        g.goingBack = false;
         return;
     }
     // As the autotest learned: one SET_ENTITY_COORDS right after loading may not take; try each 1.5 s,
     // alternating with the game's own teleport.
     if (now - g.lastTry < 1500) return;
     if (g.tries >= 8) {
-        g.placed = g.spawnFailed = true;
-        logf("freeroam: could not move to the spawn point (still %.0f m away)", std::sqrt(dx * dx + dy * dy));
+        g.placed = true;
+        g.spawnFailed = !g.goingBack;
+        logf("freeroam: could not move to %s (still %.0f m away)", where, std::sqrt(dx * dx + dy * dy));
+        g.goingBack = false;
         return;
     }
     g.lastTry = now;
-    Vector3 to = vec(g.spawn[0], g.spawn[1], g.spawn[2]);
+    Vector3 to = vec(goal[0], goal[1], goal[2]);
     if (g.tries % 2 == 0) {
         ENTITY::SET_ENTITY_COORDS_NO_OFFSET(me, to, FALSE, FALSE, FALSE, -1.0f);
-        ENTITY::SET_ENTITY_HEADING(me, g.spawn[3]);
+        ENTITY::SET_ENTITY_HEADING(me, goal[3]);
     } else {
-        PLAYER::START_PLAYER_TELEPORT(PLAYER::GET_PLAYER_INDEX(), to, g.spawn[3], TRUE, TRUE, TRUE, FALSE, FALSE, FALSE);
+        PLAYER::START_PLAYER_TELEPORT(PLAYER::GET_PLAYER_INDEX(), to, goal[3], TRUE, TRUE, TRUE, FALSE, FALSE, FALSE);
     }
     ++g.tries;
 }
@@ -291,7 +282,7 @@ constexpr Hash kCategoryMissions = 0xBD255B9F, kCategorySideJobs = 0x86E92294;
 
 int guardedPlacesKnown() {
     __try {
-        const uint8_t* base = reinterpret_cast<const uint8_t*>(getGameBase());
+        const uint8_t* base = reinterpret_cast<const uint8_t*>(vimp::host::gameBase());
         return std::memcmp(base + kPlacesSizeSite, kPlacesSizeSiteBytes, sizeof kPlacesSizeSiteBytes) == 0 &&
                        std::memcmp(base + kPlacesGroupsSite, kPlacesGroupsSiteBytes, sizeof kPlacesGroupsSiteBytes) == 0
                    ? 1 : 0;
@@ -302,7 +293,7 @@ int guardedPlacesKnown() {
 int guardedMissionsOff() {
     int off = 0;
     __try {
-        uintptr_t base = reinterpret_cast<uintptr_t>(getGameBase());
+        uintptr_t base = reinterpret_cast<uintptr_t>(vimp::host::gameBase());
         uint32_t size = *reinterpret_cast<uint32_t*>(base + kPlacesSize);
         uintptr_t groups = *reinterpret_cast<uintptr_t*>(base + kPlacesGroups);
         if (!size || !groups) return 0;  // before the game fills it
@@ -351,7 +342,7 @@ void hideMissions() {
 // 1: the pool is where this build has it. 0: another build, nothing is read.
 int guardedBlipPoolKnown() {
     __try {
-        const uint8_t* site = reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(getGameBase()) + kBlipPoolSite);
+        const uint8_t* site = reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(vimp::host::gameBase()) + kBlipPoolSite);
         return std::memcmp(site, kBlipPoolSiteBytes, sizeof kBlipPoolSiteBytes) == 0 ? 1 : 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
@@ -367,7 +358,7 @@ void addStoryAt(const Vector3& at) {
 int guardedHideStoryBlips() {
     int hidden = 0;
     __try {
-        uintptr_t pool = *reinterpret_cast<uintptr_t*>(reinterpret_cast<uintptr_t>(getGameBase()) + kBlipPool);
+        uintptr_t pool = *reinterpret_cast<uintptr_t*>(reinterpret_cast<uintptr_t>(vimp::host::gameBase()) + kBlipPool);
         if (!pool) return 0;  // before the map is up
         uintptr_t storage = *reinterpret_cast<uintptr_t*>(pool);
         uint32_t size = *reinterpret_cast<uint32_t*>(pool + 8), capacity = *reinterpret_cast<uint32_t*>(pool + 12);
@@ -390,9 +381,9 @@ int guardedHideStoryBlips() {
                 marked = marked || style[k] == kModifierMission;
                 already = already || style[k] == kModifierHidden;
             }
-            if (type == kStyleMission) addStoryAt(vh::invoke<Vector3>(0x684259FCDFE3CE68ull, static_cast<int>(id)));  // GET_BLIP_COORDS
+            if (type == kStyleMission) addStoryAt(gta::invoke<Vector3>(0x684259FCDFE3CE68ull, static_cast<int>(id)));  // GET_BLIP_COORDS
             if ((story || marked) && !already)
-                if (vh::invoke<BOOL>(0x40E921D099D2C9B5ull, static_cast<int>(id), kModifierHidden)) ++hidden;  // BLIP_ADD_MODIFIER
+                if (gta::invoke<BOOL>(0x40E921D099D2C9B5ull, static_cast<int>(id), kModifierHidden)) ++hidden;  // BLIP_ADD_MODIFIER
         }
         return hidden;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
@@ -433,12 +424,45 @@ void report(Ped me, uint64_t now) {
         prologue = b;
     }
     const char* spawn = g.placed ? (g.spawnFailed ? "could not move there" : "at the server's spawn point")
-                        : (g.haveLocalSpawn || g.serverSpawn) ? "still moving there"
+                        : g.serverSpawn ? "still moving there"
                         : g.answered ? "the server has none (the player stays where the game put them)"
                                      : "the server did not answer";
     Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
     logf("freeroam: start report: prologue (%08X) %s; spawn: %s; at %.0f %.0f %.0f; %zu scripts running, %d ended in all",
          kPrologue, prologue.c_str(), spawn, at.x, at.y, at.z, g.threads.size(), g.killed);
+}
+
+// A story script we ended may leave its cameras on and the player held.
+void releasePlayer(Ped me) {
+    vimp::gamehost::GameCamera::render_script_cameras_now(false);
+    TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
+    ENTITY::FREEZE_ENTITY_POSITION(me, FALSE);
+    logf("freeroam: script cameras off, player tasks cleared");
+}
+
+// The prologue took the player to its place after a death: back to where they came back to life, once for each death.
+void watchDeath(Ped me, uint64_t now) {
+    bool dead = ENTITY::IS_ENTITY_DEAD(me) != 0;
+    if (dead) g.goingBack = false;
+    if (!dead && !g.afterDeath.watching()) return;
+    Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    bool ran = g.prologueSeen && now - g.prologueSeen < 2000;
+    if (g.afterDeath.step(dead, ran, {at.x, at.y, at.z}, now)) {
+        const AfterDeath::Place& to = g.afterDeath.last;
+        logf("freeroam: the prologue took the player from %.1f %.1f %.1f after a death: going back", to.x, to.y, to.z);
+        releasePlayer(me);
+        g.back[0] = to.x;
+        g.back[1] = to.y;
+        g.back[2] = to.z;
+        g.back[3] = ENTITY::GET_ENTITY_HEADING(me);
+        g.goingBack = true;
+        g.tries = 0;
+        g.lastTry = 0;
+    }
+    // Moved somewhere else meanwhile (a resource): theirs to decide.
+    if (g.goingBack && !AfterDeath::atPrologue({at.x, at.y, at.z}) && std::hypot(at.x - g.back[0], at.y - g.back[1]) > 3.0f)
+        g.goingBack = false;
+    if (g.goingBack) place(me, now);
 }
 
 // Every frame, from tick().
@@ -453,21 +477,19 @@ void step(Ped me, uint64_t now) {
         g.lastAsk = now;
         ++g.asks;
     }
-    if (g.peds >= 0) {
-        PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME(g.peds);
-        PED::SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME(g.peds);
-    }
-    if (g.cars >= 0) {
-        VEHICLE::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(g.cars);
-        VEHICLE::SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(g.cars);
-        VEHICLE::SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(g.cars);
-    }
     // The world is up: our ped exists, no loading screen, the screen faded in, for 3 s.
-    bool loading = DLC::GET_IS_LOADING_SCREEN_ACTIVE(), fadedIn = CAM::IS_SCREEN_FADED_IN();
+    bool loading = DLC::GET_IS_LOADING_SCREEN_ACTIVE(), fadedIn = vimp::gamehost::GameCamera::is_screen_faded_in();
     bool up = me.valid() && !loading && fadedIn;
     if (me.valid() && !g.pedSince) g.pedSince = now;
+    if (!up) g.readySince = 0;
+    else if (!g.readySince) g.readySince = now;
+    const bool shown = up && now - g.readySince >= 3000;
+    // Once the world was up, a black screen is a death's (or a script's): the story's scripts are still ended.
+    if (g.upAt && me.valid() && !loading) {
+        if (!shown) scanScripts(me, now, false);
+        watchDeath(me, now);
+    }
     if (!up) {
-        g.readySince = 0;
         // Nothing of the story is ended before the world is up: say it when that takes long (a game held in a
         // loading screen or a faded-out cut scene would play its prologue).
         if (g.pedSince && !g.upAt && !g.notUpSaid && now - g.pedSince >= 60000) {
@@ -478,29 +500,25 @@ void step(Ped me, uint64_t now) {
         }
         return;
     }
-    if (!g.readySince) g.readySince = now;
-    if (now - g.readySince < 3000) return;
+    if (!shown) return;
     if (!g.upAt) {
         g.upAt = now;
         if (g.notUpSaid) logf("freeroam: the world is up %llu s after our ped existed", (unsigned long long)((now - g.pedSince) / 1000));
     }
     static uint64_t lastWanted = 0;
-    scanScripts(me, now);
-    if (!g.wanted && now - lastWanted >= 1000) {
+    scanScripts(me, now, true);
+    if (now - lastWanted >= 1000) {
         lastWanted = now;
         PLAYER::SET_MAX_WANTED_LEVEL(0);
         PLAYER::CLEAR_PLAYER_WANTED_LEVEL(me);
     }
-    // A story script we ended may leave its cameras on and the player held: drop them, then place us again.
+    // The first story script ended: the player is given back, then placed again.
     g.storyHandoff.afterScan(g.killed, [&] {
-        CAM::RENDER_SCRIPT_CAMS(FALSE, FALSE, 0, TRUE, FALSE, 0);
-        TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
-        ENTITY::FREEZE_ENTITY_POSITION(me, FALSE);
-        logf("freeroam: script cameras off, player tasks cleared");
+        releasePlayer(me);
         g.placed = g.spawnFailed = false;
         g.tries = 0;
     });
-    if (!g.placed && (g.haveLocalSpawn || g.serverSpawn)) place(me, now);
+    if (!g.placed && !g.goingBack && g.serverSpawn) place(me, now);
     if (now >= g.blipNext) {
         g.blipNext = now + 2000;
         hideStoryBlips();  // first: it notes where the missions are before hideMissions() takes their blips

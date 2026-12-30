@@ -12,6 +12,7 @@ struct LauncherHostTests {
         let hostPackage = dir.appendingPathComponent("nui", isDirectory: true)
         let session = dir.appendingPathComponent("test session", isDirectory: true)
         let mods = session.appendingPathComponent("mods", isDirectory: true)
+        let program = session.appendingPathComponent("client/vimp.exe")
         let notes = session.appendingPathComponent("pages.log")
         let fm = FileManager.default
         var checks = 0
@@ -34,16 +35,15 @@ struct LauncherHostTests {
 
         try fm.createDirectory(at: mods, withIntermediateDirectories: true)
         expect(.missingPackage, "missing packaged helper is reported") {
-            try MacNUIHost.start(directory: dir.appendingPathComponent("missing"), modsDirectory: mods, logURL: notes)
+            try MacNUIHost.start(directory: dir.appendingPathComponent("missing"), modsDirectory: mods, program: program, logURL: notes)
         }
         expect(.missingClient, "missing VI:MP client is reported") {
-            try MacNUIHost.start(directory: hostPackage, modsDirectory: mods, logURL: notes)
+            try MacNUIHost.start(directory: hostPackage, modsDirectory: mods, program: program, logURL: notes)
         }
-        for name in ["vimp.exe", "vimp.asi"] {
-            try Data().write(to: mods.appendingPathComponent(name))
-        }
+        try fm.createDirectory(at: program.deletingLastPathComponent(), withIntermediateDirectories: true)
+        for file in [program, mods.appendingPathComponent("vimp.asi")] { try Data().write(to: file) }
 
-        let host = try MacNUIHost.start(directory: hostPackage, modsDirectory: mods, logURL: notes)
+        let host = try MacNUIHost.start(directory: hostPackage, modsDirectory: mods, program: program, logURL: notes)
         defer { host.stop() }
         check(host.isRunning, "launcher started the actual native host")
         let marker = mods.appendingPathComponent("vimp-nui-frame-trial.txt")
@@ -62,7 +62,7 @@ struct LauncherHostTests {
         check(env["VIMP_NUI_MAC"] == "0", "the VODKA bridge will not start a second host")
         check(env["VIMP_NUI_HOST"]?.hasPrefix("Z:") == true
               && env["VIMP_NUI_HOST"]?.hasSuffix("\\nui\\vimp-nui-mac.exe") == true, "Wine points to packaged x64 shim")
-        check(env["VIMP_NUI_MAC_VIMP"]?.hasSuffix("\\test session\\mods\\vimp.exe") == true,
+        check(env["VIMP_NUI_MAC_VIMP"]?.hasSuffix("\\test session\\client\\vimp.exe") == true,
               "Wine shim forwards other commands to session vimp.exe")
         check(env["VIMP_NUI_MAC_PORT"].flatMap(UInt16.init).map { $0 > 0 } == true, "valid local port relayed to Wine")
         let token = env["VIMP_NUI_MAC_TOKEN"] ?? ""
@@ -72,7 +72,7 @@ struct LauncherHostTests {
         check(!String(decoding: original, as: UTF8.self).contains(token), "session token is not in the host log")
 
         expect(.log, "existing log is not overwritten") {
-            try MacNUIHost.start(directory: hostPackage, modsDirectory: mods, logURL: notes)
+            try MacNUIHost.start(directory: hostPackage, modsDirectory: mods, program: program, logURL: notes)
         }
         host.stop()
         host.stop()
@@ -92,12 +92,12 @@ struct LauncherHostTests {
         }
         try replaceHost("printf 'PORT 0\\n'; exit 0")
         expect(.readiness, "invalid startup port is rejected") {
-            try MacNUIHost.start(directory: invalid, modsDirectory: mods, logURL: session.appendingPathComponent("bad.log"))
+            try MacNUIHost.start(directory: invalid, modsDirectory: mods, program: program, logURL: session.appendingPathComponent("bad.log"))
         }
         try replaceHost("printf 'PORT '; exec /bin/sleep 20")
         let before = ProcessInfo.processInfo.systemUptime
         expect(.readiness, "half-written startup line times out") {
-            try MacNUIHost.start(directory: invalid, modsDirectory: mods,
+            try MacNUIHost.start(directory: invalid, modsDirectory: mods, program: program,
                                  logURL: session.appendingPathComponent("timeout.log"), timeout: 0.2)
         }
         check(ProcessInfo.processInfo.systemUptime - before < 3, "timed-out helper does not wait for a full line")

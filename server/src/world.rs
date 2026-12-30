@@ -31,8 +31,12 @@ pub const CONVARS: &[&str] = &[
 /// both had it, or a report that came twice).
 pub const EXPLOSION_SAME_M: f32 = 4.0;
 pub const EXPLOSION_SAME_MS: u64 = 1_500;
-/// The farthest from its reporter an explosion is taken (its game cannot see farther anyway).
+/// The farthest from its reporter an explosion is taken (its game cannot see farther anyway; a jet's missile goes off
+/// farther than that: `Config::aircraft_range` for a player who flies).
 pub const EXPLOSION_REACH_M: f32 = 400.0;
+/// The particle effects that play once a player's scripts show the others, a second, and the burst (client/effects.h kRate).
+pub const EFFECT_RATE: f64 = 20.0;
+pub const EFFECT_BURST: f64 = 40.0;
 /// A player's explosions a second, and the burst (a car bomb chain, a minigun of grenades).
 pub const EXPLOSION_RATE: f64 = 8.0;
 pub const EXPLOSION_BURST: f64 = 16.0;
@@ -378,8 +382,9 @@ pub struct Explosions {
 impl Explosions {
     /// Whether an explosion at `at`, reported by a player at `from`, is to be told: a real place near its reporter
     /// and not one told already. Counts what it decides.
-    pub fn take(&mut self, now: u64, at: [f32; 3], from: Option<[f32; 3]>) -> bool {
-        if !at.iter().all(|v| v.is_finite()) || from.is_some_and(|f| dist2(f, at) > EXPLOSION_REACH_M * EXPLOSION_REACH_M) {
+    /// `reach`: how far from its reporter it may be, EXPLOSION_REACH_M or more for one in an aircraft.
+    pub fn take(&mut self, now: u64, at: [f32; 3], from: Option<[f32; 3]>, reach: f32) -> bool {
+        if !at.iter().all(|v| v.is_finite()) || from.is_some_and(|f| dist2(f, at) > reach * reach) {
             self.refused += 1;
             return false;
         }
@@ -547,10 +552,10 @@ mod tests {
     #[test]
     fn the_hits_of_a_cancelled_explosion_go_with_it() {
         let mut e = Explosions::default();
-        assert!(e.take(1_000, [0.0; 3], None));
+        assert!(e.take(1_000, [0.0; 3], None, EXPLOSION_REACH_M));
         e.cancel(1_000, 7, [0.0; 3]);
         assert_eq!((e.told, e.refused), (0, 1));
-        assert!(!e.take(1_100, [1.0, 0.0, 0.0], None), "nor is it told by another game that had it");
+        assert!(!e.take(1_100, [1.0, 0.0, 0.0], None, EXPLOSION_REACH_M), "nor is it told by another game that had it");
         assert!(e.was_canceled(1_300, 7, [5.0, 0.0, 0.0]));
         assert!(!e.was_canceled(1_300, 8, [5.0, 0.0, 0.0]), "another player's hit");
         assert!(!e.was_canceled(1_300, 7, [20.0, 0.0, 0.0]), "too far from it");
@@ -561,12 +566,12 @@ mod tests {
     fn an_explosion_is_told_once_and_only_near_its_reporter() {
         let mut e = Explosions::default();
         let me = Some([0.0, 0.0, 0.0]);
-        assert!(e.take(0, [10.0, 0.0, 0.0], me));
-        assert!(!e.take(100, [11.0, 1.0, 0.0], Some([20.0, 0.0, 0.0])), "another game had the same one");
-        assert!(e.take(100, [30.0, 0.0, 0.0], me), "another place");
-        assert!(e.take(2_000, [10.0, 0.0, 0.0], me), "the same place, later: a new one");
-        assert!(!e.take(2_000, [1000.0, 0.0, 0.0], me), "too far from its reporter");
-        assert!(!e.take(2_000, [f32::NAN, 0.0, 0.0], me));
+        assert!(e.take(0, [10.0, 0.0, 0.0], me, EXPLOSION_REACH_M));
+        assert!(!e.take(100, [11.0, 1.0, 0.0], Some([20.0, 0.0, 0.0]), EXPLOSION_REACH_M), "another game had the same one");
+        assert!(e.take(100, [30.0, 0.0, 0.0], me, EXPLOSION_REACH_M), "another place");
+        assert!(e.take(2_000, [10.0, 0.0, 0.0], me, EXPLOSION_REACH_M), "the same place, later: a new one");
+        assert!(!e.take(2_000, [1000.0, 0.0, 0.0], me, EXPLOSION_REACH_M), "too far from its reporter");
+        assert!(!e.take(2_000, [f32::NAN, 0.0, 0.0], me, EXPLOSION_REACH_M));
         assert_eq!((e.told, e.same, e.refused), (3, 1, 2));
     }
 }

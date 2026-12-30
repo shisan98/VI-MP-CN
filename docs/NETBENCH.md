@@ -22,6 +22,7 @@ cargo run --release -p vimp-netbench -- --profile all --players 16 --secs 60
   --npc-hz HZ                               their poses a second (10; parked ones once a second)
   --churn                                   CONTROLS (10 Hz) and MOTION nodes that change as in play
   --no-grid                                 the server scans every entity for every player (no spatial grid)
+  --pings 30,100,200                        another run: mixed lines, copies drawn as the game does (see Mixed pings)
 ```
 
 The benchmark runs the always-on server movement detector at its default 150 m/s threshold. `server_ms_s` is the
@@ -40,7 +41,7 @@ changed, so this comparison does not isolate detector overhead or establish a pe
   quarter a wide one at highway speed (up to ~55 m/s). Each starts at its own point of its path, 5-65 m from the
   others' centre, so some leave and enter each other's 300 m range.
 - **Games.** Each client runs frames at its own 45-90 fps with a little jitter, sends its pose every 50 ms on
-  average (`--pose-hz`), at most one a frame (as `vimp.asi` does), sets its name, look, three 200-byte outfit parts, weapon and health
+  average (`--pose-hz`), at most one a frame (as `vimp.dll` does), sets its name, look, three 200-byte outfit parts, weapon and health
   nodes on joining, changes its weapon now and then, and a quarter of them send an event (a 12-byte JUMP) on 15 % of
   their poses.
 - **Drawing.** Every client draws every remote it knows on each of its frames, through `vimp_proto::Timeline` played
@@ -60,7 +61,7 @@ changed, so this comparison does not isolate detector overhead or establish a pe
 Jitter reorders datagrams. Bandwidth counts 28 bytes of IP and UDP headers per datagram.
 
 With `--npcs/--traffic/--parked` the players claim and move them (around the middle, 10-150 m, so they are in range of
-everyone): 24 people at most for each (`vimp_npc_max`). Parked cars are stationary with `NODE_TRAFFIC` kind 2. `--churn`
+everyone): 255 people, cars and parked cars in all at most for each. Parked cars are stationary with `NODE_TRAFFIC` kind 2. `--churn`
 makes every player and every moving entity change its CONTROLS node at 10 Hz and its MOTION node as they do in play, so
 the reliable lane carries what it does with a world to sync.
 
@@ -143,6 +144,114 @@ What the baseline says:
 
 30 is the best of the three for a little more traffic; 60 is no better and costs 75% more upload. Since 0.3.3 the
 client's pose rate is fixed at 30, near or far, and the near rate (60 near another player) is gone.
+
+## Mixed pings: is the pose rate or the line to blame? (2026-12-25, develop at 0.3.10-beta.2)
+
+The runs above give every player the same line and draw every copy a delay behind the clock. Since 0.3.5 a game does
+neither. `--pings` puts players on different lines in one server and draws each copy as `vimp.dll` does:
+
+- **a car** where its driver is **now**: carried past its newest pose for up to `vimp_car_predict_ms` (300), and driven
+  there by its velocity (`carTime`, `carryOn`, `driveVehicle`);
+- **a person** on the move at their **newest pose**, never past it (`ahead_ms`).
+
+```text
+cargo run --release -p vimp-netbench -- --pings 30,100,200 --players 24 --secs 30 --seeds 4 --matrix
+  --pings MS,MS,...      round trips, dealt out in turn; every ping gets as many drivers as people on foot
+  --jitter-pct N         up to this much of the one-way time more on each datagram (10)
+  --loss-pct N           lost each way (1)
+  --seeds N              this many runs from --seed on, counted together (one thread a seed)
+  --play KEY=VALUE,...   another way to draw the same datagrams; repeat it to compare, `--play game` is the game's
+  --matrix               a second table, a row for each pair of pings
+```
+
+`--play` keys: `delay_ms`, `delay_max_ms`, `margin_ms`, `pct`, `window` (the adaptive delay), `blend_ms`, `car_lead` (0: a delay
+behind, 1: the present), `predict_ms`, `ahead_ms`, `past_ms` (how far past the newest pose a person is aimed, never past the
+present; the game: 0) and `run_on_ms`. All variants of a run see the same datagrams, so any difference is the playback.
+
+| Column | Meaning |
+| --- | --- |
+| off_p50_m, off_p95_m | From where the copy is aimed (a person) or is (a car) to where its player is **now** |
+| off_p95_seeds | The lowest and highest p95 of the seeds: a difference inside it is noise |
+| astray_p95_m | From the copy to the nearest place its player was in the last half second: a wrong guess, not lateness |
+| wobble_p95 | Cars: how much faster or slower than its driver's car the copy moved, m/s |
+| steps_min | Cars: frames a minute that moved the copy 10 cm more or less than its driver's |
+| behind_ms, past_ms | How old the moment shown is; how far past the newest pose it is |
+
+"within 50 m" is the row to read for the pose rate: farther away the server thins every sender to 20 a second or fewer.
+
+### Pose rate
+
+`--pings 30,100,200`, within 50 m, off_p95_m (24 players, 30 s, seeds 1-4):
+
+| pose_hz | car | person | car, rough line | person, rough line | up_kbps |
+| --- | --- | --- | --- | --- | --- |
+| 20 | 0.11 | 1.13 | 0.23 | 1.30 | 21 |
+| 30 | 0.11 | 1.09 | 0.20 | 1.23 | 31 |
+| 40 | 0.11 | 1.07 | 0.19 | 1.20 | 41 |
+| 50 | 0.10 | 1.06 | 0.18 | 1.18 | 50 |
+
+Rough line: `--jitter-pct 40 --loss-pct 4`. **50 a second instead of 30 brings a copy 1 to 5 cm nearer for 60 % more upload,
+less than one seed differs from the next. 30 stays.**
+
+### Which line costs what (30 a second)
+
+Both players on the same ping, off_p95_m:
+
+| ping of both | car | person |
+| --- | --- | --- |
+| 30 | 0.07 | 0.40 |
+| 100 | 0.09 | 0.87 |
+| 200 | 0.17 | 1.53 |
+
+A pair costs what its two halves add up to: 30 with 200 is the same whoever watches. Each pair is already compensated
+apart, because the clock is shared and a pose's age counts both lines.
+
+### Carrying cars less or more
+
+| play | off_p95_m | astray_p95_m | wobble_p95 |
+| --- | --- | --- | --- |
+| `car_lead=0` (a delay behind) | 4.73 | 0.01 | 1.10 |
+| `car_lead=0.5` | 2.36 | 0.00 | 1.29 |
+| `predict_ms=200` | 0.88 | 0.09 | 0.89 |
+| **game** (the present, `predict_ms=300`) | 0.11 | 0.09 | 0.37 |
+| `predict_ms=400` | 0.11 | 0.09 | 0.37 |
+
+Up to 200 ms the game's way is the best of these. The 300 ms run out when both lines are slow. `--pings 100,200,300`,
+only the pair 300 with 300:
+
+| play | off_p95_m | behind_ms | rough line: off_p95_m | behind_ms |
+| --- | --- | --- | --- | --- |
+| `predict_ms=300` | 2.95 | 41 | 4.10 | 86 |
+| `predict_ms=400` | 0.34 | 2 | 1.05 | 8 |
+| `predict_ms=500` | 0.34 | 2 | 0.51 | 2 |
+
+**Candidate:** `vimp_car_predict_ms 400`. It changes nothing for a pair under 300 ms. A driver whose game goes quiet is
+carried 100 ms further before the car brakes. No code needed: a server can set it today.
+
+### Carrying people past their newest pose
+
+| play | off_p95_m | 30 with 30 | 100 with 100 | 200 with 200 | astray_p95_m |
+| --- | --- | --- | --- | --- | --- |
+| **game** (`past_ms=0`) | 1.09 | 0.40 | 0.87 | 1.53 | 0.00 |
+| `past_ms=50` | 0.79 | 0.11 | 0.55 | 1.21 | 0.01 |
+| `past_ms=100` | 0.55 | 0.03 | 0.27 | 0.93 | 0.05 |
+| `past_ms=150` | 0.47 | 0.03 | 0.20 | 0.82 | 0.06 |
+| `past_ms=500,run_on_ms=250` (the present) | 0.24 | 0.03 | 0.14 | 0.46 | 0.13 |
+
+**Candidate:** aim a person on the move up to 100 ms past their newest pose, never past the present. It halves the distance
+for a 5 cm wrong guess. This is not aiming past the present on a fast line: the
+cap that stops that came in 0.3.0-beta.3 because copies overshot stops and turns, so this one has to be seen in the game first: the
+bench has no legs.
+
+### What it does not measure
+
+- **The game.** No physics, collisions, animations or walking tasks. A person's row is the point the copy is sent to; the
+  legs come after it. A car's body is moved by the velocity the client would write, on flat ground.
+- **Real driving.** The paths are made up: changes of mind every 1-4 s in cars (100 km/h, braking up to 8 m/s²) and
+  0.4-2.5 s on foot (there in ~0.4 s). Crashes, kerbs and spins are harder to guess, so real cars are further off than here.
+- **The client itself.** `tools/netbench/src/mixed.rs` ports the decisions of `client/jitter.h`, `interp.h`, `blend.h` and
+  parts of `vimp.cpp`. A test holds the ported formulas to numbers from the C++ headers of this date: change them together.
+- **Other lines.** Symmetric, no bursts of loss, no bandwidth limit.
 
 ## Regression fixtures: snapshot bytes and first-pose scope
 

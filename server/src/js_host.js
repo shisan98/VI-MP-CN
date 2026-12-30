@@ -5,7 +5,10 @@ const path = require('path');
 const vm = require('vm');
 const { Console } = require('console');
 const { Writable } = require('stream');
-const { createRequire } = require('module');
+const { types } = require('util');
+const { pathToFileURL } = require('url');
+const { createRequire, isBuiltin } = require('module');
+const { createHook } = require('async_hooks');
 const { Worker, MessageChannel, receiveMessageOnPort } = require('worker_threads');
 
 const CALL = 1;
@@ -172,6 +175,31 @@ const now = () => Number(process.hrtime.bigint()) / 1000;
 
 let timerProfile = null;
 
+function promiseProfile() {
+	const pending = new Set(), active = new Map();
+	const result = { count: 0, us: 0, omitted: 0 };
+	const hook = createHook({
+		init(id, type) {
+			if (type !== 'PROMISE') return;
+			if (pending.size + active.size >= 8192) result.omitted++;
+			else pending.add(id);
+		},
+		before(id) {
+			if (pending.delete(id)) active.set(id, now());
+		},
+		after(id) {
+			const start = active.get(id);
+			if (start === undefined) return;
+			active.delete(id);
+			result.count++;
+			result.us += now() - start;
+		},
+		destroy(id) { pending.delete(id); },
+	});
+	hook.enable();
+	return { hook, result };
+}
+
 function runTimer(res, kind, fn, args) {
 	const profile = timerProfile;
 	if (!profile || (profile.only && profile.only !== res.name)) return api.guarded(res, '', fn, args);
@@ -190,40 +218,140 @@ function runTimer(res, kind, fn, args) {
 	}
 }
 
-const NODE_GLOBALS = [
-	'Buffer',
-	'process',
-	'URL',
-	'URLSearchParams',
-	'TextEncoder',
-	'TextDecoder',
-	'AbortController',
-	'AbortSignal',
-	'Event',
-	'EventTarget',
-	'MessageChannel',
-	'MessagePort',
-	'BroadcastChannel',
-	'Blob',
-	'File',
-	'FormData',
-	'Headers',
-	'Request',
-	'Response',
-	'fetch',
-	'WebSocket',
-	'crypto',
-	'performance',
-	'structuredClone',
-	'queueMicrotask',
-	'atob',
-	'btoa',
-	'navigator',
-];
+// Everything Node has beside JavaScript itself (Buffer, fetch, ReadableStream...). Web storage is left out: only
+// looking at it makes newer versions of Node ask for a file.
+const NODE_GLOBALS = (() => {
+	const bare = new Set(vm.runInNewContext('Object.getOwnPropertyNames(globalThis)'));
+	const skip = new Set(['global', 'localStorage', 'sessionStorage', 'Storage']);
+	const out = {};
+	for (const k of Object.getOwnPropertyNames(globalThis)) {
+		if (bare.has(k) || skip.has(k)) continue;
+		try {
+			out[k] = globalThis[k];
+		} catch (_) {
+		}
+	}
+	return out;
+})();
+
+// A resource's context has its own Error, Array, Promise... What Node's modules give back (an fs error, a fetch
+// promise) is made of Node's: `instanceof` takes those too, as if there were one of each.
+const JOIN_BUILTINS = `((types) => {
+	const plain = Function.prototype[Symbol.hasInstance];
+	const join = (C, is) => Object.defineProperty(C, Symbol.hasInstance, {
+		configurable: true,
+		value(x) { return plain.call(this, x) || (this === C && is(x)); },
+	});
+	join(Object, (x) => (typeof x === 'object' && x !== null && Object.getPrototypeOf(x) !== null) || typeof x === 'function');
+	join(Function, (x) => typeof x === 'function');
+	join(Array, Array.isArray);
+	join(Promise, types.isPromise);
+	join(Map, types.isMap);
+	join(Set, types.isSet);
+	join(Date, types.isDate);
+	join(RegExp, types.isRegExp);
+	join(Error, types.isNativeError);
+	for (const C of [TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError]) {
+		join(C, (x) => types.isNativeError(x) && x.name === C.name);
+	}
+	return { Array, Object, Promise, Error, JSON };
+})`;
+
+// import() in a resource's file: from that file, as require is.
+const importFrom = (file) => (spec) => {
+	if (isBuiltin(spec) || /^(file|data|node):/.test(spec)) return import(spec);
+	return import(pathToFileURL(createRequire(file).resolve(spec)).href);
+};
+
+// A package.json with "type": "module" makes the .js files under it ES modules.
+function isModuleFile(res, file) {
+	if (file.endsWith('.mjs')) return true;
+	if (!file.endsWith('.js')) return false;
+	const asked = [];
+	let answer = false;
+	for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
+		if (res.packageTypes.has(dir)) {
+			answer = res.packageTypes.get(dir);
+			break;
+		}
+		asked.push(dir);
+		let text;
+		try {
+			text = fs.readFileSync(path.join(dir, 'package.json'), 'utf8');
+		} catch (_) {
+			if (path.basename(dir) === 'node_modules' || path.dirname(dir) === dir) break;
+			continue;
+		}
+		try {
+			answer = JSON.parse(text).type === 'module';
+		} catch (_) {
+		}
+		break;
+	}
+	for (const d of asked) res.packageTypes.set(d, answer);
+	return answer;
+}
+
+// require for a resource's files: they run in the resource's own context, so a required file has the natives, `on`
+// and `global.exports` as in FiveM, and a restarted resource reads its files again. Node's modules, addons and ES
+// modules come from Node's own require.
+function makeRequire(res, from, parent) {
+	const real = createRequire(from);
+	const req = (id) => {
+		if (typeof id !== 'string' || isBuiltin(id)) return real(id);
+		const file = real.resolve(id);
+		const known = res.modules[file];
+		if (known) return known.exports;
+		if (file.endsWith('.node') || isModuleFile(res, file)) return real(file);
+		const module = new res.builtins.Object();
+		Object.assign(module, { id: file, filename: file, path: path.dirname(file), loaded: false, parent, children: new res.builtins.Array(), exports: new res.builtins.Object() });
+		module.paths = real.resolve.paths('x') || [];
+		module.require = makeRequire(res, file, module);
+		let src = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
+		res.modules[file] = module;
+		let done = false;
+		try {
+			if (file.endsWith('.json')) {
+				try {
+					module.exports = res.builtins.JSON.parse(src);
+				} catch (e) {
+					e.message = `${file}: ${e.message}`;
+					throw e;
+				}
+			} else {
+				if (src.startsWith('#!')) src = `//${src}`;
+				let run;
+				try {
+					run = vm.compileFunction(src, ['exports', 'require', 'module', '__filename', '__dirname'], {
+						filename: file,
+						parsingContext: res.ctx,
+						importModuleDynamically: importFrom(file),
+					});
+				} catch (e) {
+					// An ES module that does not say it is one: Node's require takes it, or tells what is wrong.
+					if (!/import statement|import\.meta|token 'export'|await is only valid/.test(String(e && e.message))) throw e;
+					module.exports = real(file);
+				}
+				if (run) run.call(module.exports, module.exports, module.require, module, file, module.path);
+			}
+			module.loaded = true;
+			if (parent) parent.children.push(module);
+			done = true;
+		} finally {
+			if (!done) delete res.modules[file];
+		}
+		return module.exports;
+	};
+	req.resolve = real.resolve;
+	req.cache = res.modules;
+	req.extensions = real.extensions;
+	req.main = undefined;
+	return req;
+}
 
 function nodeGlobals(res, g) {
 	const name = res.name;
-	for (const k of NODE_GLOBALS) if (k in globalThis) g[k] = globalThis[k];
+	Object.assign(g, NODE_GLOBALS);
 	res.timers = new Set();
 	const track = (make, once, kind) => (fn, ms, ...args) => {
 		if (typeof fn !== 'function') throw new TypeError('the callback must be a function');
@@ -283,6 +411,11 @@ const api = vimpJs({
 	},
 });
 
+// Node's own notes about the vm options used here are not the server owner's business.
+process.removeAllListeners('warning');
+process.on('warning', (w) => {
+	if (w.name !== 'ExperimentalWarning') process.stderr.write(`${w.name}: ${w.message}\n`);
+});
 process.on('uncaughtException', (e) => process.stderr.write(`uncaught: ${errorText(e)}\n`));
 process.on('unhandledRejection', (e) => process.stderr.write(`unhandled promise rejection: ${errorText(e)}\n`));
 
@@ -290,14 +423,19 @@ const OPS = {
 	hello: () => process.version,
 	timer_profile: ([action, filter]) => {
 		if (text(action) === 'start') {
-			timerProfile = { only: text(filter), rows: new Map(), dropped: 0 };
+			if (timerProfile) throw new Error('timer profiling was already started');
+			const only = text(filter);
+			timerProfile = { only, rows: new Map(), dropped: 0, promises: only ? null : promiseProfile() };
 			return EMPTY;
 		}
 		if (text(action) !== 'stop') throw new Error('unknown timer profiling action');
 		const p = timerProfile;
 		timerProfile = null;
 		if (!p) throw new Error('timer profiling was not started');
-		return [`dropped\t${p.dropped}`, ...Array.from(p.rows, ([key, [count, us]]) =>
+		const promise = p.promises;
+		if (promise) promise.hook.disable();
+		const promiseRow = promise ? [`promises\t${promise.result.count}\t${Math.round(promise.result.us)}\t${promise.result.omitted}`] : [];
+		return [`dropped\t${p.dropped}`, ...promiseRow, ...Array.from(p.rows, ([key, [count, us]]) =>
 			`${key}\t${count}\t${Math.round(us)}`)].join('\n');
 	},
 	start: ([name, dir, natives]) => {
@@ -305,11 +443,14 @@ const OPS = {
 		const g = {};
 		const res = api.makeResource(n, g, text(natives).split('\n'));
 		const d = text(dir);
-		g.require = createRequire(path.join(d, '__vimp_resource__.js'));
 		g.module = { exports: {} };
 		g.__filename = path.join(d, '__vimp_resource__.js');
 		g.__dirname = d;
 		res.ctx = vm.createContext(g, { name: `resource ${n}` });
+		res.builtins = vm.runInContext(JOIN_BUILTINS, res.ctx)(types);
+		res.modules = Object.create(null);
+		res.packageTypes = new Map();
+		g.require = makeRequire(res, path.join(d, '__vimp_resource__.js'), undefined);
 		g.global = vm.runInContext('globalThis', res.ctx);
 		g.globalThis = g.global;
 		return EMPTY;
@@ -318,14 +459,12 @@ const OPS = {
 		const res = api.resource(text(name));
 		const t0 = now();
 		try {
-			const fullPath = text(full);
+			const shown = text(full);
+			const fullPath = path.resolve(shown);
 			res.g.module = { exports: {} };
 			res.g.__filename = fullPath;
 			res.g.__dirname = path.dirname(fullPath);
-			const opts = { filename: fullPath };
-			if (vm.constants && vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER) {
-				opts.importModuleDynamically = vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER;
-			}
+			const opts = { filename: shown, importModuleDynamically: importFrom(fullPath) };
 			vm.runInContext(text(src), res.ctx, opts);
 		} finally {
 			api.charge(res, t0);

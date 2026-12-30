@@ -30,22 +30,22 @@ void broke(const char* what) {
 }
 bool readRoom(Ped p, uint32_t& room) {
     __try {
-        room = vh::invoke<Hash>(kRoomOf, p);
+        room = gta::invoke<Hash>(kRoomOf, p);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 // The interior at `at` that is loaded; 0: none.
 bool readInterior(Vector3 at, int& interior) {
     __try {
-        interior = vh::invoke<int>(kInteriorAt, at);
-        if (interior && (!vh::invoke<BOOL>(kValid, interior) || !vh::invoke<BOOL>(kReady, interior))) interior = 0;
+        interior = gta::invoke<int>(kInteriorAt, at);
+        if (interior && (!gta::invoke<BOOL>(kValid, interior) || !gta::invoke<BOOL>(kReady, interior))) interior = 0;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 bool putCopy(Ped p, int interior) {
     __try {
-        if (interior) vh::invoke<void>(kPutIn, p, interior, 0u);
-        else vh::invoke<void>(kPutOut, p);
+        if (interior) gta::invoke<void>(kPutIn, p, interior, 0u);
+        else gta::invoke<void>(kPutOut, p);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }

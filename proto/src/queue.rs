@@ -75,6 +75,11 @@ impl SendQueue {
         self.waiting.get(self.position(ticket))
     }
 
+    /// Everything waiting, oldest first. Only the data of an item may be changed.
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut Item> {
+        self.waiting.iter_mut()
+    }
+
     /// How many items wait.
     pub(crate) fn len(&self) -> usize {
         self.waiting.len()

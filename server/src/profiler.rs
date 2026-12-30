@@ -64,6 +64,7 @@ struct Recording {
     js_timers: Option<Vec<(String, String, u64, u64)>>,
     js_timers_dropped: u64,
     js_timers_failed: bool,
+    js_promises: Option<(u64, u64, u64)>,
 }
 
 impl Recording {
@@ -113,6 +114,9 @@ impl Recording {
         );
         if self.js_timers_failed {
             out.push_str(",\"jsTimerError\":true");
+        }
+        if let Some((count, us, omitted)) = self.js_promises {
+            let _ = write!(out, ",\"jsPromises\":{{\"count\":{count},\"us\":{us},\"omitted\":{omitted}}}");
         }
         if let Some(timers) = &self.js_timers {
             let _ = write!(out, ",\"jsTimerDropped\":{},\"jsTimers\":[", self.js_timers_dropped);
@@ -232,11 +236,12 @@ impl Profiler {
         r.on && (r.slices.len().saturating_add(closing) >= MAX_SLICES || (r.left == 1 && r.frame_at.is_some()))
     }
 
-    pub(crate) fn js_timers(&self, rows: Vec<(String, String, u64, u64)>, dropped: u64) {
+    pub(crate) fn js_timers(&self, rows: Vec<(String, String, u64, u64)>, dropped: u64, promises: Option<(u64, u64, u64)>) {
         let mut r = self.rec.lock().unwrap();
         if r.on {
             r.js_timers = Some(rows);
             r.js_timers_dropped = dropped;
+            r.js_promises = promises;
         }
     }
 

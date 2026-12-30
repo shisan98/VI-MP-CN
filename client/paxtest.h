@@ -195,11 +195,11 @@ void endTry(Ped me, uint64_t now, const char* what, const std::string& detail) {
 }
 
 void step(Ped me, uint64_t now) {
-    if (!g_cfg.dev || !me.valid()) return;
+    if (!g_cfg.dev || !g_devTools || !me.valid()) return;
     readFile(now);
     if (g.gotoOn && !g.on) {
         g.gotoOn = false;
-        if (PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
+        if (pedread::read(me, pedread::State::in_any_vehicle)) TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
         ENTITY::SET_ENTITY_COORDS_NO_OFFSET(me, vec(g.gotoAt[0], g.gotoAt[1], g.gotoAt[2]), FALSE, FALSE, FALSE, -1.0f);
         logf("paxtest: moved to %.1f %.1f %.1f", g.gotoAt[0], g.gotoAt[1], g.gotoAt[2]);
     }
@@ -217,7 +217,7 @@ void step(Ped me, uint64_t now) {
             if (now - said > 10000) said = now, logf("paxtest: no car driven by a player in sight; waiting");
             return;
         }
-        if (PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE) || passenger::g.car.valid()) {
+        if (pedread::read(me, pedread::State::in_any_vehicle) || passenger::g.car.valid()) {
             TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
             passenger::g.car = Vehicle{};
             passenger::g.pendCar = Vehicle{};
@@ -256,7 +256,7 @@ void step(Ped me, uint64_t now) {
     }
     // Watching the try.
     if (!ENTITY::DOES_ENTITY_EXIST(g.car)) return endTry(me, now, "EJECT", "the car is gone");
-    bool in = PED::IS_PED_IN_VEHICLE(me, g.car, FALSE, FALSE, FALSE);
+    bool in = pedread::in_vehicle(me, g.car);
     int s = in ? mySeat(me, g.car) : -3;
     Vehicle ent;
     int entSeat = -3;
@@ -283,9 +283,9 @@ void step(Ped me, uint64_t now) {
         guardedDoorOpen(g.car, 1, d1);
         char t[240];
         snprintf(t, sizeof t, "wheel %s, rel %d, copy in car %d being jacked %d | us seat %d jacking %d entering %d | doors open %d %d", who.c_str(),
-                 copy.valid() ? vh::invoke<int>(0xF1508EDE145A52C5ull, me, copy) : -1,
-                 copy.valid() ? (int)PED::IS_PED_IN_VEHICLE(copy, g.car, FALSE, FALSE, FALSE) : -1,
-                 copy.valid() ? (int)vh::invoke<BOOL>(0x20E676EC65B6801Dull, copy) : -1, s, (int)vh::invoke<BOOL>(0xE2049E25B51B006Eull, me),
+                 copy.valid() ? gta::invoke<int>(0xF1508EDE145A52C5ull, me, copy) : -1,
+                 copy.valid() ? (int)pedread::in_vehicle(copy, g.car) : -1,
+                 copy.valid() ? (int)gta::invoke<BOOL>(0x20E676EC65B6801Dull, copy) : -1, s, (int)gta::invoke<BOOL>(0xE2049E25B51B006Eull, me),
                  (int)entering, (int)d0, (int)d1);
         if (g.traceWas != t) {
             g.traceWas = t;
@@ -304,7 +304,7 @@ void step(Ped me, uint64_t now) {
         }
     }
     // A pull of the driver: IS_PED_JACKING, counted; the copy off the wheel 1 s while we sit fails the try (PULLED).
-    bool jacking = in && vh::invoke<bool>(0xE2049E25B51B006Eull, me);
+    bool jacking = in && gta::invoke<bool>(0xE2049E25B51B006Eull, me);
     if (jacking && !g.jackSince) ++g.jackSeen;
     g.jackSince = jacking ? (g.jackSince ? g.jackSince : now) : 0;
     bool copyAtWheel = g.traceWas.rfind("wheel copy", 0) == 0;

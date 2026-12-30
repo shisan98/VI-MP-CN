@@ -4,7 +4,7 @@ One file carries **logs**, **devtools samples** (record, autotest/vista) and **s
 
 ## File
 
-Beside `vimp.asi`, derived from `log=`:
+In the client's data folder (`%APPDATA%\ViMP\client`), derived from `log=`:
 
 | `log=` | Trace file |
 |--------|------------|

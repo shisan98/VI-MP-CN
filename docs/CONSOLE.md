@@ -1,23 +1,51 @@
 # The F8 console
 
 VI:MP has a console in the game, like FiveM's. Press **F8** to open it and F8 or Esc to close it. While it is open,
-the game gets no keys. `console_key` (the launcher's Settings, Keys, or F2) picks another key; `console=0` turns it off.
+the game gets no keys, and the console uses the mouse while it has the foreground. `console_key` (the launcher's Settings, Keys, or F2) picks another key; `console=0` turns it off.
 
-F8 is also VODKA's vehicle camera under larp. The console hides its key from the game layer, so F8 only opens the
-console.
+F8 is also VODKA's vehicle camera under larp. The console hides its key from the game layer, both where the layer asks
+for it and in the messages of the game's window, so F8 only opens the console. The keys typed in the open console do not
+reach the layer's hotkeys either.
 
 ## What it shows
 
-Every line of vimp.log as it is written: errors in red, warnings in amber. The lines you type are in aqua, and the
-console's answers in white. PgUp and PgDn scroll, Ctrl+L empties it. The one exception is a script error that a
-resource hid with `CancelEvent()` ([CLIENT-API.md](CLIENT-API.md#script-errors)): it is only in vimp.log.
+It looks like FiveM's: a menu bar across the top, white fixed-width text (Consolas) over a see-through dark panel, and
+the entry line at the bottom. F8 shows typed commands and their responses by default. **Tools → Show client log** adds
+the recent `vimp.log` stream, including raw warnings and browser errors. This is a view only:
+`vimp.log` is written in full whether the option is on or off. PgUp and PgDn scroll; Ctrl+L
+clears the F8 history, not the file.
 
-Each line has its time. A long line goes on over several rows, and an error shows its whole stack. A line can have up
+## Menu bar
+
+Click a menu, or press **Ctrl+M** and use the arrow keys and **Enter**. With one open, pointing at another opens it.
+**Esc** or a click outside closes the menu before the console. Typing another key returns to the command prompt.
+
+An option has a box, filled while it is on. On the right, each entry shows the command that does the same. One that needs
+more words, such as `connect`, is put on the entry line for you to finish.
+
+| Menu | Actions |
+|---|---|
+| **Overlays** | Turn on or off the FPS counter, the performance strip, the performance graphs, the network graphs and the resource monitor. |
+| **Launch** | Connect to a server, disconnect, or check network latency. |
+| **Quit** | **Quit game…** opens a confirmation with **Cancel** selected by default. |
+| **Tools** | Open NUI DevTools, record a native NUI performance trace, record scripts with the profiler and view it, show the client log or open it in the Windows text editor, filter the lines, clear the console or list commands. |
+| **Game** | Turn on or off the debug overlay and prompt logging, list or add key binds, or list the settings. |
+
+Menu actions use the same local dispatcher as typed commands. A server that restricts NUI DevTools or server-side
+resource metrics still enforces those permissions. The menu bar does not add a remote debugger, a new launch
+system, or FiveM's arbitrary developer-menu registration API.
+
+For an in-game check, test keyboard and mouse at 100% and 150% display scaling in a window and in borderless mode;
+try pressing the mouse in one row and releasing in another, Alt+Tab during a click, and Cancel in the quit menu.
+Verify that clicking does not turn the camera or fire, that game input returns once F8 closes, and that a server
+which denies DevTools denies the menu action too.
+
+A line picked with Ctrl+Up shows its time on the right. A long line goes on over several rows, and an error shows its whole stack. A line can have up
 to 16,384 characters here, and vimp.log keeps the first 4,096.
 
 What a resource prints (`[resource] ...`) takes its colour from how it starts: `error` is red and `warning` amber, so a
-line that only talks about an error stays plain. `^1` makes it red and `^3` amber; the console does not show the
-`^0` to `^9` codes. In JavaScript and in a page, `console.error` is red and `console.warn` amber. The `console` of the
+line that only talks about an error stays plain. `^0` to `^9` colour the text after them, as in FiveM: `^1` red, `^2`
+green, `^3` yellow, `^4` blue, `^5` light blue, `^6` purple, `^8` dark red, `^9` pink, `^0` and `^7` white. In JavaScript and in a page, `console.error` is red and `console.warn` amber. The `console` of the
 pages is shown too, as `nui: [resource] ...`: at most 20 lines and 20 errors every 2 seconds per page.
 
 ## Filtering and copying
@@ -30,7 +58,7 @@ pages is shown too, as `nui: [resource] ...`: at most 20 lines and 20 errors eve
 | Enter | opens or closes the object picked, when you have typed nothing |
 | Ctrl+C | copies the line or the value picked, whole (or the text selected in the line you type) |
 
-The top of the console says what it filters and how many lines match. `filter` does the same as a command:
+The right of the menu bar says what it filters and how many lines match. `filter` does the same as a command:
 `filter errors shop` shows the errors with "shop", and `filter` alone shows every line.
 
 ## Objects and arrays
@@ -55,27 +83,83 @@ typed.
 |---|---|
 | `help [command]` | the commands and how to use them |
 | `clear` | empties the console |
+| `console_log [0 \| 1 \| toggle]` | reports or changes whether F8 shows the raw client log; does not affect the file |
+| `open_log` | opens the local client log as text |
 | `voicemute <id>` / `voiceunmute <id>` | silence or restore that player for yourself (see [Voice](VOICE.md#personal-mute)); never sent to the server |
 | `filter [errors \| warnings] [text]` | only the lines with these words; alone, every line (see above) |
 | `resmon [0 \| 1]` | shows or hides what each resource takes (see below) |
 | `profiler record <frames>` | records what each resource's scripts run, frame by frame; `profiler view` opens it (see below) |
-| `nui_devtools` | opens WebView2 DevTools for active resource pages (NUI). On a server with `setr vimp_nui_devtools off`, only for a player its access lists allow `vimp.nui_devtools` |
+| `nui_status` | shows local helper state, registered page counts, shared-surface announcement and in-frame submission count; does not measure visible pixels |
+| `nui_devtools` | opens the active Chromium backend's DevTools for resource pages (NUI). On a server with `setr vimp_nui_devtools off`, only for a player its access lists allow `vimp.nui_devtools` |
+| `nui_profile` | starts or stops a 15-second native NUI timing trace, saved locally to `%LOCALAPPDATA%\ViMP\nui-traces`; unavailable when the server disables NUI diagnostics |
 | `settings` | the settings you can change here, with their values |
 | `cmdlist` | every command: the console's, the chat's, the client resources' and the server's |
+| `connect <address[:port]>` | restarts the game on that server; port 7788 if you give none. A `vimp://` link works too. A server with a password has to be joined from the VI:MP window |
+| `disconnect` | leaves the server and stays in the game |
+| `bind`, `unbind`, `exec` | run commands with a key, or from a file (see [Key binds](#key-binds)) |
 | `say <text>` | a chat line; `say /kick 3` is a server command |
 | `quit` | closes the game |
 
-**Settings.** `debug`, `prompt_debug`, `fps`, `tag_range`, `ui_scale`. The name
+**Settings.** `debug`, `prompt_debug`, `fps` (or `cl_drawfps`), `cl_drawperf`, `perfgraph`, `netgraph`, `tag_range`, `ui_scale`. The name
 alone says the value, and turns an on/off one over (`debug` turns debug mode on or off). With a value it sets it:
 `tag_range 80`. A change lasts until the game closes; vimp.ini keeps the value for the next time.
 
 **Test commands.** `ents`, `mark <text>`, `clearworld [peds | cars]`, `tasks`, `scripts [kill <name>]`, `controls`.
-They need debug on (`debug 1`). Until 0.3.0-beta.5 they were chat commands with `/`; the chat now says where they
+They need debug on (`debug 1`), and a server that allows them: one on your own PC, or one with
+`vimp_dev_tools on` ([SERVER-API.md](SERVER-API.md)). Elsewhere the debug panel shows your own game and connection, not
+the other players. Until 0.3.0-beta.5 they were chat commands with `/`; the chat now says where they
 went.
 
 **The rest.** The chat's own commands (`players`, `id`, `pos`, `tp`, `time`, `kill`, `ping`) work here without the
 slash. So do the commands the server's client scripts register (`RegisterCommand`). Anything else goes to the server
 as `/<line>`, as if typed in the chat.
+
+## Key binds
+
+The commands are FiveM's:
+
+```
+bind keyboard "F3" "me waves"
+bind mouse_button "mouse_extrabtn1" "do test"
+unbind keyboard "F3"
+bind
+```
+
+- `bind <mapper> <key> <command>` runs the command each time you press the key. A key can have several; `unbind` takes
+  all of them away, and `bind` alone lists them.
+- The mapper is `keyboard` or `mouse_button`. The keys have FiveM's names (`F3`, `ADD`, `NUMPAD1`, `LMENU`,
+  `MOUSE_LEFT`, `MOUSE_EXTRABTN1`...). The mouse wheel, `MOUSE_EXTRABTN3` to `5` and pads are not supported, and
+  `NUMPADENTER` is not told apart from `RETURN`.
+- `a; b` runs two commands. `+name` runs on the press, and `-name` when you let go.
+- A bound key still does what it does in the game. Binds wait while the chat, this console, the settings menu or a page
+  has the keyboard.
+- They are kept in `vimp-console\binds.cfg`, in `%APPDATA%\ViMP\client`, for the next time.
+
+`exec mine.cfg` runs the commands of `vimp-console\mine.cfg`, one a line (`#` and `//` start a comment). It only opens
+`.cfg` files of that folder. As at the prompt, a command nobody knows here goes to the server.
+
+## Performance and network overlays
+
+As FiveM's. Each is off until you turn it on from F8 (its name, or the Overlays menu), stays with the console closed,
+and is off again the next time the game starts.
+
+- `cl_drawperf`: a strip in the top left corner with FPS, ping, packet loss, CPU, GPU, GPU temperature and video
+  memory. It hides while the console is open over it.
+- `perfgraph`: the last minute of FPS, CPU, GPU, GPU temperature and video memory.
+- `netgraph`: the last minute of ping, jitter, packet loss, and what comes in and goes out (KB and packets a second,
+  voice included).
+
+Where the numbers come from:
+
+- **Ping** is the best of the last answers, as an answer waits for the game's next frame before it is read.
+- **Packet loss** is of the round trip: the share of the pings of the last 20 seconds that got no answer within 2
+  seconds. While the strip or `netgraph` is on, the client pings five times a second instead of once. It shows `-`
+  for the first seconds and while you are not in a server.
+- **CPU and GPU** are Windows' own counters, as in the Task Manager: the whole processor, and the busiest engine of
+  the graphics card the game draws on, for all programs. Video memory is also what all programs use on that card.
+- **GPU temperature** is what the display driver tells Windows. A `-` means that the driver does not give it.
+
+They are read twice a second on a thread of their own, only while an overlay is on.
 
 ## resmon
 
@@ -129,18 +213,20 @@ JavaScript's `setTick` callbacks also show individual scopes labeled by the ID r
 times, including calls into the server, not CPU samples; they are not placed on the frame timeline. Collection starts
 when Node receives the start request after a recorded frame begins (or on a later frame if Node starts later) and ends
 when Node receives the stop request. It is limited to 1,024 resource/type groups; the viewer reports omitted callbacks.
-Timers registered through Node modules, promises and async continuations are not covered. Callbacks still executing
-when Node processes a stop are omitted. This detail is collected only while recording.
+Timers registered through Node modules, promises and async continuations are not included in the timer totals.
+Callbacks still executing when Node processes a stop are omitted. This detail is collected only while recording.
 `resmon` also counts timer callbacks. A recording ends by itself at 300,000 calls. It holds resource, file, event and
 command names, never what was sent.
 
-Server JavaScript promise continuations remain unprofiled. Resources share the Node process and can pass function
-references across resource boundaries: an async context can identify the registering caller rather than the resource
-whose callback runs. Enabling Node's async hooks only for a recording also misses initialization of continuations
-registered before it began. Attributing those callbacks by inherited context or promise ancestry could therefore
-charge one resource for another's work. A future implementation needs reliable ownership across resource calls,
-bounded tracking and explicit handling of unknown ownership and recording boundaries, without changing promise
-ordering or exposing another resource's data.
+On the server, `profiler record` also reports an **unattributed Node-wide** count and elapsed time for promise
+continuations in the viewer and `otherData.jsPromises`. This includes Node's own work, not just resources; durations
+are inclusive and may overlap with other measurements. It is not a CPU sample or part of the frame timeline. Only
+promises created after Node receives the recording start are tracked; work still running at stop is omitted. At most
+8,192 promises are tracked at once, and `omitted` counts promise resources not tracked when that limit is reached,
+not necessarily executed callbacks. Even settled promises can occupy slots until Node reports their destruction.
+No names or values are recorded. The hooks are disabled outside recording.
+`profiler resource` does not collect these totals: resources share Node and pass functions across boundaries, so
+attributing a continuation to its registering resource could charge the wrong one.
 
 ## Local read-only health
 

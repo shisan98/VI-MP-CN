@@ -26,7 +26,7 @@ impl Suite {
         let cycle = match self {
             Self::Mixed => suite_lanes().collect(),
             Self::Crowd => vec![Walk, Run, Jump, RunJump, Turn, StopTurn, Sprint, Crouch],
-            Self::Traffic => vec![Car, CarRide, Steer, Hazards, Ambulance, Doors, Lights, Park],
+            Self::Traffic => vec![Car, CarRide, Steer, Hazards, Ambulance, Doors, Burnout, Lights, Park],
             Self::Chase => vec![Car],
             Self::Interaction => vec![Shoot, Melee, Turn, Jump],
             Self::Dynamic => vec![Sprint],
@@ -72,8 +72,8 @@ mod tests {
     #[test]
     fn repeats_all_lanes_in_order() {
         let kinds = Suite::Mixed.kinds(64);
-        assert_eq!(&kinds[..29], &kinds[29..58]);
-        assert_eq!(kinds[..29], suite_lanes().collect::<Vec<_>>());
+        assert_eq!(&kinds[..30], &kinds[30..60]);
+        assert_eq!(kinds[..30], suite_lanes().collect::<Vec<_>>());
         assert!("unknown".parse::<Suite>().is_err());
     }
 

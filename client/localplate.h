@@ -183,10 +183,15 @@ bool run(const Interface& game, Vehicle vehicle, const std::string& text, std::s
     return true;
 }
 
+// Outside supported(): MSVC rejects the aggregate temporary in a function with __try (C2712).
+bool knownBuild() {
+    return ::vimp::gamehost::runtime_info().game_build_stamp() == 1794606036u && ::vimp::gamehost::has_native({0x326D86CE4371B078ull});
+}
+
 bool supported(uintptr_t& base) {
     __try {
-        base = reinterpret_cast<uintptr_t>(getGameBase());
-        if (getGameVersion() != 1794606036u || !base || !nativeExists(0x326D86CE4371B078ull)) {
+        base = reinterpret_cast<uintptr_t>(vimp::host::gameBase());
+        if (!base || !knownBuild()) {
             logf("plate: disabled, need build 1.0.2.1 and GET_VEHICLE_PLATE_TYPE");
             return false;
         }

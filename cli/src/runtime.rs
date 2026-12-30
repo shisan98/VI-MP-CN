@@ -1,16 +1,16 @@
 //! The game layers ("builds") VI:MP can start the game with, and what differs between them.
 //!
-//! Every layer here runs the same game (Xbox Series 1.0.2.1, `game_scarlett_master.exe`), and ViceHook finds
-//! it under each one (by its PDB name, or a `<layer>-image-*` module), so vimp.asi is the same everywhere. What
+//! Every layer here runs the same game (Xbox Series 1.0.2.1, `game_scarlett_master.exe`), and the client finds
+//! it under each one (by its PDB name, or a `<layer>-image-*` module), so vimp.dll is the same everywhere. What
 //! differs is the program, the prefix of its variables, where it loads mods from and where it keeps its files:
 //!
 //! | family  | program (in the folder)        | variables  | mods                                              |
 //! |---------|--------------------------------|------------|---------------------------------------------------|
 //! | larp    | `bin\larp.exe`                 | `LARP_*`   | `<folder>\mods` (larp loads it; an older larp     |
-//! |         |                                |            | without its own loader gets ViceHook's loader)    |
-//! | victory | `victory.exe`, `bin\`, `target\release\` | `VICTORY_*` | none of its own: ViceHook's loader beside the program, `mods` by it |
+//! |         |                                |            | without its own loader gets VI:MP's loader)    |
+//! | victory | `victory.exe`, `bin\`, `target\release\` | `VICTORY_*` | none of its own: VI:MP's loader beside the program, `mods` by it |
 //! | suspect | `victory-suspect.exe` | `SUSPECT_*` | native loader, `mods` beside the engine |
-//! | bogdy   | `victory-amd.exe`, `bogdy.exe` | `BOGDY_*`  | `<folder>\mods` (loads its own; else ViceHook's loader) |
+//! | bogdy   | `victory-amd.exe`, `bogdy.exe` | `BOGDY_*`  | `<folder>\mods` (loads its own; else VI:MP's loader) |
 //! | darner  | `bin\darner.exe`               | `DARNER_*` | `%DARNER_HOME%\mods`, else `%LOCALAPPDATA%\darner\mods` |
 //! | custom  | a command line (`runtime_command`) | -      | `runtime_mods`                                    |
 //!
@@ -27,7 +27,7 @@
 //! `LARP_DATA_DIR` is larp, `DARNER_DATA_DIR` Darner, `BOGDY_DATA_DIR` VIctory Bogdy, `SUSPECT_DATA_DIR` VIctory Suspect, `VICTORY_DATA_DIR` VIctory
 //! (`family_by_signature`), so a new fork plays without a VI:MP release; the names above are only the quick way.
 //! All programs start the game the same way: `<exe> run <game> --console series-x --execute`.
-//! Their networks only cut the game's own connections; vimp.asi's Winsock is the host's and goes out.
+//! Their networks only cut the game's own connections; vimp.dll's Winsock is the host's and goes out.
 //!
 //! config.ini: `larp` is the layer's folder (the key keeps its old name), `runtime` = auto (default) | larp |
 //! victory | bogdy | suspect | darner | custom; for custom, `runtime_command` (`{game}` stands for the game exe) and `runtime_mods`.
@@ -157,9 +157,9 @@ pub struct Runtime {
     pub root: PathBuf,
     /// The program (custom: the first word of the command).
     pub exe: PathBuf,
-    /// Where ViceHook.dll, vimp.asi and vimp.ini go.
+    /// Where vimp.dll and vimp.ini go.
     pub mods: PathBuf,
-    /// ViceHook's loader (`xinput1_4.dll`) goes beside the program: the layer has no mods loader of its own.
+    /// VI:MP's loader (`xinput1_4.dll`) goes beside the program: the layer has no mods loader of its own.
     pub loader: bool,
     /// For custom: the whole command line, `{game}` for the game exe.
     pub command: Option<String>,
@@ -369,7 +369,7 @@ pub fn scan(first: Option<&Path>, known: &[PathBuf], dirs: &[PathBuf]) -> Vec<Ru
     found
 }
 
-/// Whether `file` holds `needle` (ASCII or UTF-16): how we tell a larp with its own mods loader, and ViceHook's
+/// Whether `file` holds `needle` (ASCII or UTF-16): how we tell a larp with its own mods loader, and VI:MP's
 /// loader from another xinput1_4.dll.
 pub fn file_has(file: &Path, needle: &str) -> bool {
     std::fs::read(file).is_ok_and(|bytes| bytes_have(&bytes, needle))
@@ -393,12 +393,12 @@ impl Runtime {
         }
         let (family, root, exe) = detect(path, want)?;
         let exe_dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
-        // A mods folder by the program: the one above bin\ or target\release\ (where larp's loader and ViceHook's
+        // A mods folder by the program: the one above bin\ or target\release\ (where larp's loader and VI:MP's
         // look first), else beside it.
         let by_exe = if root != exe_dir { exe_dir.parent().map(|p| p.join("mods")).unwrap_or_else(|| exe_dir.join("mods")) } else { exe_dir.join("mods") };
         let (mods, loader) = match family {
             // larp 1.3 and its forks load <root>\mods themselves (LARP_NO_MODS turns that off); an older one
-            // needs ViceHook's loader, which loads the same folder.
+            // needs VI:MP's loader, which loads the same folder.
             // VODKA loads only the `mods` beside vodka.exe, also where its program is in target\release\ (built
             // from source, as AmericasLauncher's sources\vodka): target\mods was never loaded, so the game played as
             // without VI:MP, a new game with its prologue.
@@ -414,7 +414,7 @@ impl Runtime {
             // The engine checks its own mods folder even under versions/<tag> or bin/.
             Family::Suspect => (exe_dir.join("mods"), false),
             Family::Victory => (by_exe, true),
-            // VIctory Bogdy loads <exe_dir>\mods itself (BOGDY_NO_MODS turns it off, and it leaves .asi files to ViceHook.dll).
+            // VIctory Bogdy loads <exe_dir>\mods itself (BOGDY_NO_MODS turns it off, and it leaves .asi files to a ViceHook.dll when one is there).
             Family::Bogdy => (by_exe, !file_has(&exe, "BOGDY_NO_MODS")),
             Family::Custom => unreachable!(),
         };
@@ -757,7 +757,13 @@ impl Runtime {
                 }
             }
         }
-        None
+        // Last: the game chosen in AmericasLauncher, which hands it to each build at start and writes no note beside it.
+        let beside = self.root.parent().and_then(Path::parent).map(|h| h.join("config.json"));
+        let local = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("AmericasLauncher").join("config.json"));
+        [beside, local].into_iter().flatten().find_map(|cfg| {
+            let text = std::fs::read_to_string(cfg).ok()?;
+            ["GameExe", "GameFolder"].iter().find_map(|k| from_entry(&json_string(&text, k)?))
+        })
     }
 
     /// The program and its arguments, as one Windows command line after the program.
@@ -1002,6 +1008,17 @@ fn json_string(text: &str, key: &str) -> Option<String> {
             '\\' => match chars.next()? {
                 'n' => out.push('\n'),
                 't' => out.push('\t'),
+                // .NET writes every letter outside ASCII, and ' & +, as \uXXXX.
+                'u' => {
+                    let mut unit = || u16::from_str_radix(&chars.by_ref().take(4).collect::<String>(), 16).ok();
+                    let first = unit()?;
+                    let mut units = vec![first];
+                    if (0xD800..0xDC00).contains(&first) {
+                        chars.by_ref().take(2).for_each(drop);
+                        units.push(u16::from_str_radix(&chars.by_ref().take(4).collect::<String>(), 16).ok()?);
+                    }
+                    out.push_str(&String::from_utf16_lossy(&units));
+                }
                 o => out.push(o),
             },
             c => out.push(c),
@@ -1301,7 +1318,7 @@ mod tests {
         assert!(!rt.loader, "larp with its own loader");
         assert_eq!(rt.var("UPSCALER").as_deref(), Some("LARP_UPSCALER"));
 
-        // An older larp, without the loader: ViceHook's goes in bin\.
+        // An older larp, without the loader: VI:MP's goes in bin\.
         std::fs::write(larp.join("bin").join("larp.exe"), b"old").unwrap();
         assert!(Runtime::open(&larp, None, None, None).unwrap().loader);
 
@@ -1401,6 +1418,29 @@ mod tests {
         for d in [larp, vic, flat] {
             let _ = std::fs::remove_dir_all(d);
         }
+    }
+
+    /// AmericasLauncher keeps the game's path in its config.json only: Connect said "game_scarlett_master.exe not found".
+    #[test]
+    fn known_game_from_americas_launcher() {
+        let home = tmp("americas-game");
+        let release = home.join("sources").join("vodka");
+        let game = home.join("Juegos \u{f1}").join("game");
+        std::fs::create_dir_all(&release).unwrap();
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(release.join("vodka.exe"), b"LARP_NO_MODS").unwrap();
+        std::fs::write(game.join("game_scarlett_master.exe"), b"x").unwrap();
+        // As .NET writes it.
+        let json = |p: &Path| p.display().to_string().replace('\\', "\\\\").replace('\u{f1}', "\\u00f1");
+        let rt = Runtime::open(&release, None, None, None).unwrap();
+        for cfg in [
+            format!(r#"{{ "GameFolder": "{}", "GameExe": "{}" }}"#, json(&game), json(&game.join("game_scarlett_master.exe"))),
+            format!(r#"{{ "GameFolder": "{}", "GameExe": "" }}"#, json(&game)),
+        ] {
+            std::fs::write(home.join("config.json"), cfg).unwrap();
+            assert_eq!(rt.known_game(), Some(game.join("game_scarlett_master.exe")));
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

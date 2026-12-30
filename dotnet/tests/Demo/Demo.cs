@@ -73,6 +73,17 @@ namespace CsDemo
             player?.TriggerEvent("csdemo:reply", what.ToUpperInvariant());
         }
 
+        [EventHandler("csdemo:ask")]
+        private async void Ask(int n, NetworkCallbackDelegate answer)
+        {
+            bool same = Players[7] == Players[7] && Players[7] != Players[8] && !(Players[7] == null);
+            object back = await answer(MathUtil.Clamp(n, 0, 3), same);
+            Debug.WriteLine($"cs heard {back} {API.GetHashKey("adder")} {API.GetGameTimer() is long}");
+        }
+
+        [Command("csrestricted", Restricted = true)]
+        private void OnlyAdmins() => Debug.WriteLine("restricted ran");
+
         [EventHandler("csdemo:boom")]
         private void Boom() => throw new InvalidOperationException("kaboom from cs");
 

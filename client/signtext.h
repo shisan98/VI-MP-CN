@@ -139,12 +139,12 @@ bool hasMods(uintptr_t base, Vehicle v) {
 }
 
 uint32_t inSlot(Vehicle v) {
-    const uint32_t item = vh::invoke<uint32_t>(kItemInSlot, v, static_cast<uint64_t>(kSlot));
+    const uint32_t item = gta::invoke<uint32_t>(kItemInSlot, v, static_cast<uint64_t>(kSlot));
     return item == kSlot || item == 0xFFFFFFFF ? 0 : item;  // neither is an item: the vehicle could not be resolved
 }
 
-void fit(Vehicle v, uint32_t item) { vh::invoke<void>(kFit, v, static_cast<uint64_t>(item)); }
-void takeOff(Vehicle v, uint32_t item) { vh::invoke<void>(kTakeOff, v, static_cast<uint64_t>(item)); }
+void fit(Vehicle v, uint32_t item) { gta::invoke<void>(kFit, v, static_cast<uint64_t>(item)); }
+void takeOff(Vehicle v, uint32_t item) { gta::invoke<void>(kTakeOff, v, static_cast<uint64_t>(item)); }
 
 // An item that shows `text`: one that already does, else the one unused for longest.
 Item* borrow(const std::string& text, uint64_t now) {
@@ -169,8 +169,8 @@ void dropWorn(Gone gone) {
 
 // For scripts. An empty `text` reads. false: no vehicle, no number on it, a text it cannot show, or every item is worn.
 bool script(Vehicle v, const std::string& text, std::string& actual) {
-    const uintptr_t base = reinterpret_cast<uintptr_t>(getGameBase());
-    if (!base || getGameVersion() != 1794606036u || !v.valid() || !ENTITY::DOES_ENTITY_EXIST(v)
+    const uintptr_t base = reinterpret_cast<uintptr_t>(vimp::host::gameBase());
+    if (!base || ::vimp::gamehost::runtime_info().game_build_stamp() != 1794606036u || !v.valid() || !ENTITY::DOES_ENTITY_EXIST(v)
         || !ENTITY::IS_ENTITY_A_VEHICLE(v) || !hasMods(base, v) || !look(base)) return false;
     const uint32_t fitted = inSlot(v);
     if (text.empty()) {

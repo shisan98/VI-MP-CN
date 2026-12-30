@@ -1,4 +1,4 @@
-// tow_test: towing a trailer (tow.h), no game.
+// tow_test: towing a trailer or a car on a tow truck's hook (tow.h), no game.
 #include <cstdio>
 
 #include "tow.h"
@@ -9,8 +9,11 @@ static int checks = 0, failed = 0;
 int main() {
     using namespace tow;
     uint16_t t = 0;
-    CHECK((write(0x0102) == std::vector<uint8_t>{2, 1}));  // as proto's tow()
-    CHECK(read(write(0x0102), t) && t == 0x0102 && !read({1}, t));
+    uint8_t how = 9;
+    CHECK((write(0x0102, kTowHook) == std::vector<uint8_t>{2, 1, 1}));  // as proto's tow()
+    CHECK(read(write(0x0102, kTowHook), t, how) && t == 0x0102 && how == kTowHook && !read({1}, t, how));
+    CHECK(read({3, 1}, t, how) && t == 0x0103 && how == kTrailerHitch);     // an older client's: a trailer
+    CHECK(read({3, 1, 77}, t, how) && how == kTrailerHitch);                // a newer one's we do not know
 
     bool ch = false;
     uint16_t say = 9;
@@ -72,6 +75,15 @@ int main() {
         if (ch) offAt = now;
     }
     CHECK(tries >= 12 && tries <= 18 && offAt >= 32000 && offAt <= 33000);
+    // A tow truck hooks a car another player drives: let go of, never asked for. They get out: asked for.
+    Driver h;
+    In c;
+    c.truck = 5, c.tows = true, c.trailer = 9, c.driven = true;
+    CHECK(h.step(c, 1000, ch, say) == Do::LetGo && !ch && h.step(c, 1200, ch, say) == Do::LetGo);
+    c.driven = false;
+    CHECK(h.step(c, 1400, ch, say) == Do::Ask);
+    c.trailerOurs = true;
+    CHECK(h.step(c, 1600, ch, say) == Do::None && ch && say == 9);
     // Out of the truck and in again: a new start.
     g.left();
     CHECK(g.step(n, 50000, ch, say) == Do::Hook);

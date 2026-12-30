@@ -1,4 +1,4 @@
-// vimp.asi's version resource (Explorer's Properties > Details). CMake fills it from cli/Cargo.toml's version
+// vimp.dll's version resource (Explorer's Properties > Details). CMake fills it from cli/Cargo.toml's version
 // (client/CMakeLists.txt); see packaging/winres.rs for the programs' own.
 1 VERSIONINFO
 FILEVERSION @VIMP_VERSION_COMMA@
@@ -14,11 +14,11 @@ BEGIN
     BLOCK "040904b0"
     BEGIN
       VALUE "CompanyName", "VI:MP"
-      VALUE "FileDescription", "VI:MP game client (ViceHook plugin)"
+      VALUE "FileDescription", "VI:MP game client"
       VALUE "FileVersion", "@VIMP_VERSION@ (@VIMP_COMMIT@)"
       VALUE "InternalName", "vimp"
       VALUE "LegalCopyright", "Copyright (C) 2026 VI:MP contributors. License: GPL-3.0-or-later."
-      VALUE "OriginalFilename", "vimp.asi"
+      VALUE "OriginalFilename", "vimp.dll"
       VALUE "ProductName", "VI:MP"
       VALUE "ProductVersion", "@VIMP_VERSION@"
       VALUE "Comments", "Open source: https://github.com/VI-MP/VI-MP"

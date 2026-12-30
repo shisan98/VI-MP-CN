@@ -7,7 +7,7 @@ that is not listed here. (Still to be moved in: the addresses of `client/native_
 and `client/pendingguard.h`, which carry their own notes today.)
 
 - **Build:** Xbox Series `game_scarlett_master.exe` 1.0.2.1. PE timestamp `0x6AF783D4` (1794606036, the number in
-  ViceHook's `natives-1794606036.json`), `SizeOfImage` `0x0B06D000`, preferred base `0x140000000`.
+  `client/host/data/natives-1794606036.json`), `SizeOfImage` `0x0B06D000`, preferred base `0x140000000`.
 - **RVA:** every address below is relative to the image base of the running game (`GetModuleHandle(nullptr)`).
 - **Status column:** *source* = taken from the project named, not yet run by us; *seen* = VI:MP ran it in the game
   (say in which version).
@@ -103,6 +103,42 @@ The client never calls that instruction site. For a clean VDF1 packet, a clean t
 If the target has points, the client uses the same checked restore with the model's rest positions.
 This keeps body geometry separate from engine, tyre and component repairs.
 
+## Vehicle drivetrain
+
+`client/drivetrainread.h` reads the engine and the gearbox for `GetVehicleDrivetrain`, holding the script lock like the
+car controls of `client/animsync.h`. Reading never writes; `SetVehicleClutch` does, as told below the table. The components, offsets and the turbo's sound part come from
+[Kerosene's drivetrain_car.cpp](https://github.com/ACDevkit/Kerosene/blob/b7c889337af42b31fd467815cd65faa8f42b17cd/src/drivetrain_car.cpp) (0.14.5). The signatures
+below were read from the local 1.0.2.1 image. A failed check of the first four turns the function off; of the others,
+only `turbo`.
+
+| RVA | Use and check | Status |
+|---|---|---|
+| 0x00575280 | Component lookup by the id at the vehicle's +0x9C. Not 0: a vehicle far away, kept in a simplified form. | seen, development build on 0.3.8 |
+| 0x05056860 | Gearbox component; its data at +0x10: ratios pointer +0x28, clutch +0x58 (float), final drive +0x78, gear +0xC4, gear asked for +0xCC, slots +0xD4, reverse slot +0xE4 (-1: none), first forward slot +0xE8. | seen, development build on 0.3.8 |
+| 0x050572A0 | Engine component: count +0xEC, array +0xF0 of 0x120 bytes each: speed +0x34, load +0x44, temperature +0x68 (Celsius), maximum speed +0x70, idle speed +0x74 (rad/s), not combustion +0xED. | seen, development build on 0.3.8 |
+| 0x03CFD7A0 | The game's own read of an engine's +0x68. Never called: it confirms the offset. | seen, development build on 0.3.8 |
+| 0x0506C3D0 | Vehicle sound object by the same id; its parts through the virtual function at +0x160, as the game does at 0x0083D711. | seen, development build on 0.3.8 |
+| 0x04DD9C70 | A sound part by name, here joaat("turbo"). Accepted only with the vtable 0x0662EF90 and the sound object at +0x40; level at +0x68, as read at 0x00A9F3B5. | seen, development build on 0.3.8 |
+| 0x0519C615 | Jump to 0x0519C6A0, its only caller: whether the clutch slips, from the engine's and the wheels' speeds (rad/s). Hooked by `SetVehicleClutch`: MinHook cannot copy the start of 0x0519C6A0 (AVX). | seen, development build on 0.3.8 |
+| 0x0519DA80 | Lifts the throttle while the clutch is not at its target, in any gear but first and reverse. Hooked by `SetVehicleClutch`. | seen, development build on 0.3.8 |
+| 0x0519D741, 0x0519D8B9, 0x0519C6E9 | The game's own writes of the clutch's target +0x60, value +0x58 and slipping +0x6C. Never called: they confirm the offsets. | seen, development build on 0.3.8 |
+
+The clutch, in the gearbox data: how the engine drives the wheels +0x50 (1 and 2: through a clutch that slips; other values are
+refused), position +0x54, value +0x58, target +0x60, slipping +0x6C. Every physics step 0x0519D530 moves the position towards the
+target and works out the value, so a write from a script is gone before the next frame. `SetVehicleClutch` puts both back right
+after that, at 0x0519C615, and makes the target equal to the value only while 0x0519DA80 runs: without that the engine does not rev
+with the clutch open from second gear up. The gearbox's step and its states were first found with the notes of
+[Leonida Shiftworks](https://github.com/CarbonatedSnot/Leonida-Shiftworks) (MIT), then read in the local 1.0.2.1 image.
+
+## The guns of a vehicle (`client/vehgun.h`, `client/combatsync.h`)
+
+Game build 1.0.2.1, read in the exe (2026-12-26); not yet watched in the game. Nothing here is called by its address.
+
+| RVA | What it is |
+|---|---|
+| `0x061F93C8` | In the game's table of the names of a vehicle's bones (u32 joaat, u32 number): 203 to 206 are `weapon_1a` to `weapon_1d`, 212 to 215 `weapon_2a` to `2d`, 220 to 223 `weapon_3a` to `3d`, 228 to 231 `weapon_4a` to `4d`. A copy's shots leave the first of those sets it has, one bone after another. |
+| `0x04A827E0` | `GET_CURRENT_PED_VEHICLE_WEAPON` (ped, out): writes a u32, the vehicle weapon in use in the ped's weapon manager (`0x04F3A1D0`, its `+0x14C0`); false when there is none. |
+
 ## References for the game's own entities
 
 `client/clearworld.h` makes the 16-byte reference natives take from an entity pointer of the pools. Only on build 1.0.2.1.
@@ -111,12 +147,51 @@ This keeps body geometry separate from engine, tyre and component repairs.
 |---|---|---|
 | 0x002A6520 | `void (entity, Entity* out, int mode)`. Mode 0: the reference the entity has, else none. Mode 2: makes one. Each is resolved back with 0x00C51680 before use. | seen |
 | 0x098F84A0 | Global pointer to the table of references, read by the maker at 0x00D3BB32: `+0xC` its size, `+0x10` places used (raised at 0x00D3BB77). Only read. | seen (1850 places) |
-| 0x00D3BBEF | The maker's `int3` when no place is left. Never called: `client/refbudget.h` stops making new references before it. | seen (three crashes, 0.3.6-beta.5) |
+| 0x00D3BBEF | The maker's `int3` when no place is left. Never called: `client/refbudget.h` stops making new references before it. Objects near us stop first (at 5/8 of the table), the people and the traffic at 3/4. | seen (three crashes, 0.3.6-beta.5) |
 
 The position in an entity, read to sort the pools before any reference is made: `+0x70`, `+0x74` x and y (float) from the
 cell's origin, `+0x78` z, `+0x7C`, `+0x7E` the cell (int16, 32 m each; -32768: none, the entity is attached). Compared
 with `GET_ENTITY_COORDS` in the running game, seconds apart: 1382 of 1497 entities within 0.1 m; the others were mostly
 attached, empty or moving. Only read.
+
+## Carried weapons on a copy's body (`client/weaponsync.h`, `client/gearsync.h`)
+
+Read from the exe on 2026-12-23, *not yet run in the game*. The first 16 bytes of each function are checked before it
+is called; without the picker, carried weapons are only left off the copies' bodies.
+
+| RVA | What | First bytes |
+|---|---|---|
+| `0x532BD0` | Picks the attach point to carry an item at: (ped, item GUID, weapon data, 2) -> point, -1 none | `56 57 53 48 81 EC D0 01 00 00 41 83 F9 02 0F 85` |
+| `0x532B80` | Equip request: (equip component + `0x10`, item GUID, point, request) -> taken. Point 0 draws the weapon | `48 83 EC 68 C4 C1 7C 10 01 48 8D 44 24 30 C5 FC` |
+| `0xBA2F00` | Whether an entity is drawn, for one reason: (entity, reason, drawn, 1). Reason 4 is the stowed weapon's: the game's stowing (`0x19F1E48`) sets it to what `0x255FD10` says, no for a ped that is not our player | `41 57 41 56 41 54 56 57 55 53 48 83 EC 20 44 8B` |
+
+- The GUID is at `+0x20` of an inventory item, its weapon data at `+0x78`.
+- The game's own stowing (`0x532810`) calls both, with a request of zeros but `3` at `+0x04` and `1` at `+0x11`.
+- Only points 0, 1, 2, 3, 9 and 10 can hold a weapon object (mask `0x60F`). `GET_PED_WEAPON_GUID_AT_ATTACH_POINT` reads
+  the weapon a point is meant for, which stays set with no object there; `GET_CURRENT_PED_WEAPON_ENTITY_INDEX` gives
+  the object.
+- `_HIDE_PED_WEAPONS` goes through every one of those points, not only the hands.
+- `_SET_PED_WEAPON_ATTACH_POINT_VISIBILITY` only changes a mask whose bits all start set.
+
+## The car tools in the inventory (`client/car_tools.h`)
+
+The slim jim (`tool_slim_jim`, 0xB1A3C751) and the key cloner (`tool_key_cloner`, 0x80718941) are inventory items and
+no weapons: the add that weapons use refuses them. They go in as one purchase without a price. From Kerosene's
+`addItems` (`src/wallet.cpp`, MIT); seen in the game on 1.0.2.1. The first 12 bytes of every function are checked
+before the first use.
+
+| RVA | What |
+|---|---|
+| `+0x00129270` | is the inventory ready (its id at `+0x0C`, its storage at `+0x10`) |
+| `+0x02EC2410` | new transaction, for the query object at inventory `+0x198` |
+| `+0x008F8C70` | the slots that take an item |
+| `+0x02EBA520` | makes the change "one of this item in that slot" |
+| `+0x015A4F20` | puts the change into the transaction (their count at `+0x16C`) |
+| `+0x00BFE920` | frees the change |
+| `+0x00DAABA0` | commits the transaction |
+| `+0x04D9C130` | the game's free, for a slot list that outgrew ours |
+| `+0x0AB3CD80` | the transaction id that means none |
+| `+0x0ABB6900` | the instance id that means a new item |
 
 ## Rules for using an address
 
@@ -167,7 +242,7 @@ Source: [VIper](https://github.com/viper-community/viper) (GPL-3.0), `crates/vip
 | `MOVIE_DRAW_UNREGISTER` | `0x0102D8E0` | `void (component)` | `56 57 48 83 EC 28 48 89 CE 48 8D 0D 98 9D 4C 06 E8 4B 72 FD FE 8B 3D B1` |
 | `GFX_VALUE_RELEASE` | `0x00EAEC00` | `void (Value*, u64 data)`; drops the reference of a managed value read back | `56 57 48 83 EC 28 B8 8F 00 00 00 23 41 18 44 8D 40 F8 41 83 F8 03 0F 83` |
 | `LOCK_ENTER` | `0x00004B40` | `void (lock)`; recursive lock | `41 57 41 56 56 57 55 53 48 83 EC 28 8B 69 1C 48 8B 19 65 48 8B 04 25 58` |
-| `LOCK_LEAVE` | `0x04D9DAB0` | `void (lock)`; the lock: owner in the high half of its first word, depth at `+0x10`. Our ViceHook also uses this pair to give back the natives' own lock after one faults (`third_party/vicehook-patches/0004-*`; it finds that lock at start and logs it) | `48 8B 01 FF 49 10 75 2A 49 B8 00 00 00 00 FF FF FF FF 44 8D 48 FF 48 89` |
+| `LOCK_LEAVE` | `0x04D9DAB0` | `void (lock)`; the lock: owner in the high half of its first word, depth at `+0x10`. The client's host also uses this pair to give back the natives' own lock after one faults (`client/host/native_lock.h`; it finds that lock at start and logs it) | `48 8B 01 FF 49 10 75 2A 49 B8 00 00 00 00 FF FF FF FF 44 8D 48 FF 48 89` |
 | `MOVIE_MGR_READ` | `0x0059D4A0` | `MovieMgr* ()`; `mov rax, [rip+X]; ret`, X = `MOVIE_MGR` (only for the game's own movies) | `48 8B 05 01 D7 3F 09 C3` |
 | `MOVIE_VIEW_REQUEST` | `0x0059D4B0` | `View* (mgr, const ViewParams*)`; a view of one of the game's own movies (not needed for name tags) | `56 57 48 83 EC 38 48 89 D7 48 8D 54 24 28 49 89 F8 E8 7A 08 00 00 B9 00` |
 
@@ -275,7 +350,7 @@ projects and are taken from their GPL-3.0 sources; VI:MP is GPL-3.0-or-later. Co
 
 `GET_SCREEN_COORD_FROM_WORLD_COORD` (`0x3374F13934AF2850`, handler at game+`0x3C0C570`) answers in build
 1794606036: `BOOL (Vector3 world, float* x, float* y)`, the vector in two cells and one float in the low half
-of each out cell. Seen in the game on 2026-12-15 through ViceHook's console: a point 5 m in front of the camera
+of each out cell. Seen in the game on 2026-12-15 through the native console: a point 5 m in front of the camera
 gives `0.49997, 0.49931`; a point behind it gives false and `-1, -1`. `client/screenproj.h` uses it to place the
 name tags and keeps the calibrated camera reading as the fallback.
 
@@ -285,9 +360,10 @@ returns an int: 0 on screen, 1 off screen, and off screen it gives the position 
 
 ## The full map and its fog (`client/mapreveal.h`, #120)
 
-Off by default (`big_map_key=none`, `map_reveal=0` in `vimp.ini`); a server turns them on for everyone with
-`set vimp_big_map_key M` and `set vimp_map_reveal 1` in `server.cfg`. The method was shared in the community
-(2026-12-15); status *source*, not seen in a game by VI:MP yet. `mapreveal::checkBuild` checks the build and the first
+On in freeroam: M opens and closes the map (`big_map_key`, or the server's `vimp_big_map_key`), and the fog is lifted in
+a new game (the server's `vimp_map_reveal` decides otherwise). The method was shared in the community (2026-12-15).
+Opening the map and lifting the fog were seen in a game on 2026-12-24; the map stayed up when the key asked
+`CLOSE_UI_APP`, so the key now closes it with Backspace. `mapreveal::checkBuild` checks the build and the first
 bytes of each function below before any of them is used; a mismatch keeps both parts off with one `map:` line in
 `vimp.log`. Every call and read is also inside an SEH guard that turns its part off on a fault.
 
@@ -297,7 +373,7 @@ bytes of each function below before any of them is used; a mismatch keeps both p
 | `IS_MAP_ACTIVE` | `0x04EC8A80` | `bool ()`; whether the "map" UI app is open | `48 83 EC 28 E8 B7 00 00 00 E8 C2 00 00 00 0F B7 50 28 48 8B 48 20 41 B8` |
 | `UI_APP_PARAMS_INIT` | `0x02309DB0` | `void (params[32], u32)`; fills the launch parameters | `48 89 C8 C5 F8 57 C0 48 C7 41 10 00 00 00 00 C5 F8 11 01 89 51 18 C3` |
 | `LAUNCH_UI_APP` | `0x023098C0` | `int (mgr, u32 app, u32 subApp, params*, bool closeExisting, bool direct)`; app `map` = `0x8646B488` | `56 57 53 48 83 EC 70 89 D0 8A 94 24 B0 00 00 00 8A 9C 24 B8 00 00 00 4D` |
-| `CLOSE_UI_APP` | `0x02308A30` | `void (mgr, u32 app, bool, bool)` | `56 57 48 83 EC 38 44 89 C8 4C 8D 4C 24 34 48 89 CF 48 8D 4C 24 20 41 89` |
+| `CLOSE_UI_APP` | `0x02308A30` | `void (mgr, u32 app, bool, bool)`; the map stayed up with `(map, 0, 0)` | `56 57 48 83 EC 38 44 89 C8 4C 8D 4C 24 34 48 89 CF 48 8D 4C 24 20 41 89` |
 | `UI_APP_MANAGER` | `0x0999ABD8` | global (`.data`): the UIAppManager pointer; apps at `+0x20` (16-byte entries, hash first), count `u16` at `+0x28`. Checked non-null | — |
 | `FOW_VOLUMES_CAP` | `0x0AB5D228` | global (`.data`): capacity of the loaded map-volume table, a power of two | — |
 | `FOW_VOLUMES` | `0x0AB5D230` | global (`.data`): the table, 16-byte entries, the volume id at `+0` (0: empty); each id goes to native `0xD914996C71387FF6(id, 0x36548962)` after `_SET_MINIMAP_FOW_SHOULD_UPDATE` (`0x0815AC2C9CD55EF4`) | — |
@@ -354,7 +430,7 @@ the feature disabled. No hook or recurring work is required.
 
 The Lua host tracks the first pointer argument to the removal natives
 `0xB8555AB50D3C3625` and `0xC1E34A625065B4E0` only when the game clears it.
-ViceHook lists the second native as unnamed. On 1.0.2.1 the first handler
+The NativeDB lists the second native as unnamed. On 1.0.2.1 the first handler
 at `0x44C2080` calls `0x5E53300` and the second at `0x44C2030` forwards
 to `0x44F1FF0`, which calls the same routine with its first argument.
 This was checked statically. The client never invokes those addresses directly.
@@ -419,7 +495,7 @@ up a handle. Recheck membership after changes, including on removal and resource
 ### Pause-map cursor captions (1.0.2.1)
 
 These checks come from the game's cursor update and text setter on 1.0.2.1.
-Only the call to the setter is redirected. For each direct call in the tables below,
+Of these only the call to the setter is redirected. For each direct call in the tables below,
 `client/map_hooks.cpp` checks the full five-byte `E8` instruction against the expected
 destination. This identifies the call site without verifying the whole destination.
 
@@ -439,6 +515,25 @@ to a game string or cursor is retained. The list and the blip itself stay unchan
 The client adds the line break and, optionally, the game's tooltip cash style
 (`BLIP_STYLE_TOOLTIP_CASH_DOLLAR`, `0x21CC972F`). Resource strings cannot contain markup.
 
+The game shows the caption at the middle of the screen. `client/map_layout.cpp` moves it beside the cursor in the
+screen's layout document, bound to the cursor's ScreenPosition (+0x140, +0x144, on a 3840x2160 canvas); the pointer
+itself is at +0xA8 (0-1). While the pointer is within reach of a blip, `client/map_tooltip.cpp` leaves ScreenPosition
+on the blip, so the caption does not follow the hand. The hit test still gets the pointer. If a check below fails, the
+caption follows the pointer.
+
+The same way, `SetMapElementVisible` hides the pages of the bar on top in that document and the money counters in
+`map_scripted_overlay`. Both documents are read again each time the map opens.
+
+| RVA | Use | Signature or required target |
+|---|---|---|
+| `0x2323009` | Find the blip under the cursor | Direct call to `0x2324D50` |
+| `0x23246D0` | Put the cursor somewhere (cursor, 0-1 position) | `56 57 53 48 83 EC 50` |
+| `0x2324020` | The map of the cursor's owner (+0x30). Its view is at +0x1C0 | `56 57 48 83 EC 28 E8 45 9C FE 02 48 8D 7C 24 24` |
+| `0x2324BB0` | A blip's place in the world (cursor, blip, out) | `56 57 55 53 48 83 EC 38 48 89 CB 48 8B 8A B0 00 00 00` |
+| `0x2A7EB00` | World to canvas (view, place, out) | Called by the game at `0x2325CAF`: `E8 4C 8E 75 00` |
+| `0x2324770` | 0-1 to canvas (owner, out, position) | `56 57 53 48 83 EC 30 4C 89 C6 48 89 D7 E8 3E FC FF FF` |
+| `0x23247B0` | Set a UI number and tell the layout | `45 31 C0 E9 E8 47 06 FE` |
+
 ### Custom pause-map categories (1.0.2.1)
 
 The Personal list above is independent of the optional category tree. The category
@@ -446,6 +541,10 @@ adapter takes a resource snapshot when the native map binding is registered. It
 resolves the binding by its game handle on the owning script. A managed object can
 move during allocation. The backing list retains the original tab array for the
 duration of the open map. Changes are discarded on unregister.
+
+Going to another page of the menu (Legend, Progress) and back shows the sidebar without our tabs. Two ways are
+covered: the title fills the same list again, seen by comparing its rows with the ones installed, and a source
+whose registration was missed, found by its name from the script that owns it after a sidebar event.
 
 The binding, reference barrier, list and label layouts come from VISE `8a00dc7`
 (`core/src/game_ui.cpp` and the map row helpers, credited in [THIRD_PARTY.md](../THIRD_PARTY.md)).
@@ -499,6 +598,11 @@ the young-base load. The client verifies the RIP-relative loads of the old
 base at `0x3DFDC41` (`48 2B 05 A0 05 DD 06`) and the card table at
 `0x3DFDC58` (`48 8B 0D 99 05 DD 06`) and checks the pointers for null.
 
+The marker list holds 18 rows on the screen. For a longer one the title's delegate gets a part of the range, reads
+that part from its own markers and replaces the list. VI:MP binds the part itself and does not run the delegate.
+The source's word at fields +0x30 is the total shown under a long list ("1 / 82"). The title counts the focused
+row with the headings above it, so the total does too.
+
 #### Navigation, filters and labels
 
 | RVA | Use | Signature or required target |
@@ -510,6 +614,9 @@ base at `0x3DFDC41` (`48 2B 05 A0 05 DD 06`) and the card table at
 | `0x22AD500` | Evaluate custom leaves using the full handle at +0x140 | `41 56 56 57 53 48 83 EC 28` |
 | `0x1CD5270` | Check label keys before publication | `56 57 53 48 83 EC 30 48 8D 3D` and `89 CE 48 89 F9 E8` at +0x0E |
 | `0x37580D0` | Resolve published text keys | `41 57 41 56 41 55 41 54 56 57 55 53 48 83 EC 78` |
+
+The source keeps four bools in the word at fields +0x2C. The one at +0x2F enables the button that sends "right" (E):
+on at the sidebar, off on the list. VI:MP turns it on while the focused row is one of its groups.
 
 The title uses different row classes for section headings (`0x92918902`, template
 `0x7A5C560D`) and group navigation (`0x30E31F2D`, template `0xA9317F68`).
@@ -567,6 +674,27 @@ Other image updates pass through. Both hooks require the supported build,
 verified UI instructions and original targets. Failure disables the optional
 colour setters independently of ordinary categories.
 
+#### Resource pictures on tabs (`client/map_picture.cpp`)
+
+The sidebar resolves the 64-bit key of a tab's icon as a UI asset. A resource's PNG goes into the game's texture
+store under a key of ours, and these hooks answer that key. Other keys pass through. Insertion runs on the script
+thread under the UI lock `0xAAD44E0`. Layout and checks from VISE (`core/src/game_ui.cpp` at `7dfdc11b`).
+
+| RVA | Use | Signature or required value |
+|---|---|---|
+| `0xAB42E88` | Texture store | Its class pointer must be the image base plus `0x61CF7C0` |
+| `0x34BEB0` | Create a texture (R8G8B8A8, one level) | `41 57 41 56 41 55 41 54 56 57 55 53 48 83 EC 68` |
+| `0x4FB0380` | Release a texture | `56 48 83 EC 20 66 B8 FF FF 66 F0 0F C1 41 46` |
+| `0x4F97130` | Allocate a dictionary (0x40 bytes) | `BA 10 00 00 00 E9` |
+| `0x1D5A370` | Construct it, holders at +0x18 | `56 48 83 EC 20 48 89 CE E8`, and `48 89 46 20 89 46 28 48 89 46 30 89 46 38` at +0x2E |
+| `0x5C061F0` | Add a texture by its joaat name | `56 57 53 48 83 EC 30 48 89 CF 89 54 24 24 4C 89 C6 48 83 C1 20 31 DB 0F B7 47 28`, and `48 83 C7 30 4C 8D 44 24 28 89 DA 48 89 F9 49 89 30` at +0x2B |
+| `0x1D5A310` | Is a key in the store | `44 8B 91 98 00 00 00 49 89 D0 48 89 D0 31 D2` |
+| `0x1D5A3E0` | Register a dictionary, slot `0x3FFFFF` when refused | `41 57 41 56 56 57 55 53 48 83 EC 28 48 89 CF 48 8B 09` |
+| `0x1A2FED0` | Find a texture and wrap it for the renderer | `41 56 56 57 55 53 48 83 EC 60` |
+| `0x4037A10` | UI picture by its key (hooked) | `41 56 56 57 53 48 83 EC 58 48 89 CF 4C 89 C1` |
+| `0x13B88D7`, `0x22CAD03`, `0x173CB25` | Is the picture loaded (redirected) | Direct calls to `0x13B8A20` |
+| `0x15BE764` | Natural size of a picture (redirected) | Direct call to `0x15BE960` |
+
 The interpreter call is redirected only on the recognized build with the expected
 callee. The UI heap adapter verifies signatures and vtable entries in
 `client/map_heap.cpp`. See `THIRD_PARTY.md` for the upstream UI research.
@@ -581,6 +709,33 @@ check (`mapreveal::badSite`), inside an SEH guard that turns it off on a fault:
 |---|---|---|
 | `pause_menu` | `0x01C46AD2` | any menu but the two below |
 | `settings_menu` | `0x72417E17` | `FE_MENU_VERSION_LANDING_MENU`, `FE_MENU_VERSION_LANDING_KEYMAPPING_MENU` |
+
+## The VI:MP entry in the game's pause menu (`client/pausemenu.cpp`)
+
+Escape > Disconnect and Quit Game (`client/pausemenu_rows.h`; its VI:MP entry, servers and settings, is hidden for
+now: `kShowList`). The game rebuilds its pause menu from a layout
+document (`pause_menu/screens/root/pause_menu_main`, RBF0) each time it opens; we hand it that layout with our entry
+built in (`client/third_party/modsdk/pause_menu.cpp`), and take the events of our entries. Two inline hooks
+(MinHook, the copy `client/host` uses), after the build check and the first bytes below; either check failing, or `modsdk.dll` in the game (its
+loader hooks the same two for its own Mods entry), leaves both unhooked with one `pause menu:` line in `vimp.log`.
+Removed again when `vimp.dll` unloads while the game goes on. The hooks call through a small table the game shares
+(a named mapping of the process): a loader that loads `vimp.dll` again can leave the first one in memory with
+its hooks, and the next copy then puts its own functions in that table instead of hooking again.
+
+Source: [modsdk](https://git.gtahub.st/jack/mod-sdk) (MIT), `game/gta6/mods_menu_hooks.cpp` and
+`core/pause_menu.cpp`, commit f969a7de; modsdk ships this path on 1.0.2.1. Status: *source*.
+
+| Name | RVA | Signature and notes | First bytes |
+|---|---|---|---|
+| `READ_MEMORY_DOCUMENT` | `0x009DF920` | `void (ctx, out, const u8* data, i32 size, const char* ext, x)`; reads a document the game holds in memory, the pause menu's layout among them | `41 56 56 57 53 48 81 EC 38 01 00 00 41 81 38 50 53 49 4E` |
+| `POST_UI_EVENT` | `0x01B96760` | `u8 (manager, u32 channel, const u32* payload)`; posts an interface script event, `payload = {kind, direction or index, event hash}`; channel `PAUSE_MENU` = `0x01C46AD2`; kind `0xB841988C` a select, `0xBB5C7348` a left/right step. Returning 1 keeps it from the game | `41 57 41 56 41 55 41 54 56 57 55 53 48 81 EC 78 01 00 00` |
+
+The entries' icons are the game's own, `index_personal` and `index_quit` of `pausemenu_textures` (each with its `_focus`;
+names read in the running game, 2026-12-23). `GET_CURRENT_LANGUAGE` answers the same hash of a locale name (`es-MX` =
+`0xA39448F0`, seen in the game; `en` when it has none): `client/pausemenu_lang.h`.
+
+Event names are hashed with the game's one-at-a-time hash over the lowercased name (`pause_menu::name_hash`); our
+entries send `VIMP_<page>_<entry>`.
 
 ## Body shape and size (`client/pedbody.h`)
 
@@ -658,6 +813,13 @@ An action's byte at `+0x7D` has bit 0 set when it is a reaction to a blow (1,549
 seen on copies that were only struck had it, 2 of the 114 our own ped was seen to play. VI:MP uses it to cut the blows a
 copy's game begins by itself and leave its reactions.
 
+An action's u64 at `+0x60` is believed to be the marks it can be forbidden by: the game's test of whether a ped may begin
+an action (`0x00FCB500`) refuses one that shares a bit with the ped's own, and those are the two sets of the ped's melee
+part (`0x04EDA700`) at `+0x610` and `+0x618` put together (`0x006D38C0`); the first is what
+`_SET_PED_MELEE_ACTION_DISABLE_FLAG` (`0x934298353F8068EE`) writes. Source: our disassembly of the dump; not seen in the
+running game, nor that what that test is given is the same object as the action above. VI:MP only reads it, and writes it in the log
+with each blow of ours that a copy answers.
+
 The set is chosen from what the ped was doing. On another player's copy the game finds one for the opening blows only:
 for most of the moves that follow it stays 0, the task waits a second and ends, and nothing is drawn although
 `IS_PED_PERFORMING_MELEE_ACTION` says the move plays. So the sender's own set travels with the move, and VI:MP writes it
@@ -672,6 +834,126 @@ A copy's blow takes real health from our ped, up to all 170 at once (*seen* 2026
 that and leaves the reaction, the grabs and the falls: with it our health only fell by the
 hits the other player's game told us, but for two drops of 9 and 3 not explained; without it, it reached 0 in three of the fights against copies.
 What `APPLY_DAMAGE_TO_PED` takes with fists' hash still goes through.
+
+## A copy that a blow leaves wounded (`client/combatsync.h`, `kWoundFns`)
+
+The move `0x003280C0` leaves the game's wounded mark on the ped it hits. The client puts a copy's health back, but the
+mark stays, and from then on the game refuses every order a script gives that ped: the copy stood still for the rest of
+its life.
+
+Source: our disassembly of the 1.0.2.1 exe, from the gate those orders go through (`0x026EB8C0`), which asks the wounded
+test, to the function with which the game itself ends a wound. No native is known to call it: `REVIVE_INJURED_PED`
+(`0x04BE3EC0`) does nothing for a ped that is not dead or dying.
+Status: *seen* on 2026-12-23, on 1.0.2.1. After that blow a copy played none of the 4 moves it was told and did not walk
+(2 of 2 tries); with `0x03BB59C0` called as soon as it was marked it played all 4 and walked (2 of 2, and 3 of 3 with the
+client's own call).
+
+| Name | RVA | Signature and notes | First bytes |
+|---|---|---|---|
+| wounded test | `0x01B975D0` | `bool (u32 pedId)`; the ped's id is the u32 at the ped's `+0x9C`. True if one of the bits `0x08001C00` is set in the u32 at the health part's `+0x14`, else what the knocked-out test says | `56 57 48 83 EC 28 89 CF E8 A3 05 22 03 48 89 C6` |
+| knocked-out state | `0x00447A25` | Inside the knocked-out test (`0x00447A10`, `bool (u32 pedId)`: that state, or bit 31 of the health part's `+0x10`). Not called: these bytes hold the two offsets the client reads, the u64 at the health part's `+0x20` and in it the u32 at `+0xA8`, 4 while the ped is knocked out | `48 8B 48 20 83 B9 A8 00 00 00 04 74 08 8B 40 10` |
+| end of a wound | `0x03BB59C0` | `void (ped object)`. Takes the bits `0x80800000` off the health part's `+0x10` and `0x28001C00` off its `+0x14`, raises the health to the wounded level if it is lower, and has the ped's state worked out again (`0x01FC7960`) | `56 48 83 EC 30 C5 F8 29 74 24 20 48 89 CE 8B 89` |
+| health part | `0x05049640` | `u64 (u32 pedId)`, 0: none. Also looked up before a copy's health is set | `B8 11 05 00 00 48 8D 15 64 5D B7 05 C4 E2 78 F7` |
+
+After the blow the u32s at `+0x10` and `+0x14` read `0x58000000` and `0x08000000`, after the end of the wound `0x58000000`
+and 0. Bit 31 of `+0x10` set by hand, with no blow, stopped a copy the same way (2 of 2). The ped's config flag 209 is no
+way round it: with it the blow knocked the copy out, and the mark was there all the same (2 of 2).
+
+**Check:** the first bytes of all four, once, before the first call; one that differs keeps all of it off, with one `combat:`
+line in `vimp.log`. Reads and calls are inside an SEH guard; a fault turns it off for the session. The wound is ended only
+on a copy that is not knocked out and whose player is alive and on their feet (`combat::endsWound`), and the copy's health
+is put back to what it was.
+
+## A copy that limps by itself (`client/combatsync.h`, `kHurtFns`)
+
+The game keeps how hurt a ped is apart from its health: 0 not, 1 and 2 hurt (it limps), 4 knocked out, 6 dead. A copy that
+takes a fall or a crash of its own is hurt, and putting its health back does not undo that.
+
+Source: our disassembly of the 1.0.2.1 exe. `0x01FC75C0` gives that number, when it is 2 or less, to the walk's animations
+(their variable `0x020CD766`); `_FAKE_SET_PED_LOCO_INJURED` (`0x04BECAA0`) only sets a flag that makes `0x01FC75C0` say 1
+or 2 by itself, and FALSE takes it off again.
+Status: *read*, not seen in the game.
+
+| Name | RVA | Signature and notes | First bytes |
+|---|---|---|---|
+| how hurt a ped is | `0x04E23950` | `u8 (u32 pedId)`: one byte for each ped, 0 without a ped. Checked by its bytes from `0x04E2395C` on, which hold where the table is | `74 0C 48 8B 05 73 F8 E0 02 0F B6 04 08 C3 31 C0` |
+| setting how hurt a ped is | `0x01FC7AF0` | `void (ped object, int)`: the game's own, also from `RESURRECT_PED`. Sets the u32 at `+0xA8` of what the health part holds at `+0x20`, and has everything that follows from it done (`0x04BB8D00`). Only called with 0, on a copy with a health part, under the natives' lock | `56 57 48 83 EC 28 48 89 CE 8B 89 9C 00 00 00 89` |
+
+**Check:** the first bytes of both, once, before the first call; one that differs keeps both off, with one `combat:` line in
+`vimp.log`. Inside an SEH guard; a fault turns it off for the session. Only for a copy at 1 or 2 for a second, whose player is
+alive, on their feet and not limping, 5 times in a row at most (`combat::LimpEnd`).
+
+## The end of a car's alarm (`client/crimesync.h`)
+
+Game build 1.0.2.1, seen in the game with a bot (2026-12-26). No native ends an alarm that sounds: `SET_VEHICLE_ALARM`
+with false only says that the car has none.
+
+| RVA | Signature in the client | Use |
+|---|---|---|
+| `0x0570DE40` | `kAskAlarm` | `(vehicle, ms, no end, 0)`: asks the game for the time an alarm sounds, as `START_VEHICLE_ALARM` does. With no time it ends the one that sounds. |
+
+The first 16 bytes are compared before each call; with others, the copy's alarm sounds to its end.
+
+## A vehicle's controls, indicators and burnout (`client/animsync.h`, `client/vehsync.h`)
+
+Game build 1.0.2.1, checked in the exe and in the game (2026-12-23). A vehicle's controls live in a store of their own,
+found by the vehicle's id (its object's +0x9C). `kCarFns` holds every function called, each compared with its first 16
+bytes before the first call.
+
+| RVA / offset | What it is |
+|---|---|
+| `0x4EC2D10` | The controls store of a vehicle id. Used for a copy's pedals and its burnout. |
+| store `+0xFC` | A word of flags. `4`: in a burnout, what `IS_VEHICLE_IN_BURNOUT` reads. `2`: set by `0x7DC679BC88D6D0F1`, which the lists call `SET_VEHICLE_BURNOUT`; with it set the game **refuses** a burnout. |
+| store `+0xF9` | Bit 0: the controls written go to the car at its next step. Without it a copy's wait in a batch, up to about 0.8 s (`0x51D74F0` decides). The client sets it during a burnout only. |
+| control `0x6C30709D` | The gear, an int (tag 1). A copy stands in neutral (0), where the engine does not turn its wheels: the client writes 1 during a burnout, as the game does for its own drivers (`0x3D1F3E0`). |
+| `0x4EC17D0` | Sets a vehicle's lights each time it is updated (read in the exe, not watched in the game): with them allowed, the brake lights come on with the brake control over 0.1, or while `SET_VEHICLE_BRAKE_LIGHTS` asks for them (variable `0x6D5BC0DC`), and the variable `0x6AD8E078`, taken to be the reversing lights, with the throttle control under -0.01. Not called: a copy gets both from the pedals written into it. |
+| `0x515D910` | The wheels of a vehicle id. |
+| `0x519BFF0` | `(wheels, 0)`: how many of them touch the ground. |
+| `0x3D1F570` | `(store, seconds, steering -1..1, wheels on the ground)`: the burnout of a car. It marks the car as burning out, lets the steering swing its tail (which takes the engine's force from the wheels: at full lock they hardly spin) and ends by itself: throttle and brake pressed, no handbrake, upright, a wheel on the ground. The game calls it at the end of the driver's own controller (`0x381B130`), which does not run for a copy, so the client calls it there. |
+| `0x140A660` | The same for motorcycles (types 7 and 8). Not used: a copy of a motorcycle does not burn out. |
+
+The indicators are three variables of the vehicle's own store: left `0xE91D4563`, right `0xF9C8D7FC`, hazard lights
+`0x45497C0D`. They are read and written with natives: `0x72108D977846C5D0(vehicle, side)` reads one (both read as on while
+the hazard lights are), `0x1561A233A564614A(vehicle, side, on)` sets one (side `TRUE` is the left), and
+`0x88638E3B8C6873BA(vehicle, on)` the hazard lights (the community's list calls it `SET_VEHICLE_HEADLIGHT_SHADOWS`). A
+model without indicator lights ignores them.
+
+A plane (type 1) and a helicopter (type 5) have two more, `0x7D431096` and `0x46772250`. `0x4EC17D0` sets them for one
+flown by a player, by its height over the ground, its speed and its landing gear, and leaves them as they are for any
+other. No native writes them. Read in the exe; which lamps they light was not seen. The client writes them on a copy with
+the functions `SET_VEHICLE_LIGHTS` (`0x58E0240`) and the update itself use, under the natives' lock:
+`(store, &variable, 4, on, 0, 0, callback)`, the callback being 0x70 zero bytes.
+
+| RVA | What it is |
+|---|---|
+| `0x19B8E40` | Writes a variable and holds it: the update no longer changes it. Known by its bytes at `0x19B8ECF`. |
+| `0x6D920` | Writes one and gives it back to the update. Known by its bytes at `0x6D9A6`. |
+
+The tyres of a car burning out smoke only while they slide over the ground: a copy held perfectly still gave one puff and no more, so
+the client rocks it by 5 mm. The game turns the drawn wheels only of a car it is drawing.
+
+A car far from the player runs a simplified physics step without real wheels: in one session a copy 7 m away ran the full
+one and those from 32 m on the simplified one. Nothing the wheels do can be measured on a copy that far away.
+
+## How fully a vehicle is simulated, and its landing gear (`client/vehsync.h`)
+
+Game build 1.0.2.1, read in the exe and compared with a client's log (2026-12-26); not yet watched in the game. The game
+keeps each vehicle in one of three forms: full (1), simplified (2) and the simplest (3), which it picks by the distance,
+from about 30 to 40 m, and by whether the ground there is loaded. `kSimulation` is called, its first 16 bytes compared
+before the first call; with others the gear is moved as it was before, after a wait of 2 s. The rest is only described.
+
+| RVA / offset | What it is |
+|---|---|
+| `0x4DA0DF0` | The simulation of a vehicle id. |
+| `+0x28` | `2`: simplified, `4`: the simplest; neither: full. |
+| `+0x10` | `0x4`: never the simplest, set by `SET_DISABLE_SUPERDUMMY`. `0x400`: the full one, set by `0xE92DAF88603C3425` (vehicle, on), which the client calls. |
+| `0x2E5390` | Picks the form. With `0x400` it starts from the full one (`0x2E5593`), and still falls to the simplest where the ground is not loaded. |
+| `0x575280` | The landing gear of a vehicle id: how many parts at `+0x14`, its state at `+0x40`, which `GET_LANDING_GEAR_STATE` puts in its own numbers (`0x1841490`). |
+| `0x3D3DB20` | `(gear, order)`, what `CONTROL_LANDING_GEAR` calls. It only leaves an order in the vehicle's controls: `0x8D02449C` is `0x28` up or `0x29` down, `0x6AA906A9` is 1 for at once. |
+| `0xD1D400` | Carries the order out, each step. While any wheel touches the ground (`0x54BA180`) up is ruled out and the order waits. In either simplified form it is done **at once**, whatever was asked (`0xD1D53F`). |
+
+So a copy more than 30 m away shut its gear in one frame, and one that had left the runway in a simplified form did not
+raise it at all: its wheels keep the touch they had last (a jet's copy said "on all wheels 100%" 75 m up).
 
 ## The player's Interface settings (`client/gamehud.h`)
 
@@ -701,8 +983,10 @@ switch of the progression notifications: off, the game greys out the options und
 game+`0x05073A10`; every listed byte at most 3. A failed check or a fault turns the feature off for the session,
 with one `gamehud:` line in `vimp.log`.
 
-**Not known yet:** whether the game writes the held values into the player's saved profile (for example if they
-save their settings while on such a server).
+**Saved by the game:** the game can write the held values into the player's saved profile when it closes on such a
+server; the next start then has them as the player's own. `gamehud::Own` keeps the player's values in
+`vimp-gamehud.txt` in the data folder from the first hold on and puts them back at the next start, before anything is
+held again. A setting the player changes while no server holds it is taken out of the file.
 
 ## Local player bone preview
 
@@ -737,7 +1021,7 @@ text over the network, after a vehicle left and re-entered streaming range, and 
 | `0x03D3B2B0` | `kApply` | Refresh the drawable with the tagged owner and plate data. |
 
 On the script thread the client checks the timestamp, the first 16 bytes at each RVA and the availability of
-`GET_VEHICLE_PLATE_TYPE` (`0x326D86CE4371B078`, `Hash (Entity)` in ViceHook). The handle must name a live
+`GET_VEHICLE_PLATE_TYPE` (`0x326D86CE4371B078`, `Hash (Entity)` in the NativeDB). The handle must name a live
 vehicle and `vehicleObject` must resolve a vehicle id. Plate type 3 has no plate. A missing visual, plate
 or font (`data + 0x88`, metadata at `font + 0x10`) can mean the vehicle is still loading.
 
@@ -813,5 +1097,11 @@ The camera a player picks while driving, `0x5B5279AC`, is left to the game. Addr
 
 Each context entry's metadata pointer is at `*(void**)ctx` (32-bit hash at `meta + 0x00`) and its condition-result
 pointer is at `ctx + 0x28`. Pointing it at a zero byte of the client keeps `ctx + 0x18` intact, so a context already
-running ends cleanly. The array is read again each frame, and every pointer goes back before `vimp.asi` unloads. Any
+running ends cleanly. The array is read again each frame, and every pointer goes back before `vimp.dll` unloads. Any
 signature mismatch or SEH fault leaves the cinematic contexts untouched.
+
+## A train's cars (`client/trainsync.h`)
+
+| Where | What it is | Status |
+|---|---|---|
+| byte at `entity + 0xFA` of a vehicle in the vehicle pool | What kind of vehicle it is: 12, 13 and 14 are the cars of a train. The handlers of `GET_TRAIN_CAR`, `SET_TRAIN_SPEED`, `SET_MISSION_TRAIN_COORDS` and `SET_TRAIN_STOPS_FOR_STATIONS` check it that way before they do anything. Only read, guarded, and only on build `1794606036` | source: read in the exe, build 1.0.2.1 |

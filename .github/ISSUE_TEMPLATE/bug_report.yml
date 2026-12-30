@@ -48,7 +48,7 @@ body:
     id: layer
     attributes:
       label: Game layer
-      description: larp, VODKA, VIctory, Raptor, Darner... and its version if you know it.
+      description: larp, VODKA, VIctory, Raptor, Darner, WinMac... and its version if you know it.
       placeholder: "larp 1.3"
     validations:
       required: true

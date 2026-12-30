@@ -17,7 +17,7 @@ namespace gamewindow {
 // How good a window is as the game's: 0 for one that never is, otherwise higher is better.
 inline long long rank(const wchar_t* cls, bool visible, LONG exStyle, bool owned, long long area) {
     if (!visible || owned || area <= 0 || (exStyle & (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW))) return 0;
-    if (wcscmp(cls, L"ViceHookOverlay") == 0 || wcscmp(cls, L"ConsoleWindowClass") == 0 || wcscmp(cls, L"larp-backdrop") == 0)
+    if (wcscmp(cls, L"VimpOverlay") == 0 || wcscmp(cls, L"ConsoleWindowClass") == 0 || wcscmp(cls, L"larp-backdrop") == 0)
         return 0;
     return wcscmp(cls, L"sgaWindowClass") == 0 ? area + (1LL << 40) : area;
 }

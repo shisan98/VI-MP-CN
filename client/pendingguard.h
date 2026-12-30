@@ -1,7 +1,6 @@
 // The pending vehicle guard in the game (pending.h has the tables): no new car is asked for while the game's table
 // of unfinished vehicles is nearly full, and a car of ours that is still listed 3 s after it appeared, or that we are
 // about to delete, is taken off with the game's own remove. Also reads how full the script reference pool is.
-// vimp.ini: pending_guard=1 (default), 0 off, watch (look and log, the remove is never called).
 // Included by vimp.cpp inside its namespace, after animsync.h; log lines start "pending guard:" and "ref pool:".
 //
 // Ported from gecko-vimp (https://github.com/Geckomacabre/vimp, commit c4a47fe), crates/vimp-asi/src/pending.rs and
@@ -74,11 +73,7 @@ float refPool(char* text, size_t size) {
 bool init() {
     if (g_state >= 0) return g_state == 1;
     g_state = 0;
-    if (!g_cfg.pendingGuard) {
-        logf("pending guard: off (pending_guard=0)");
-        return false;
-    }
-    g_base = reinterpret_cast<uintptr_t>(getGameBase());
+    g_base = reinterpret_cast<uintptr_t>(vimp::host::gameBase());
     if (!g_base) {
         logf("pending guard: off: no game image");
         return false;
@@ -100,8 +95,7 @@ bool init() {
     std::snprintf(listed, sizeof listed, "%zu of %u listed", t.ids.size(), t.capacity);
     char pool[96];
     refPool(pool, sizeof pool);
-    logf("pending guard: on (%s; table %s; new cars wait at %u)", g_cfg.pendingGuard == 2 ? "watch only" : "takes stuck cars off",
-         read ? listed : "not readable yet", pending::kMaxPending);
+    logf("pending guard: on (takes stuck cars off; table %s; new cars wait at %u)", read ? listed : "not readable yet", pending::kMaxPending);
     logf("ref pool: %s", pool);
     return true;
 }
@@ -122,6 +116,12 @@ bool room(const char* what) {
     }
     g_waiting = true;
     return false;
+}
+
+// Vehicles in the game's table of unfinished ones, -1: not readable.
+int unfinished() {
+    pending::Table t;
+    return init() && table(t) ? static_cast<int>(t.ids.size()) : -1;
 }
 
 // A car of ours appeared: looked at once, kSettleMs from now.
@@ -146,10 +146,6 @@ void takeOff(Vehicle v, const char* when) {
     uint32_t id = 0;
     uint64_t mgr = 0;
     if (!ENTITY::DOES_ENTITY_EXIST(v) || !vehicleObject(v, object, id) || !table(t) || !t.has(id)) return;
-    if (g_cfg.pendingGuard == 2) {
-        logf("pending guard: a car of ours (id 0x%08X) is still listed %s (watch: left there)", id, when);
-        return;
-    }
     if (!readU64(g_base + pending::kManagerRva, mgr)) return;
     if (!guardedRemove(static_cast<uintptr_t>(mgr), object)) {
         g_state = 0;

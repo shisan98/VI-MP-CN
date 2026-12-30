@@ -20,7 +20,7 @@ TYPE = {
     "any": "any", "boolean": "boolean", "bool": "boolean", "entity": "VimpEntityHandle",
     "float": "number", "function": "function", "integer": "integer", "lightuserdata": "lightuserdata",
     "nil": "nil", "number": "number", "promise": "VimpPromise", "string": "string", "table": "table",
-    "userdata": "userdata", "vector3": "VimpVector3",
+    "userdata": "userdata", "vector3": "VimpVector3", "VimpCallbackOptions": "VimpCallbackOptions",
 }
 # This small seed is checked against both published confidence and the client's actual Lua ABI.
 # Slot args without an annotation in first-party metadata get neutral names, never guessed meanings.
@@ -51,6 +51,11 @@ COMMON = """
 ---@field resolve fun(self: VimpPromise, value?: any)
 ---@field reject fun(self: VimpPromise, reason?: any)
 ---@field next fun(self: VimpPromise, callback: function)
+
+---@class (exact) VimpCallbackOptions
+---@field name string #Callback name in this resource, 1 to 128 bytes.
+---@field timeout? integer #1 to 2147483647 ms. Defaults to vimp_callback_timeout_ms or 5000.
+---@field cooldown? integer #0 to 2147483647 ms per resource, callback name and peer. Omit or set to 0 to bypass the cooldown.
 
 ---@class VimpStateBag
 ---@field [string] any
@@ -214,7 +219,7 @@ def generate(api: dict) -> dict[str, str]:
             lines.extend(declare[side][name])
         if side == "client":
             lines.extend(["--- Client runtime catalogue seed. Game-native names: ScriptHook VI NativeDB",
-                          "--- (CC BY 4.0, https://github.com/modpapi/scripthook-vi), via ViceHook.",
+                          "--- (CC BY 4.0, https://github.com/modpapi/scripthook-vi).",
                           "--- Adapted here to VI:MP Lua ABI and editor annotations.", ""])
             lines.extend(render_natives(set(declare[side]) | set(declare["shared"])))
         output[side] = "\n".join(lines).rstrip() + "\n"

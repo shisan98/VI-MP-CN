@@ -1,12 +1,12 @@
 // How far behind the shared clock remote entities are drawn, and the clock they are drawn on: pure decisions, no game
-// calls, so jitter_test.exe can check them without the game. vimp.cpp feeds them (vimp.ini adaptive_delay=, delay_ms=,
-// delay_max_ms=).
+// calls, so jitter_test.exe can check them without the game. vimp.cpp feeds them (vimp_delay_ms,
+// vimp_delay_max_ms).
 //
 //   - Lateness : how late the newest pose of a sender comes (the shared clock when it arrived minus its time). It is
 //                its way to the server, the wait for the server's tick (up to 50 ms) and the way to us.
 //   - target   : the delay that sender needs so that the pose after the moment we draw is (nearly) always here: its
-//                lateness (90th percentile of the last ~3 s) plus one pose interval and a margin, never under delay_ms
-//                (a LAN plays exactly as before) nor over delay_max_ms. With delay_ms=120 a player with a 60 ms ping
+//                lateness (90th percentile of the last ~3 s) plus one pose interval and a margin, never under minMs
+//                (a LAN plays exactly as before) nor over maxMs. With minMs 120 a player with a 60 ms ping
 //                and another with 80 ms (one way 30 + 40, the tick 0-50) ran past their newest pose often: it was
 //                carried forward by its velocity, then pulled back when the next one came (the copy shook).
 //   - Delay    : one remote's delay, moved toward its sender's target a little each frame: up at 0.15 ms a ms (the
@@ -25,15 +25,15 @@
 namespace jitter {
 
 struct Params {
-    int minMs = 120;          // delay_ms
-    int maxMs = 400;          // delay_max_ms
+    int minMs = 120;          // vimp_delay_ms
+    int maxMs = 400;          // vimp_delay_max_ms
     int intervalMs = 50;      // the senders' pose interval (20 Hz)
     int marginMs = 10;
     float pct = 0.9f;         // of the last `window` latenesses
     size_t window = 60;       // ~3 s of poses at 20 Hz
     float riseRate = 0.15f;   // ms of delay per ms while it goes up
     float fallRate = 0.03f;   // and while it comes down
-    int stallMs = 150;        // delay_stall_ms: see ownStall (0: every pose counts, as before)
+    int stallMs = 150;        // see ownStall (0: every pose counts, as before)
 };
 
 // Our own pass came `passGapMs` after the one before (the game stood still: loading, a hitch). What it reads waited for
@@ -78,7 +78,7 @@ public:
         return cachedValue;
     }
 
-    // The delay this sender needs (ms). No poses yet: delay_ms.
+    // The delay this sender needs (ms). No poses yet: minMs.
     int target(const Params& k) const {
         const int32_t lateness = pct(k.pct);
         if (lateness == INT32_MIN) return k.minMs;
@@ -90,8 +90,8 @@ public:
 // A sender's pose interval: the median of the last 15 gaps between its poses as they come (only a pose newer than all
 // before it counts). 50 ms for a player at 20 Hz, 100 for a person shared at npc_rate 10. One lost pose makes one gap
 // of 100, which the median does not follow.
-//   add() also tells when poses were lost (the sync: log). With adaptive_delay off a person shared at 10 Hz drawn with
-//   a player's delay_ms ran past its newest pose half the time (carried forward by its velocity, then pulled back when
+//   add() also tells when poses were lost (the sync: log). With no delay of its own yet a person shared at 10 Hz drawn with
+//   a player's fixed delay ran past its newest pose half the time (carried forward by its velocity, then pulled back when
 //   the next came: it shook); extraMs() is the delay it needs on top (the adaptive delay uses senderInterval instead).
 struct Interval {
     static constexpr int kKept = 15;
@@ -164,11 +164,16 @@ struct ClockSlew {
     }
 };
 
-// How often a sender really sends (ms), from the times on its last poses (its clock, oldest first): the median gap
-// of the last ~20, gaps of 500 ms or more (a pause) left out, 5..100 (vimp_pose_hz goes up to 128, 7.8 ms; 20 was the
-// floor up to 60 Hz and drew a 128 Hz sender 12 ms further back than it is). Too few poses: 50 (20 Hz, the default).
-// On a server with vimp_pose_hz 30 a player on an older client still sends every 50 ms; using our own 33 ms for it
-// drew it 17 ms too close to its newest pose.
+// How far apart a sender's poses come (ms), from the times on its last poses (its clock, oldest first): the gap that 8
+// in 10 of the last ~20 fit in, gaps of 500 ms or more (a pause) left out, 5..250 (vimp_pose_hz goes up to 128, 7.8 ms;
+// 20 was the floor up to 60 Hz and drew a 128 Hz sender 12 ms further back than it is). Too few poses: 50 (20 Hz, the
+// default). On a server with vimp_pose_hz 30 a player on an older client still sends every 50 ms; using our own 33 ms
+// for it drew it 17 ms too close to its newest pose.
+//   A game sends at most one pose a frame, so one under 30 fps sends at its frames, and they are not even: at 35 fps a
+//   gap is one frame or two. The median (used before) covered half of them and the 100 ms cap not even that under 10
+//   fps: each longer gap ran the copy past its newest pose and pulled it back (players' logs, 22-12: a quarter of the
+//   reports of senders over 100 ms apart had 10 % or more of their frames there). Not the longest gap either: one lost
+//   pose makes a double one, and the delay would follow the losses of a good sender.
 inline int senderInterval(const uint32_t* times, size_t n) {
     if (n < 6) return 50;
     int gaps[24];
@@ -178,8 +183,21 @@ inline int senderInterval(const uint32_t* times, size_t n) {
         if (d > 0 && d < 500) gaps[m++] = d;
     }
     if (m < 4) return 50;
-    std::nth_element(gaps, gaps + m / 2, gaps + m);
-    return std::max(5, std::min(gaps[m / 2], 100));
+    const int at = m * 4 / 5;
+    std::nth_element(gaps, gaps + at, gaps + m);
+    return std::max(5, std::min(gaps[at], 250));
 }
+
+// The remotes whose newest pose one snapshot brought, each once, however many it holds: over 50 fit in a datagram. It
+// was an array of 32, so in a crowd the lateness of those past it was never measured and they were drawn at the
+// shortest delay. Kept between snapshots so that its memory is reused.
+struct Newest {
+    std::vector<uint16_t> ids;
+
+    void clear() { ids.clear(); }
+    void add(uint16_t net) {
+        if (std::find(ids.begin(), ids.end(), net) == ids.end()) ids.push_back(net);
+    }
+};
 
 }  // namespace jitter

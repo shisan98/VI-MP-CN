@@ -12,7 +12,7 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::resources::{self, Resource};
+use crate::resources::{self, external_script, Resource};
 use crate::script::{LuaPreflight, Runtime, StagedScript};
 use crate::{ClientResource, Core};
 
@@ -121,16 +121,18 @@ impl ReloadPlan {
         self.available.insert(name.to_string(), dir.clone());
 
         let client_scripts = r.client_scripts();
-        // The client loads START entries only from the receiving resource's file table.
-        // Never treat a readable @provider file on the server as proof it was sent to this client.
-        // Automatically copying it could publish a server-only file the provider never exposed.
-        if let Some(f) = client_scripts.iter().find(|f| f.starts_with('@')) {
-            return Err(format!("{}: {f}: external client scripts are not delivered by VI:MP", r.name));
-        }
         let server = r.server_files().iter().map(|f| self.script(&r, f, !f.ends_with(".js") && !is_net_dll(f))).collect::<Result<Vec<_>, _>>()?;
         let mut files = Vec::new();
         for f in r.client_files() {
-            let (_, data) = self.read(&dir, &f).map_err(|e| format!("{}: {f}: {e}", r.name))?;
+            // An `@provider/file` comes from the provider as it will run: staged with this restart, or left running.
+            let (base, file) = {
+                let running: Vec<&Resource> = self.order.iter().map(|s| &s.resource)
+                    .chain(m.started.iter().filter(|s| self.active.contains(&s.name)))
+                    .collect();
+                let (base, file) = client_file_source(&r, &f, &running).map_err(|e| format!("{}: {f}: {e}", r.name))?;
+                (base.to_path_buf(), file.to_string())
+            };
+            let (_, data) = self.read(&base, &file).map_err(|e| format!("{}: {f}: {e}", r.name))?;
             if f.ends_with(".lua") && client_scripts.contains(&f) {
                 self.check_lua(&r, &f, &data)?;
             }
@@ -175,12 +177,34 @@ pub fn is_net_dll(path: &str) -> bool {
     path.len() > 8 && path.as_bytes()[path.len() - 8..].eq_ignore_ascii_case(b".net.dll")
 }
 
+/// Where a client file of `r` is on disk, as (folder, path in it): in its own folder, or for `@provider/file` in the
+/// folder of the running resource of that name, if it sends that file to clients itself. The client gets it in `r`'s
+/// file table under the name the manifest wrote.
+fn client_file_source<'a>(r: &'a Resource, f: &'a str, running: &[&'a Resource]) -> Result<(&'a Path, &'a str), String> {
+    if !f.starts_with('@') {
+        return Ok((&r.dir, f));
+    }
+    let (name, file) = external_script(f).ok_or("not a file in another resource")?;
+    let provider = running
+        .iter()
+        .find(|p| p.name == name)
+        .ok_or_else(|| format!("resource {name} is not running (add it to dependencies)"))?;
+    if !provider.publishes(file) {
+        return Err(format!("{name} does not send {file} to players: list it in its shared_script, client_script or files"));
+    }
+    Ok((&provider.dir, file))
+}
+
 /// The client side of a resource, read from disk: its files, and which of them are Lua scripts.
 /// Files that cannot be read go to `log` and are left out.
-pub fn client_resource(r: &Resource, log: &mut Vec<String>) -> ClientResource {
+/// `running`: the started resources, where `@resource/file` entries are read from.
+pub fn client_resource(r: &Resource, running: &[Resource], log: &mut Vec<String>) -> ClientResource {
+    let running: Vec<&Resource> = running.iter().collect();
     let mut files = Vec::new();
     for f in r.client_files() {
-        match std::fs::read(r.dir.join(&f)) {
+        let read = client_file_source(r, &f, &running)
+            .and_then(|(dir, file)| std::fs::read(dir.join(file)).map_err(|e| e.to_string()));
+        match read {
             Ok(b) => files.push((r.name.clone(), f, b.into())),
             Err(e) => log.push(format!("resource {}: {f}: {e}", r.name)),
         }
@@ -305,7 +329,7 @@ impl Manager {
     }
 
     pub fn client_resources(&self, problems: &mut Vec<String>) -> Vec<ClientResource> {
-        self.started.iter().map(|r| client_resource(r, problems)).collect()
+        self.started.iter().map(|r| client_resource(r, &self.started, problems)).collect()
     }
 
     /// The optional parts the started resources turn on: by a resource's name or its manifest's `provide`.
@@ -396,7 +420,7 @@ impl Manager {
             log.push(format!("cannot start {e}"));
             return false;
         }
-        let cr = client_resource(&r, log);
+        let cr = client_resource(&r, &self.started, log);
         let bytes: usize = cr.files.iter().map(|f| f.2.len()).sum();
         core.start_client_resource(cr);
         log.push(format!(
@@ -591,7 +615,7 @@ mod tests {
         write(&d, "menu/html/index.html", "<p>menu</p>");
         let r = crate::resources::Resource::load("menu", &d.join("menu")).unwrap();
         let mut log = Vec::new();
-        let cr = client_resource(&r, &mut log);
+        let cr = client_resource(&r, &[], &mut log);
         assert!(log.is_empty(), "{log:?}");
         let page = cr.files.iter().find(|(_, p, _)| p == UI_PAGE_FILE).expect("the ui_page file");
         assert_eq!(page.2.as_slice(), b"html/index.html");
@@ -614,16 +638,52 @@ mod tests {
         write(&d, "auto/fxmanifest.lua", "fx_version 'cerulean'\nloadscreen 'index.html'\n");
         write(&d, "auto/index.html", "<p>auto</p>");
         let mut log = Vec::new();
-        let cr = client_resource(&crate::resources::Resource::load("ls", &d.join("ls")).unwrap(), &mut log);
+        let cr = client_resource(&crate::resources::Resource::load("ls", &d.join("ls")).unwrap(), &[], &mut log);
         assert!(log.is_empty(), "{log:?}");
         let ls = cr.files.iter().find(|(_, p, _)| p == LOADSCREEN_FILE).expect("the loadscreen file");
         assert_eq!(ls.2.as_slice(), b"html/index.html\nmanual");
         // The page goes even though `files` does not name it; it is no ui_page (an older client must not open it).
         assert!(cr.files.iter().any(|(_, p, _)| p == "html/index.html"));
         assert!(!cr.files.iter().any(|(_, p, _)| p == UI_PAGE_FILE));
-        let cr = client_resource(&crate::resources::Resource::load("auto", &d.join("auto")).unwrap(), &mut log);
+        let cr = client_resource(&crate::resources::Resource::load("auto", &d.join("auto")).unwrap(), &[], &mut log);
         let ls = cr.files.iter().find(|(_, p, _)| p == LOADSCREEN_FILE).expect("the loadscreen file");
         assert_eq!(ls.2.as_slice(), b"index.html");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn another_resource_s_published_files_go_to_the_client() {
+        let d = tmp("external-client");
+        write(&d, "[lib]/provider/fxmanifest.lua", "shared_script 'shared.lua'\nfiles { 'data.json' }\nserver_script 'secret.lua'\n");
+        write(&d, "[lib]/provider/shared.lua", "-- shared");
+        write(&d, "[lib]/provider/data.json", "{}");
+        write(&d, "[lib]/provider/secret.lua", "-- server only");
+        write(&d, "user/fxmanifest.lua", "shared_script '@provider/shared.lua'\nclient_scripts { '@provider/data.json', 'c.lua' }\n");
+        write(&d, "user/c.lua", "-- c");
+        let provider = Resource::load("provider", &d.join("[lib]/provider")).unwrap();
+        let user = Resource::load("user", &d.join("user")).unwrap();
+        let mut log = Vec::new();
+        let cr = client_resource(&user, std::slice::from_ref(&provider), &mut log);
+        assert!(log.is_empty(), "{log:?}");
+        let names: Vec<&str> = cr.files.iter().map(|f| f.1.as_str()).collect();
+        assert_eq!(names, ["@provider/shared.lua", "@provider/data.json", "c.lua"]);
+        assert!(cr.files.iter().all(|f| f.0 == "user"), "the files are the receiving resource's");
+        assert_eq!(cr.files[0].2.as_slice(), b"-- shared");
+        assert_eq!(cr.scripts, ["@provider/shared.lua", "c.lua"]);
+
+        // A server script, a path out of the folder, and a resource that is not running send nothing.
+        for (entry, running, reason) in [
+            ("@provider/secret.lua", std::slice::from_ref(&provider), "does not send secret.lua to players"),
+            ("@provider/../user/c.lua", std::slice::from_ref(&provider), "not a file in another resource"),
+            ("@provider/shared.lua", &[][..], "resource provider is not running"),
+        ] {
+            write(&d, "user/fxmanifest.lua", &format!("client_script '{entry}'\n"));
+            let user = Resource::load("user", &d.join("user")).unwrap();
+            let mut log = Vec::new();
+            let cr = client_resource(&user, running, &mut log);
+            assert!(cr.files.is_empty(), "{entry}");
+            assert!(log.len() == 1 && log[0].contains(reason), "{entry}: {log:?}");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -876,10 +936,10 @@ dependency 'user'
 server_script 's.lua'", "print('candidate ran')", "circular"),
             ("fx_version 'cerulean'
 server_script 'absent.lua'", "print('candidate ran')", "absent.lua"),
-            ("fx_version 'cerulean'\nclient_script '@provider/lib.lua'", "print('candidate ran')", "external client scripts"),
+            ("fx_version 'cerulean'\nclient_script '@provider/lib.lua'", "print('candidate ran')", "resource provider is not running"),
             // client_script and shared_script have the same length. Give the watcher a distinct
             // file size even when both writes get the same modification time.
-            ("fx_version 'cerulean'\nshared_script '@provider/lib.lua'\n", "print('candidate ran')", "external client scripts"),
+            ("fx_version 'cerulean'\nshared_script '@provider/lib.lua'\n", "print('candidate ran')", "resource provider is not running"),
             (good, "SetConvar('bad_candidate', 'ran')
 local =", "s.lua"),
         ] {

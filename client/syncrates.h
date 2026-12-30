@@ -1,12 +1,12 @@
 // syncrates.h: how many times a second each kind of sync data goes out, as the server says.
 //
-// The server decides; its players follow, whatever their vimp.ini says. All are replicated convars (setr in
+// The server decides; its players follow, and have no setting for any of it. All are replicated convars (setr in
 // server.cfg; the server replicates them even when written with set). Each has its own convar; vimp_sync_hz sets
 // every one that has none of its own at once, each within its own range:
 //
 //   setr vimp_sync_hz N        all of the below at once (each kept within its range)
 //   (no convar)                our pose, and the car we drive goes with it      fixed at 30 (since 0.3.3; 20 before)
-//   setr vimp_npc_rate N       each person (NPC) we share                        1..60,  default vimp.ini's npc_rate (10)
+//   setr vimp_npc_rate N       each person (NPC) we share                        1..60,  default 10
 //   setr vimp_traffic_hz N     each moving traffic car we share                  1..60,  default 10 (parked: 1)
 //   setr vimp_aim_hz N         our aim point while aiming                        1..60,  default 10 (5 before #320)
 //   setr vimp_controls_hz N    our car's steering, throttle and brake            1..60,  default 10
@@ -30,7 +30,7 @@ enum Kind { kPose, kNpc, kTraffic, kAim, kControls, kMotion, kKinds };
 
 struct Spec {
     const char* convar;
-    int lo, hi, def;  // def 0: the caller's own default (npc_rate: vimp.ini's)
+    int lo, hi, def;  // def 0: the caller's own default (npcsync.h's kShareRate)
 };
 
 inline const Spec& spec(int k) {
@@ -113,5 +113,32 @@ inline std::string list(const Rates& r) {
     }
     return out;
 }
+
+// When our pose goes, a whole number of frames after the last: at 38 fps thirty a second came to 26, 26 and 52 ms apart,
+// and who sees us waits for the longest (seen between two games, 2026-12-26). So the frames are counted, never fewer than
+// it takes to keep the longest wait as short as it was: every frame up to 49 fps, every second one to 80...
+class Pace {
+public:
+    // Called once a frame, at `now` ms. True: it goes now.
+    bool due(uint64_t now, double everyMs) {
+        const double took = last_ && now > last_ ? static_cast<double>(now - last_) : 0;
+        if (took > 0 && took < 250) frame_ = frame_ > 0 ? frame_ + (took - frame_) * 0.1 : took;
+        last_ = now;
+        ++frames_;
+        if (frames_ < frames(everyMs, frame_) && static_cast<double>(now - sent_) < everyMs * 1.5) return false;
+        frames_ = 0;
+        sent_ = now;
+        return true;
+    }
+    // How many frames of `frameMs` make one of `everyMs`.
+    static int frames(double everyMs, double frameMs) {
+        return frameMs > 0 && frameMs < everyMs ? static_cast<int>(everyMs / frameMs + 0.35) : 1;
+    }
+
+private:
+    uint64_t last_ = 0, sent_ = 0;
+    double frame_ = 0;
+    int frames_ = 0;
+};
 
 }  // namespace syncrates

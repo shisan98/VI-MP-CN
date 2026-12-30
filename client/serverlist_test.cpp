@@ -45,6 +45,9 @@ int main() {
     check(playCommand(L"C:\\v\\vimp.exe", L"1.2.3.4:7788", L"C:\\Vodka\\vodka.exe", 42) ==
               L"\"C:\\v\\vimp.exe\" play \"1.2.3.4:7788\" --larp \"C:\\Vodka\\vodka.exe\" --after-pid 42",
           "the command that starts the game on a server");
+    check(playCommand(L"v.exe", L"1.2.3.4:7788", L"", 42, {L"Luc\u00EDa", L"a \"b\" --dry-run\\", true}) ==
+              L"\"v.exe\" play \"1.2.3.4:7788\" --after-pid 42 --name \"Luc\u00EDa\" --password \"a \\\"b\\\" --dry-run\\\\\" --known-server",
+          "... as a profile, with a password that stays one argument");
     check(listCommand(L"C:\\v\\vimp.exe") == L"\"C:\\v\\vimp.exe\" servers --public --tsv", "the command that lists them");
 
     std::printf("%s\n", g_fail ? "FAILED" : "all passed");

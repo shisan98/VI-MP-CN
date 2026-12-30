@@ -2,7 +2,7 @@
 //
 // GTA VI has no IS_PAUSE_MENU_ACTIVE. What a pause does is stop the game's clock (GET_GAME_TIMER) while the wall
 // clock goes on. Two ways it shows in our pass:
-// - We still run (pause_keep_running=1 worked): the game clock stands still over several of our passes. STOPPED
+// - We still run (pausekeep.h worked): the game clock stands still over several of our passes. STOPPED
 //   once it has stood still for stopMs, GOING when it moves again.
 // - We stopped with it (the game paused the script our pass runs in): one pass comes after a long gap in which the
 //   game clock moved far less than the wall clock. SLEPT, with both times, for the log.

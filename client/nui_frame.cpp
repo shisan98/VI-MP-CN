@@ -232,6 +232,59 @@ constexpr DWORD kSlotWaitMs = 100;  // the most a frame waits for a slot of ours
 constexpr int kMaxSkips = 300;      // frames in a row without a free slot before giving up
 constexpr int kMaxQueueTries = 600; // Presents without finding the game's queue before giving up
 
+// The interface's picture, from ViceHook's overlay thread (overlaySink) to the render thread.
+struct Overlay {
+    SRWLOCK lock = SRWLOCK_INIT;
+    std::vector<uint8_t> px;
+    Bands bands;      // what the texture does not have yet
+    bool on = false;  // there is something to draw
+};
+Overlay g_overlay;
+constexpr uint64_t kOverlayIdleMs = 500;  // no frame of the game for this long: ViceHook's window shows it
+
+bool overlayPicture(int what, const void* bgra, int w, int h, int l, int t, int r, int b) {
+    const bool can = g_on.load(std::memory_order_acquire) && !g_failed.load(std::memory_order_acquire) &&
+                     GetTickCount64() - g_lastReady.load(std::memory_order_acquire) < kOverlayIdleMs;
+    if (what == 0) return can;
+    AcquireSRWLockExclusive(&g_overlay.lock);
+    Overlay& o = g_overlay;
+    o.on = false;
+    if (what == 1 && can && bgra && w > 0 && h > 0) {
+        nuisurf::Rect d{l, t, r, b};
+        try {
+            if (o.bands.w != w || o.bands.h != h || o.px.empty()) {
+                o.px.assign(static_cast<size_t>(w) * h * 4, 0);
+                o.bands.reset(w, h, true);
+                d = nuisurf::Rect{0, 0, w, h};
+            }
+            copyChanged(o.px.data(), static_cast<const uint8_t*>(bgra), d, o.bands);
+            o.on = true;
+        } catch (...) {  // no memory for it: the window shows it
+            o.px.clear();
+        }
+    }
+    const bool takes = o.on;
+    ReleaseSRWLockExclusive(&g_overlay.lock);
+    return takes;
+}
+
+using OverlaySinkFn = void (*)(bool (*)(int, const void*, int, int, int, int, int, int), int);
+OverlaySinkFn overlaySinkFn() {
+    HMODULE vh = GetModuleHandleW(L"ViceHook.dll");
+    return vh ? reinterpret_cast<OverlaySinkFn>(GetProcAddress(vh, "overlaySink")) : nullptr;
+}
+std::atomic<bool> g_overlayTaken{false};
+void giveOverlayBack() {
+    if (!g_overlayTaken.exchange(false)) return;
+    if (auto fn = overlaySinkFn()) fn(&overlayPicture, 0);
+}
+
+// Never waits: the render thread goes without a new picture of the interface when ViceHook is writing one.
+struct TryOverlay {
+    const bool held = TryAcquireSRWLockExclusive(&g_overlay.lock) != 0;
+    ~TryOverlay() { if (held) ReleaseSRWLockExclusive(&g_overlay.lock); }
+};
+
 struct Ctx {
     ID3D12CommandAllocator* alloc = nullptr;
     ID3D12Resource* upload = nullptr;
@@ -248,7 +301,7 @@ struct Renderer {
     ID3D12RootSignature* root = nullptr;
     ID3D12PipelineState* pso[4] = {};
     DXGI_FORMAT psoFmt[4] = {};
-    ID3D12DescriptorHeap* srvHeap = nullptr;  // 0: the page, 1: the cursor, 2 and 3: game view
+    ID3D12DescriptorHeap* srvHeap = nullptr;  // 0: page, 1: cursor, 2 and 3: game view, 4: interface
     ID3D12DescriptorHeap* rtvHeap = nullptr;
     UINT srvStep = 0;
     ID3D12GraphicsCommandList* list = nullptr;
@@ -269,6 +322,14 @@ struct Renderer {
     uint32_t holeEpoch = 0;  // page_texture.h: the rectangle left out of the page, as last drawn
     ID3D12Resource* cursorTex = nullptr;
     bool cursorFilled = false;
+    // The interface's.
+    ID3D12Resource* ovTex = nullptr;
+    uint32_t ovW = 0, ovH = 0;
+    D3D12_RESOURCE_STATES ovState = D3D12_RESOURCE_STATE_COPY_DEST;
+    bool ovOn = false;
+    std::vector<nuisurf::Rect> ovRects;
+    std::vector<Upload> ovUps;
+    std::vector<uint64_t> ovAt;
 
     // The picture's section, opened here (the pages' thread has its own view for the overlay).
     HANDLE map = nullptr;
@@ -280,6 +341,19 @@ struct Renderer {
     nuisurf::MissingSurface missing;
 
     nuisurf::FrameView fv;
+
+    // CEF's pictures as textures (cli/src/nui_surface.rs): the slots' shared textures and the two fences.
+    struct Shared {
+        uint32_t gen = 0;          // the section they belong to (0: not tried)
+        bool ok = false;
+        ID3D12Resource* tex[3] = {};
+        ID3D12Fence* ready = nullptr;  // the helper's: slot i is whole at ready[i]
+        ID3D12Fence* done = nullptr;   // ours: signalled after each copy
+        uint64_t doneValue = 0;
+        uint32_t said = 0;         // what the header was told (1 textures, 2 pixels)
+        int pending = -1;          // a texture slot taken and not copied yet
+        bool last = false;         // the texture holds a picture copied from a shared texture
+    } shared;
 };
 Renderer g_r;
 SRWLOCK g_drawLock = SRWLOCK_INIT;
@@ -402,11 +476,67 @@ void releaseShooter(bool done) {
 bool waitFence(Renderer& r, uint64_t value, DWORD ms) {
     if (!r.fence || r.fence->GetCompletedValue() >= value) return true;
     if (FAILED(r.fence->SetEventOnCompletion(value, r.fenceEvent))) return false;
-    WaitForSingleObject(r.fenceEvent, ms);
-    return r.fence->GetCompletedValue() >= value;
+    return waitDone(ms, [&] { return r.fence->GetCompletedValue() >= value; },
+                    [&](uint32_t left) { WaitForSingleObject(r.fenceEvent, left); }, [] { return GetTickCount64(); });
+}
+
+void releaseShared(Renderer& r) {
+    Renderer::Shared& g = r.shared;
+    const bool any = g.ready || g.done || g.tex[0] || g.tex[1] || g.tex[2];
+    // A copy from them may still be on the GPU: let it finish first, or forget them (a leak, never a use after free).
+    const bool idle = !any || waitFence(r, r.fenceValue, 500);
+    auto drop = [idle](auto*& p) {
+        if (idle) release(p);
+        else p = nullptr;
+    };
+    for (auto*& t : g.tex) drop(t);
+    drop(g.ready);
+    drop(g.done);
+    g = Renderer::Shared{};
+}
+
+// The section offers its slots as textures: open them on the game's device, and say which the game takes.
+void openShared(Renderer& r, const std::string& section) {
+    Renderer::Shared& g = r.shared;
+    if (g.gen == r.gen) return;
+    releaseShared(r);
+    auto* offer = reinterpret_cast<std::atomic<uint32_t>*>(r.view + nuisurf::kOffGpuOffer);
+    if (offer->load(std::memory_order_acquire) != 1) return;  // pixels only (WebView2, an older helper): not tried yet
+    g.gen = r.gen;
+    std::string why;
+    uint64_t luid = 0;
+    std::memcpy(&luid, r.view + nuisurf::kOffGpuLuid, 8);
+    const LUID mine = r.dev->GetAdapterLuid();
+    const uint64_t ours = static_cast<uint64_t>(mine.LowPart) | (static_cast<uint64_t>(static_cast<uint32_t>(mine.HighPart)) << 32);
+    auto open = [&](const std::string& name, REFIID iid, void** out) {
+        const std::wstring w(name.begin(), name.end());
+        HANDLE h = nullptr;
+        HRESULT hr = r.dev->OpenSharedHandleByName(w.c_str(), GENERIC_ALL, &h);
+        if (SUCCEEDED(hr)) {
+            hr = r.dev->OpenSharedHandle(h, iid, out);
+            CloseHandle(h);
+        }
+        if (FAILED(hr) && why.empty()) why = "cannot open " + name + " (" + hex(hr) + ")";
+        return SUCCEEDED(hr);
+    };
+    bool ok = luid == ours;
+    if (!ok) why = "the page helper draws on another graphics adapter";
+    for (int i = 0; ok && i < 3; ++i) ok = open(section + "-tex" + std::to_string(i), __uuidof(ID3D12Resource), reinterpret_cast<void**>(&g.tex[i]));
+    ok = ok && open(section + "-ready", __uuidof(ID3D12Fence), reinterpret_cast<void**>(&g.ready)) &&
+         open(section + "-done", __uuidof(ID3D12Fence), reinterpret_cast<void**>(&g.done));
+    if (ok) {
+        const D3D12_RESOURCE_DESC d = g.tex[0]->GetDesc();
+        ok = d.Width == r.w && d.Height == r.h && d.Format == DXGI_FORMAT_B8G8R8A8_UNORM;
+        if (!ok) why = "the page's shared textures are not the picture's size";
+    }
+    if (ok) g.doneValue = g.done->GetCompletedValue();
+    g.ok = ok;
+    nuisurf::note(ok ? "in-game pages: the page's pictures come as shared textures (no copy through the processor)"
+                     : "in-game pages: the page's pictures come as pixels: " + why);
 }
 
 void closeSection(Renderer& r) {
+    releaseShared(r);
     if (r.view) UnmapViewOfFile(r.view);
     if (r.map) CloseHandle(r.map);
     r.view = nullptr;
@@ -441,6 +571,7 @@ void releaseDevice(Renderer& r, DWORD ms) {
     }
     drop(r.tex);
     drop(r.cursorTex);
+    drop(r.ovTex);
     drop(r.list);
     drop(r.fence);
     for (auto*& p : r.pso) drop(p);
@@ -458,6 +589,8 @@ void releaseDevice(Renderer& r, DWORD ms) {
     r.chain = 0;
     g_profileChain.store(0, std::memory_order_relaxed);
     r.texW = r.texH = 0;
+    r.ovW = r.ovH = 0;
+    r.ovOn = false;
     r.cursorFilled = false;
     r.queueTries = r.skips = 0;
 }
@@ -500,7 +633,7 @@ bool makeDevice(Renderer& r) {
     release(blob);
     if (!check(hr, "CreateRootSignature")) return false;
 
-    D3D12_DESCRIPTOR_HEAP_DESC sh{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 4, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    D3D12_DESCRIPTOR_HEAP_DESC sh{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 5, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
     if (!check(r.dev->CreateDescriptorHeap(&sh, IID_PPV_ARGS(&r.srvHeap)), "CreateDescriptorHeap (SRV)")) return false;
     D3D12_DESCRIPTOR_HEAP_DESC rh{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
     if (!check(r.dev->CreateDescriptorHeap(&rh, IID_PPV_ARGS(&r.rtvHeap)), "CreateDescriptorHeap (RTV)")) return false;
@@ -579,12 +712,15 @@ ID3D12PipelineState* psoFor(Renderer& r, DXGI_FORMAT fmt) {
     return r.pso[slot];
 }
 
-// The page's texture at the picture's size (made again when it changes: after the GPU is done with the old one).
-bool ensureTexture(Renderer& r, uint32_t w, uint32_t h) {
-    if (r.tex && r.texW == w && r.texH == h) return true;
-    if (r.tex) {
-        if (!waitFence(r, r.fenceValue, 500)) return failNow("the GPU did not finish with the page's texture in 500 ms"), false;
-        release(r.tex);
+// A picture's texture at its size (made again when it changes: after the GPU is done with the old one), with its
+// descriptor in `slot`. `made`: it is new, nothing is in it.
+bool ensurePicture(Renderer& r, ID3D12Resource*& tex, uint32_t& texW, uint32_t& texH, D3D12_RESOURCE_STATES& state, UINT slot, uint32_t w,
+                   uint32_t h, bool& made) {
+    made = false;
+    if (tex && texW == w && texH == h) return true;
+    if (tex) {
+        if (!waitFence(r, r.fenceValue, 500)) return failNow("the GPU did not finish with a picture's texture in 500 ms"), false;
+        release(tex);
     }
     D3D12_HEAP_PROPERTIES def{D3D12_HEAP_TYPE_DEFAULT};
     D3D12_RESOURCE_DESC td{};
@@ -595,19 +731,27 @@ bool ensureTexture(Renderer& r, uint32_t w, uint32_t h) {
     td.MipLevels = 1;
     td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     td.SampleDesc.Count = 1;
-    if (!check(r.dev->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&r.tex)),
-               "CreateCommittedResource (page)"))
+    if (!check(r.dev->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&tex)),
+               "CreateCommittedResource (picture)"))
         return false;
     D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
     sv.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     sv.Texture2D.MipLevels = 1;
-    r.dev->CreateShaderResourceView(r.tex, &sv, r.srvHeap->GetCPUDescriptorHandleForHeapStart());
-    r.texW = w;
-    r.texH = h;
-    r.texState = D3D12_RESOURCE_STATE_COPY_DEST;
-    r.texNeedFull = true;
+    D3D12_CPU_DESCRIPTOR_HANDLE at = r.srvHeap->GetCPUDescriptorHandleForHeapStart();
+    at.ptr += static_cast<SIZE_T>(slot) * r.srvStep;
+    r.dev->CreateShaderResourceView(tex, &sv, at);
+    texW = w;
+    texH = h;
+    state = D3D12_RESOURCE_STATE_COPY_DEST;
+    return made = true;
+}
+
+bool ensureTexture(Renderer& r, uint32_t w, uint32_t h) {
+    bool made = false;
+    if (!ensurePicture(r, r.tex, r.texW, r.texH, r.texState, 0, w, h, made)) return false;
+    if (made) r.texNeedFull = true;
     return true;
 }
 
@@ -671,8 +815,11 @@ bool openSection(Renderer& r, const nuisurf::FrameView& v, uint64_t now) {
     const HANDLE fresh = OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, name.c_str());
     if (!fresh) {
         const DWORD error = GetLastError();
-        if (!r.missing.retry(error == ERROR_FILE_NOT_FOUND, now))
-            failNow("cannot open " + v.section + " (error " + std::to_string(error) + ")");
+        if (!r.missing.retry(error == ERROR_FILE_NOT_FOUND, now)) {
+            const std::string why = "cannot open " + v.section + " (error " + std::to_string(error) + ")";
+            r.missing.mapped();
+            if (!nuisurf::dropLauncher(v.gen, why)) failNow(why);
+        }
         return false;
     }
     closeSection(r);
@@ -688,9 +835,16 @@ bool openSection(Renderer& r, const nuisurf::FrameView& v, uint64_t now) {
     }
     if (magic != nuisurf::kSurfaceMagic || ww != v.w || hh != v.h || !ww || !hh) {
         closeSection(r);
-        return failNow(v.section + " is not a page picture of the size announced"), false;
+        const std::string why = v.section + " is not a page picture of the size announced";
+        if (!nuisurf::dropLauncher(v.gen, why)) failNow(why);
+        return false;
     }
     r.gen = v.gen;
+    // A section shown before (the launcher's page was over it): its last picture is in the slot it was left with, and
+    // is drawn whole, also into the textures of the game that show a piece of it.
+    r.front = v.front;
+    r.taken = v.taken;
+    r.holeEpoch = pagetex::epoch() - 1;
     r.w = ww;
     r.h = hh;
     r.missing.mapped();
@@ -1033,55 +1187,92 @@ void drawFrame(IDXGISwapChain* sc, nuiprof::Sample* sample, uint32_t epoch) {
         release(buffer);
     }
     if (r.deviceReady) viewStep(r, v.gen && !screenshot);
-    if (!v.shown || !v.gen) {
-        if (sample) sample->result = nuiprof::Result::NoPage;
-        return;
-    }
-
-    // The picture.
-    if (!nuisurf::currentSurface(v.gen, r.gen) && !openSection(r, v, GetTickCount64())) {
-        if (sample && !g_failed.load(std::memory_order_acquire)) sample->result = nuiprof::Result::WaitingSurface;
-        return;
-    }
-    auto* middle = reinterpret_cast<std::atomic<uint32_t>*>(r.view + nuisurf::kOffMiddle);
-    const int slot = nuisurf::take(*middle, r.front);
-    if (slot >= 0) {
-        if (sample) sample->replacedBeforeDraw = r.pictureUndrawn;
-        r.taken = r.pictureUndrawn = true;
-        nuisurf::noteFront(r.gen, r.front);
-    }
-    if (sample) sample->generation = r.gen;
-    if (!r.taken) {
-        if (sample) sample->result = nuiprof::Result::WaitingPicture;
-        return;  // the helper has not published a picture yet
-    }
-    if (sample) {
-        uint32_t words[3]{};
-        std::memcpy(words, r.view + nuisurf::kOffFrameMeta + r.front * nuisurf::kFrameMetaBytes, sizeof words);
-        sample->serial = words[0];
-        sample->published = (static_cast<uint64_t>(words[2]) << 32) | words[1];
-        if (slot >= 0) {
-            sample->take = profileClock();
-            sample->coalesced = nuiprof::coalesced(r.profileSeq, sample->serial);
+    bool pageOn = v.shown && v.gen;
+    int slot = -1;
+    const uint8_t* pixels = nullptr;  // the page's picture, while pageOn
+    if (!pageOn && sample) sample->result = nuiprof::Result::NoPage;
+    if (pageOn) {
+        const bool resumed = !nuisurf::currentSurface(v.gen, r.gen);
+        if (resumed && !openSection(r, v, GetTickCount64())) {
+            if (sample && !g_failed.load(std::memory_order_acquire)) sample->result = nuiprof::Result::WaitingSurface;
+            return;
         }
-        // Seed the first observed (possibly already held) picture; don't count a gap from before start.
-        r.profileSeq = sample->serial;
-        sample->textureBegin = profileClock();
+        auto* middle = reinterpret_cast<std::atomic<uint32_t>*>(r.view + nuisurf::kOffMiddle);
+        openShared(r, v.section);
+        {
+            // Textures while the game draws the page on its own; pixels while a game texture shows part of it
+            // (page_texture.h cuts that part out of the pixels) or when the textures cannot be opened.
+            nuisurf::Rect holes[pagetex::kSlots];
+            const uint32_t want = r.shared.ok && pagetex::holes(r.w, r.h, holes) == 0 ? 1u : 2u;
+            if (r.shared.gen && want != r.shared.said) {
+                r.shared.said = want;
+                reinterpret_cast<std::atomic<uint32_t>*>(r.view + nuisurf::kOffGpuState)->store(want, std::memory_order_release);
+            }
+        }
+        slot = nuisurf::take(*middle, r.front);
+        if (slot < 0 && resumed && r.taken) {
+            // Nothing newer than the picture it was left with: in a shared texture, that one is copied again (its slot is
+            // still ours; its pixels were never written).
+            uint32_t kind = 0;
+            std::memcpy(&kind, r.view + nuisurf::kOffGpuKind + static_cast<size_t>(r.front) * 4, 4);
+            if (kind == 1 && r.shared.ok) r.shared.pending = static_cast<int>(r.front);
+            else if (kind == 1) r.taken = false;
+        }
+        if (slot >= 0) {
+            uint32_t kind = 0;
+            std::memcpy(&kind, r.view + nuisurf::kOffGpuKind + static_cast<size_t>(slot) * 4, 4);
+            if (kind == 1 && r.shared.ok) {
+                r.shared.pending = slot;
+            } else {
+                r.shared.pending = -1;
+                if (r.shared.last) r.texNeedFull = true;  // the texture holds a newer picture than the pixels' history
+                r.shared.last = false;
+            }
+            if (sample) sample->replacedBeforeDraw = r.pictureUndrawn;
+            r.taken = r.pictureUndrawn = true;
+            nuisurf::noteFront(r.gen, r.front);
+        }
+        if (sample) sample->generation = r.gen;
+        pageOn = r.taken;
+        if (!pageOn && sample) sample->result = nuiprof::Result::WaitingPicture;
     }
-    if (!ensureTexture(r, r.w, r.h)) return;
-    // The rectangle of the page shown in a texture of the game instead (page_texture.h).
-    const uint8_t* pixels = r.view + nuisurf::slotOffset(r.front, r.w, r.h);
-    const uint32_t holeEpoch = pagetex::epoch();
-    if (holeEpoch != r.holeEpoch) {
-        r.holeEpoch = holeEpoch;
-        r.texNeedFull = true;
-        pagetex::picture(pixels, r.w, r.h, nuisurf::Rect{0, 0, static_cast<int32_t>(r.w), static_cast<int32_t>(r.h)});
-    } else if (slot >= 0) {
-        nuisurf::Rect d;
-        std::memcpy(&d, r.view + nuisurf::kOffDirty + static_cast<size_t>(slot) * 16, 16);
-        pagetex::picture(pixels, r.w, r.h, nuisurf::clampDirty(d, r.w, r.h));
+    if (pageOn) {
+        if (sample) {
+            uint32_t words[3]{};
+            std::memcpy(words, r.view + nuisurf::kOffFrameMeta + r.front * nuisurf::kFrameMetaBytes, sizeof words);
+            sample->serial = words[0];
+            sample->published = (static_cast<uint64_t>(words[2]) << 32) | words[1];
+            if (slot >= 0) {
+                sample->take = profileClock();
+                sample->coalesced = nuiprof::coalesced(r.profileSeq, sample->serial);
+            }
+            // Seed the first observed (possibly already held) picture; don't count a gap from before start.
+            r.profileSeq = sample->serial;
+            sample->textureBegin = profileClock();
+        }
+        if (!ensureTexture(r, r.w, r.h)) return;
+        // The rectangle of the page shown in a texture of the game instead (page_texture.h).
+        pixels = r.view + nuisurf::slotOffset(r.front, r.w, r.h);
+        const uint32_t holeEpoch = pagetex::epoch();
+        if (r.shared.pending >= 0 || r.shared.last) {
+            // A texture: no pixels to give page_texture.h (it asks for pixels, above, and gets them next).
+        } else if (v.launcher) {
+            r.holeEpoch = holeEpoch;  // no texture of the game shows a piece of the launcher's page
+        } else if (holeEpoch != r.holeEpoch) {
+            r.holeEpoch = holeEpoch;
+            r.texNeedFull = true;
+            pagetex::picture(pixels, r.w, r.h, nuisurf::Rect{0, 0, static_cast<int32_t>(r.w), static_cast<int32_t>(r.h)});
+        } else if (slot >= 0) {
+            nuisurf::Rect d;
+            std::memcpy(&d, r.view + nuisurf::kOffDirty + static_cast<size_t>(slot) * 16, 16);
+            pagetex::picture(pixels, r.w, r.h, nuisurf::clampDirty(d, r.w, r.h));
+        }
+        if (sample) sample->textureEnd = profileClock();
     }
-    if (sample) sample->textureEnd = profileClock();
+    if (!pageOn && !r.ovOn) {  // the interface only, or nothing: one look whether it has a picture now
+        TryOverlay o;
+        if (!o.held || !g_overlay.on) return;
+    }
 
     // A frame slot of ours whose last use the GPU is done with.
     Ctx& c = r.ctx[r.frame % kFrames];
@@ -1120,7 +1311,14 @@ void drawFrame(IDXGISwapChain* sc, nuiprof::Sample* sample, uint32_t epoch) {
 
     // What to upload: the page's changed rectangle (all of it after a new texture), and the cursor once.
     Upload page;
-    if (r.texNeedFull || slot >= 0) {
+    // A shared texture taken, once the helper's copy into it is done (never waited for on the game's queue).
+    int sharedCopy = -1;
+    if (pageOn && r.shared.pending >= 0) {
+        uint64_t ready = 0;
+        std::memcpy(&ready, r.view + nuisurf::kOffGpuReady + static_cast<size_t>(r.shared.pending) * 8, 8);
+        if (r.shared.ready->GetCompletedValue() >= ready) sharedCopy = r.shared.pending;
+    }
+    if (pageOn && r.shared.pending < 0 && !r.shared.last && (r.texNeedFull || slot >= 0)) {
         const nuisurf::Rect d = r.texNeedFull ? nuisurf::Rect{0, 0, static_cast<int32_t>(r.w), static_cast<int32_t>(r.h)} : [&] {
             nuisurf::Rect rr;
             std::memcpy(&rr, r.view + nuisurf::kOffDirty + static_cast<size_t>(slot) * 16, 16);
@@ -1131,9 +1329,34 @@ void drawFrame(IDXGISwapChain* sc, nuiprof::Sample* sample, uint32_t epoch) {
     const bool cursorNow = v.cursor && !r.cursorFilled;
     const Upload cur = cursorNow ? uploadFor(nuisurf::Rect{0, 0, kCursorSize, kCursorSize}, kCursorSize * 4) : Upload{};
     const uint64_t curAt = alignUp(page.empty() ? 0 : page.bytes, kPlacementAlign);
-    if (!ensureUpload(r, c, curAt + (cur.empty() ? 0 : cur.bytes) + 1)) {
-        bb->Release();
-        return;
+    uint64_t bytes = curAt + (cur.empty() ? 0 : cur.bytes) + 1;
+    r.ovUps.clear();
+    r.ovAt.clear();
+    {
+        TryOverlay o;
+        if (o.held) {
+            r.ovOn = g_overlay.on;
+            if (r.ovOn) {
+                Bands& b = g_overlay.bands;
+                bool made = false;
+                if (!ensurePicture(r, r.ovTex, r.ovW, r.ovH, r.ovState, 4, static_cast<uint32_t>(b.w), static_cast<uint32_t>(b.h), made)) {
+                    bb->Release();
+                    return;
+                }
+                if (made) b.reset(b.w, b.h, true);
+                b.take(r.ovRects);
+                for (const nuisurf::Rect& d : r.ovRects) {
+                    r.ovUps.push_back(uploadFor(d, r.ovW * 4));
+                    r.ovAt.push_back(bytes = alignUp(bytes, kPlacementAlign));
+                    bytes += r.ovUps.back().bytes;
+                }
+            }
+        }
+        if (!ensureUpload(r, c, bytes)) {
+            bb->Release();
+            return;
+        }
+        for (size_t i = 0; i < r.ovUps.size(); ++i) copyRows(g_overlay.px.data(), r.ovW * 4, c.mapped + r.ovAt[i], r.ovUps[i]);
     }
     if (!page.empty()) {
         if (sample) {
@@ -1142,7 +1365,7 @@ void drawFrame(IDXGISwapChain* sc, nuiprof::Sample* sample, uint32_t epoch) {
         }
         copyRows(pixels, r.w * 4, c.mapped, page);
         nuisurf::Rect holes[pagetex::kSlots];
-        const int n = pagetex::holes(r.w, r.h, holes);
+        const int n = v.launcher ? 0 : pagetex::holes(r.w, r.h, holes);
         for (int i = 0; i < n; ++i)
             pagetex::punch(c.mapped, page.pitch, nuisurf::Rect{static_cast<int32_t>(page.x), static_cast<int32_t>(page.y),
                                                                static_cast<int32_t>(page.x + page.w), static_cast<int32_t>(page.y + page.h)}, holes[i]);
@@ -1161,6 +1384,13 @@ void drawFrame(IDXGISwapChain* sc, nuiprof::Sample* sample, uint32_t epoch) {
         return;
     }
     ID3D12GraphicsCommandList* l = r.list;
+    if (sharedCopy >= 0) {
+        // The shared texture is in COMMON and promoted to COPY_SOURCE by the copy (and back after it).
+        barrier(l, r.tex, r.texState, D3D12_RESOURCE_STATE_COPY_DEST);
+        l->CopyResource(r.tex, r.shared.tex[sharedCopy]);
+        barrier(l, r.tex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        r.texState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    }
     if (!page.empty()) {
         barrier(l, r.tex, r.texState, D3D12_RESOURCE_STATE_COPY_DEST);
         copyRect(l, r.tex, c.upload, 0, page);
@@ -1171,7 +1401,14 @@ void drawFrame(IDXGISwapChain* sc, nuiprof::Sample* sample, uint32_t epoch) {
         copyRect(l, r.cursorTex, c.upload, curAt, cur);
         barrier(l, r.cursorTex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     }
-    const bool drawPage = r.texState == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    if (!r.ovUps.empty()) {
+        barrier(l, r.ovTex, r.ovState, D3D12_RESOURCE_STATE_COPY_DEST);
+        for (size_t i = 0; i < r.ovUps.size(); ++i) copyRect(l, r.ovTex, c.upload, r.ovAt[i], r.ovUps[i]);
+        barrier(l, r.ovTex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        r.ovState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    }
+    const bool drawPage = pageOn && r.texState == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    const bool drawOverlay = r.ovOn && r.ovState == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     barrier(l, bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
     const D3D12_CPU_DESCRIPTOR_HANDLE rtv = r.rtvHeap->GetCPUDescriptorHandleForHeapStart();
     r.dev->CreateRenderTargetView(bb, nullptr, rtv);
@@ -1193,6 +1430,15 @@ void drawFrame(IDXGISwapChain* sc, nuiprof::Sample* sample, uint32_t epoch) {
         l->SetGraphicsRootDescriptorTable(1, table);
         l->DrawInstanced(4, 1, 0, 0);
     }
+    if (drawOverlay) {
+        const Quad q = full();
+        const float k[8] = {q.x0, q.y0, q.x1, q.y1, linear, kLinearWhite, 0, 0};
+        D3D12_GPU_DESCRIPTOR_HANDLE at = table;
+        at.ptr += 4 * static_cast<UINT64>(r.srvStep);
+        l->SetGraphicsRoot32BitConstants(0, 8, k, 0);
+        l->SetGraphicsRootDescriptorTable(1, at);
+        l->DrawInstanced(4, 1, 0, 0);
+    }
     if (v.cursor && (r.cursorFilled || !cur.empty())) {
         const Quad q = cursorQuad(v.cx, v.cy, v.cw, v.ch, static_cast<uint32_t>(bd.Width), bd.Height,
                                   static_cast<int>(kCursorSize * std::clamp(v.cursorScale, 1.0f, 4.0f) + 0.5f));
@@ -1212,6 +1458,14 @@ void drawFrame(IDXGISwapChain* sc, nuiprof::Sample* sample, uint32_t epoch) {
     orig<EclFn>(P_ECL)(r.queue, 1, lists);
     if (!check(r.queue->Signal(r.fence, ++r.fenceValue), "CommandQueue::Signal")) return;
     c.fence = r.fenceValue;
+    if (sharedCopy >= 0) {
+        // The helper reuses the slot once this copy is done.
+        if (SUCCEEDED(r.queue->Signal(r.shared.done, ++r.shared.doneValue)))
+            reinterpret_cast<std::atomic<uint64_t>*>(r.view + nuisurf::kOffGpuRelease + static_cast<size_t>(sharedCopy) * 8)
+                ->store(r.shared.doneValue, std::memory_order_release);
+        r.shared.pending = -1;
+        r.shared.last = true;
+    }
     ++r.frame;
     if (!page.empty()) r.texNeedFull = false;
     if (!cur.empty()) r.cursorFilled = true;
@@ -1533,6 +1787,14 @@ bool failed(std::string& why) {
     return true;
 }
 
+bool takeOverlay() {
+    auto fn = overlaySinkFn();
+    if (!fn) return false;
+    g_overlayTaken.store(true);
+    fn(&overlayPicture, 1);
+    return true;
+}
+
 std::string gpuDiagnosticCommand(const std::string& action) {
     if (action == "arm") {
         if (g_failed.load(std::memory_order_acquire))
@@ -1573,6 +1835,7 @@ std::string gpuDiagnosticCommand(const std::string& action) {
 void disable(uint32_t& gen, uint32_t& front) {
     gen = front = 0;
     g_on.store(false, std::memory_order_release);
+    giveOverlayBack();
     unpatchAll();
     stopViews();
     if (!quiet(250)) return;  // a hook still running (a Present blocked on the display): leave what it uses alone
@@ -1589,6 +1852,7 @@ void disable(uint32_t& gen, uint32_t& front) {
 
 void stop() {
     g_on.store(false, std::memory_order_release);
+    giveOverlayBack();
     unpatchAll();
     stopViews();
     quiet(200);

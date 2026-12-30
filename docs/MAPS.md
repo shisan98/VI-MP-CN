@@ -31,8 +31,9 @@ Mapping - Export - custom props/
 To put it on a server, make a resource of it:
 
 1. Make a folder in the server's `resources`, for example `resources/my_map`.
-2. Copy `mapping.rmp` into `my_map/maps/` and the whole `stream/` folder into `my_map/` (subfolders such as
-   `addon/` can stay). `manifest.json`, `placements.json` and `placements.txt` are not needed.
+2. Copy `mapping.rmp` into `my_map/maps/` and the whole `stream/` folder into `my_map/`. Keep the new models in
+   `stream/addon/` and the replacement archetype files in `stream/`. `manifest.json`, `placements.json` and
+   `placements.txt` are not needed.
 3. Write `my_map/fxmanifest.lua`:
 
    ```lua
@@ -59,9 +60,11 @@ What to look for in the logs:
 | The client's log (`mods\vimp-<name>.log`) | `maps: my_map/maps/mapping.rmp: 6 props, 0 hides` | the map was read |
 | The client's log | `maps: 1 maps, 6 props, 4 made now; ... N refused` | props made; a refused one is asked for again later |
 
-Tested in game (December 2026): an export of 4 props of the game and 2 of its own models. The 4 props of the game
-appear and all 4 streamed files load (0 failed). The 2 props of its own models (`P` lines named `mapper_...`) are
-still refused by the game: the model loads but the prop is not made yet. That is being worked on.
+If only the game's own props appear, check the order in `vimp_stream.log`. The new drawables should show
+`registered_addon` before the replacement `.ztyp` files show `intercepted_at_mount`. An older launcher can
+flatten the cache and register the drawables too late, even with zero failed downloads. Use a launcher that
+keeps `addon/` and rejoin from a closed game. The client retries refused props, so the refusal count can
+exceed the number of placements.
 
 ## Map files
 
@@ -79,6 +82,8 @@ them; when it stops, its props go. Two formats are read (`client/mapper.h`):
 
 - **GTA6 Mapper's export** (`.rmp`, first line `MAPLOADER_WORLD 1` to `3`): `A` and `P` lines add a prop, `H` hides
   one of the game's own objects, `R` hides one and puts another in its place. Vehicles in the file are left out.
+  In version 3, `P` coordinates specify the exact model pivot. A pier's piles can extend below that point
+  while its deck stays level with the shore. Version 2 keeps the original spawn offset.
 - **IMZ Map Editor's XML** (`<IMZMap>`, saved by its in-game editor): `<Item kind="prop" .../>` and `<Hide .../>`.
   Vehicles and people are left out.
 
@@ -139,8 +144,26 @@ solid; attached to anything else only its own game shows it. Without `isNetwork`
 ## Streamed files
 
 Put the files in the resource's `stream/` folder (subfolders are fine; each file's name is what the game sees, so
-two resources cannot stream a file of the same name). A file named as extraction tools name it for no platform
+two resources cannot stream a file of the same name). A model with a name of its own goes in a folder named `addon`
+(`stream/addon/my_bench.zdr`): what is there is given to the game before it reads its archetype files. Anywhere else it
+is only registered once the world is up, too late for the game to make it. Its archetype has to be in a file the game
+reads: tried in game with the archetype added to a copy of one of the game's own (`stream/am_machinery.ztyp`, outside
+`addon`), the model is made; with the archetype in a `ztyp` of a new name in `addon`, the game did not know it. A file named as extraction tools name it for no platform
 (`bench.#dr`, `props.#typ`) goes out under the game's name (`bench.zdr`, `props.ztyp`).
+
+### Vehicles with a model of their own
+
+A vehicle that replaces none of the game's needs three things in the game's own formats: its fragments
+(`stream/addon/<model>.zft`, `_mid.zft`, `_hi.zft`), its metadata (`stream/addon/<model>_vehicleinfo.zmt` and the
+files it names), and its lines in the game's list of vehicles, `stream/vehiclecontent.zmt`. A car made for FiveM has
+to be converted first: its `.yft`, `.ytd` and `.meta` files are GTA V's.
+
+Every such resource carries a copy of the game's list with its own lines added, and the game reads only one. The
+server therefore makes one list of them (`server/src/vehicle_list.rs`): the first started resource's, with the
+metadata files and the vehicles the others add. Its log says
+`stream: vehiclecontent.zmt: one list from car_a, car_b (1 vehicle(s) added to the first)`; a list it cannot read
+is left out, with the reason. The players' launcher and game need nothing new for it, but the launcher has to keep
+the `addon` folder (0.3.10 and later).
 
 What is taken is every file type GTA VI has a store for, by the extension its own tables give (`proto/src/streamfile.rs`):
 
@@ -172,13 +195,14 @@ New models are only read while the game starts, so the files go before it opens:
 1. The server lists the files of its started resources at `/vimp/stream.json` (TCP, the game's port) and serves
    each by its SHA-256 at `/vimp/stream/<sha256>`. Files that are not models (`.md`, `.txt`, `.ini`) are left out.
 2. The launcher downloads what it does not have into `%LOCALAPPDATA%\ViMP\cache\stream`, checks every hash, lays out
-   the server's set flat (one folder, each file under its own name), and starts the game with `VIMP_STREAM_DIR` (that set) and `VIMP_STREAM_REV` (its revision).
-3. `vimp_stream.dll`, which the launcher puts in the game layer's `mods` folder, hooks the game's streaming file
+   the server's set flat (one folder, each file under its own name; `addon/` is kept), and starts the game with `VIMP_STREAM_DIR` (that set) and `VIMP_STREAM_REV` (its revision).
+3. The client (`client/vimp_stream.cpp`), which the game layer loads from its `mods` folder before the game reads its
+   first file, hooks the game's streaming file
    registration (game build 1.0.2.1 only; it checks the code before it changes it) and adds the files. Its log is
    `vimp_stream.log` in the cache folder.
 4. The game tells the server which revision it has (`HELLO_STREAM`). A game without the server's revision is
    refused with a message to join again from the launcher: its world would be missing the server's models. So is a
-   game whose `vimp_stream.dll` could not hook (another game build, or a game layer that loads no DLL from `mods`).
+   game whose client could not hook (another game build, or a game layer that loads no DLL from `mods`).
 
 The launcher refuses to join, saying why, when the list holds a file it will not take (a type it does not know, a
 name that is not allowed, two files of one name): it never starts a game with part of a server's files.

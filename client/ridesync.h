@@ -30,8 +30,8 @@ std::map<uint16_t, Held> g_held;
 
 bool spotOn(Entity car, Ped ped, Spot& s) {
     __try {
-        const Vector3 o = vh::invoke<Vector3>(kOffset, car, ENTITY::GET_ENTITY_COORDS(ped, FALSE));
-        const Vector3 rp = vh::invoke<Vector3>(kRotation, ped, 2), rc = vh::invoke<Vector3>(kRotation, car, 2);
+        const Vector3 o = gta::invoke<Vector3>(kOffset, car, ENTITY::GET_ENTITY_COORDS(ped, FALSE));
+        const Vector3 rp = gta::invoke<Vector3>(kRotation, ped, 2), rc = gta::invoke<Vector3>(kRotation, car, 2);
         s.off[0] = o.x, s.off[1] = o.y, s.off[2] = o.z;
         s.turn = ride::turnTo(rc.z, rp.z);
         return std::isfinite(o.x + o.y + o.z + s.turn);
@@ -39,13 +39,13 @@ bool spotOn(Entity car, Ped ped, Spot& s) {
 }
 bool putOn(Ped ped, Entity car, const Spot& s) {
     __try {  // as a carried person (carry.h): no collision between the two
-        vh::invoke<void>(kAttach, ped, car, 0, vec(s.off[0], s.off[1], s.off[2]), vec(0, 0, s.turn), FALSE, FALSE, FALSE, TRUE, 2);
+        gta::invoke<void>(kAttach, ped, car, 0, vec(s.off[0], s.off[1], s.off[2]), vec(0, 0, s.turn), FALSE, FALSE, FALSE, TRUE, 2);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 bool isOn(Ped ped, Entity car) {
     __try {
-        return vh::invoke<BOOL>(kAttachedTo, ped, car) != 0;
+        return gta::invoke<BOOL>(kAttachedTo, ped, car) != 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 void fault(const char* what) {
@@ -56,7 +56,7 @@ void fault(const char* what) {
 void letGo(uint16_t id, Held& h) {
     if (!h.to.valid()) return;
     if (ENTITY::DOES_ENTITY_EXIST(h.ped) && ENTITY::DOES_ENTITY_EXIST(h.to) && isOn(h.ped, h.to))
-        vh::invoke<void>(kDetach, h.ped, TRUE, TRUE);
+        gta::invoke<void>(kDetach, h.ped, TRUE, TRUE);
     h.to = Entity{};
     h.ped = Ped{};
     h.copy = ride::Copy{};
@@ -68,6 +68,11 @@ void letGo(uint16_t id, Held& h) {
     rm.follow.standing = false;
     rm.psAt = 0;
     logf("ride: player %u (%s) is off it", id, rm.name.c_str());
+}
+
+// Something else holds the copy of player `id` now (heldbysync.h).
+void leave(uint16_t id) {
+    if (auto it = g_held.find(id); it != g_held.end()) letGo(id, it->second);
 }
 
 // Before the copy of player `id` is told to walk: whether what it stands on takes it along instead.

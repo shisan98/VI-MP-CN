@@ -17,7 +17,7 @@ static void check(bool ok, const char* what) {
 using W = crashlog::Watch;
 
 static void watchTests() {
-    W w;  // hang_log_ms 5000, a STILL every 15 s
+    W w;  // hangMs 5000, a STILL every 15 s
     check(w.check(1000, 0) == W::NONE, "no pass yet: nothing said");
     check(w.check(4000, 1000) == W::NONE, "3 s since the pass: not stuck");
     check(w.check(5999, 1000) == W::NONE, "4.999 s: not stuck");
@@ -35,7 +35,7 @@ static void watchTests() {
 
     W off;
     off.hangMs = 0;
-    check(off.check(100000, 1000) == W::NONE, "hang_log_ms=0: never");
+    check(off.check(100000, 1000) == W::NONE, "hangMs 0: never");
 
     W back;  // the clock behind the beat (a beat set after now was read) is not a hang
     check(back.check(1000, 2000) == W::NONE, "a beat newer than now: nothing");

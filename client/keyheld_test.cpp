@@ -26,7 +26,7 @@ int main() {
 
     check(!down(true, false, stale), "held when the console opens: up");
     check(!down(true, true, stale), "still held when it closes: stays up");
-    check(!down(false, false, stale) && stale, "released while away: not known, ViceHook shows every key up then");
+    check(!down(false, false, stale) && stale, "released while away: not known, the host shows every key up then");
     check(!down(false, true, stale) && down(true, true, stale), "back in the game, released, pressed: down");
 
     check(!down(false, false, stale), "a page has the keyboard: every key reads up");

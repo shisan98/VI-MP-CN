@@ -106,6 +106,7 @@ struct MapStripHeld {
     uint32_t count = 0u;
     uint32_t focus = 0u;
     uint32_t heading = 0u;
+    uint32_t filled = 0u; // VI:MP: the total in the title's "1 / 7" under a long list
 };
 
 struct MapStripShown {
@@ -208,6 +209,15 @@ struct MapStripLayResult {
 
 MapStripLayResult map_marker_strip_lay(
     MapRowHeap& heap,
+    uint64_t source,
+    uint64_t delegate_obj,
+    uint32_t start,
+    uint32_t end);
+
+// VI:MP: true if `delegate_obj` is asked for only a part of our rows. The title answers that from its own marker
+// list and puts it in the place of ours, so its delegate must not run for them.
+bool map_marker_strip_windowed(
+    const MapRowHeap& heap,
     uint64_t source,
     uint64_t delegate_obj,
     uint32_t start,

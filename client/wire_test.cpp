@@ -411,7 +411,7 @@ struct Client {
             w.put<uint8_t>(0);  // install key (empty)
             w.put<uint8_t>(0);  // password (empty)
             w.put<uint64_t>(session);
-            // Our version, as vimp.asi sends it: a server with vimp_min_client_version (its own version by
+            // Our version, as vimp.dll sends it: a server with vimp_min_client_version (its own version by
             // default) turns one that says none or an older one away.
             const char* ver = VIMP_VERSION_STR;
             w.put<uint8_t>(static_cast<uint8_t>(std::strlen(ver)));
@@ -637,6 +637,22 @@ void phase0AndPolishChecks() {
               std::fabs(p7.pos[0] - 13.845f) < 0.003f && std::fabs(p8.pos[0] - 2.0f) < 0.003f,
           "N4: multi-chunk same-tick SNAPSHOT_QUANT preserves both chunks in history");
 
+    // D2: a door counts as open from a third of the way, and as shut again only when nearly closed.
+    check(!vehstate::doorOpen(0.29f, false) && vehstate::doorOpen(0.3f, false) && vehstate::doorOpen(0.11f, true) &&
+              !vehstate::doorOpen(0.1f, true),
+          "D2: a door's two thresholds");
+    {
+        const uint8_t trunk = 1 << 5;
+        vehstate::DoorWatch d;
+        check(!d.look(0, 0, 0) && !d.look(trunk, 0, 0) && d.look(trunk, 0, 0) == trunk && !d.look(trunk, 0, 0),
+              "D2: a trunk we open on a copy is told on the second look, once");
+        check(!d.look(trunk, trunk, 0) && !d.look(0, trunk, 0) && d.look(0, trunk, 0) == trunk, "D2: and shut again");
+        vehstate::DoorWatch late;
+        check(!late.look(0, trunk, 0) && !late.look(0, trunk, 0) && !late.look(0, trunk, 0),
+              "D2: a door its owner opened that did not move here yet is not ours");
+        vehstate::DoorWatch off;
+        check(!off.look(0, 0, 0) && !off.look(1, 0, 1) && !off.look(1, 0, 1), "D2: a door broken off is not told");
+    }
     // S6/S7/S8: vehstate flags2 + radioStation round-trip and backwards compatibility.
     vehstate::State vs, vsBack;
     vs.flags2 = vehstate::kHorn | vehstate::kEngineOn | vehstate::kDoorsLocked | vehstate::kRadioKnown;
@@ -666,6 +682,210 @@ void phase0AndPolishChecks() {
     vehstate::State cutBack;
     check(vehstate::read(cut, cutBack) && !(cutBack.flags2 & vehstate::kBodyKnown) && cutBack.radioStation == 7u && cutBack.dirt == 0,
           "D15/D17: a node cut before them reads as not said");
+    // D8: the engine.
+    {
+        vehstate::State e;
+        check(vehstate::engineAtStart(false, e) && vehstate::engineAtStart(true, e), "D8: a copy whose owner says nothing starts running");
+        e.flags2 = vehstate::kBodyKnown;
+        check(vehstate::engineAtStart(true, e), "D8: an older game's parked car says nothing of its engine");
+        e.flags3 = vehstate::kEngineKnown;
+        check(!vehstate::engineAtStart(true, e), "D8: a parked car's copy is made with its engine off");
+        vehstate::State eBack;
+        check(vehstate::read(vehstate::data(e), eBack) && eBack == e, "D8: the engine bit both ways");
+        e.flags2 |= vehstate::kEngineOn;
+        check(vehstate::engineAtStart(true, e), "D8: and one left running with it on");
+        vehstate::EngineWatch w;
+        check(!w.set(false, false, false, 1000), "D8: off as its owner's: left alone");
+        check(w.set(false, true, false, 2000) && !w.set(false, true, false, 3000) && w.set(false, true, false, 3500),
+              "D8: running against its owner's: turned off, again after 1.5 s");
+        check(w.set(false, true, false, 5000) && !w.set(false, true, false, 9000), "D8: three times, then left as it is");
+        check(!w.set(true, false, true, 9500) && w.set(true, false, false, 9600), "D8: not while someone gets in; then on");
+        check(!w.set(true, true, false, 9700) && w.tries == 1 && !w.set(true, true, false, 19700) && w.tries == 0, "D8: it held");
+    }
+    // K5: the landing gear.
+    check(vehstate::gearUp(1) && vehstate::gearUp(3) && !vehstate::gearUp(0) && !vehstate::gearUp(2) && !vehstate::gearUp(4),
+          "K5: up and going up");
+    check(vehstate::gearOrder(true, 0, false, false) == 1 && vehstate::gearOrder(true, 2, true, false) == 1 &&
+              vehstate::gearOrder(true, 0, false, true) == 3 && vehstate::gearOrder(true, 1, true, false) == -1 &&
+              vehstate::gearOrder(true, 4, false, false) == -1,
+          "K5: raised as its pilot's, at once on a copy just made, and a broken one left");
+    {
+        using vehstate::GearWatch;
+        // A jet taking off near us: held first, told once it is in full simulation, let go when its gear is up.
+        GearWatch g;
+        check(!g.busy(false) && g.busy(true), "a gear nobody raised is left alone");
+        auto s = g.step(true, 0, false, true, -1, 1000);
+        check(s.hold == 1 && s.order == -1 && g.held, "a copy is held in full simulation before its gear moves");
+        s = g.step(true, 0, false, true, 1, 1100);
+        check(s.order == -1 && s.hold == -1, "its gear waits while it is simplified: the game would shut it at once");
+        s = g.step(true, 0, false, true, 0, 1200);
+        check(s.order == 1, "in full simulation its gear is told to go up, moving");
+        check(g.step(true, 0, false, true, 0, 1300).order == -1 && g.step(true, 0, false, true, 0, 1700).order == 1,
+              "one that has not started (a wheel on the ground) is told again half a second later");
+        s = g.step(true, 1, false, true, 0, 2000);
+        check(s.order == -1 && s.hold == -1 && g.held, "held while it moves");
+        s = g.step(true, 3, false, true, 0, 6000);
+        check(s.hold == 0 && s.order == -1 && !g.held && g.raised, "let go once it is up");
+        check(g.step(true, 3, false, true, -1, 9000).hold == -1, "and not held again");
+        // Down again: the same, and then it is nobody's.
+        check(g.step(false, 3, false, true, -1, 20000).hold == 1 && g.step(false, 3, false, true, 0, 20100).order == 0 && g.raised,
+              "it comes down the same way");
+        check(g.step(false, 2, false, true, 0, 20200).hold == -1 && g.held, "held while it comes down");
+        check(g.step(false, 0, false, true, 0, 24000).hold == 0 && !g.busy(false), "down: let go");
+        // One that never becomes full is told anyway after 2 s, and not held for ever.
+        GearWatch f;
+        f.step(true, 0, false, true, -1, 1000);
+        check(f.step(true, 0, false, true, 1, 2900).order == -1 && f.step(true, 0, false, true, 1, 3000).order == 1,
+              "one that stays simplified is told after two seconds");
+        check(f.step(true, 0, false, true, 1, 13000).hold == 0 && !f.held, "and held twelve seconds at most");
+        check(f.step(true, 0, false, true, -1, 13100).hold == -1 && f.step(true, 0, false, true, -1, 16100).order == 1,
+              "then told every three seconds, as before");
+        check(f.step(false, 0, false, true, -1, 17000).hold == -1, "nothing to do for one already down");
+        // Far away or just made: as before.
+        GearWatch away;
+        s = away.step(true, 0, false, false, -1, 1000);
+        check(s.order == 1 && s.hold == -1, "one too far to be seen is told and not held");
+        GearWatch made;
+        s = made.step(true, 0, true, true, -1, 1000);
+        check(s.order == 3 && s.hold == -1, "a copy just made has its gear put up at once");
+        // Its pilot changes his mind half way.
+        GearWatch t;
+        t.step(true, 0, false, true, -1, 1000);
+        t.step(true, 0, false, true, 0, 1100);
+        t.step(true, 1, false, true, 0, 1200);
+        check(t.step(false, 1, false, true, 0, 2000).order == 0 && t.held, "turned round half way, still held");
+    }
+    check(vehstate::gearOrder(false, 3, true, false) == 0 && vehstate::gearOrder(false, 3, false, false) == -1 &&
+              vehstate::gearOrder(false, 2, true, false) == -1,
+          "K5: let down again only where we raised it");
+    // D11: parts that came off.
+    {
+        vehstate::State a, b, back;
+        a.flags2 = b.flags2 = vehstate::kBodyKnown | vehstate::kRadioKnown;
+        a.radioStation = b.radioStation = 3;
+        a.flags3 = b.flags3 = vehstate::kEngineKnown;
+        b.loose = 0x1003;  // both bumpers and the last one
+        const auto whole = vehstate::data(a), lost = vehstate::data(b);
+        check(lost.size() == whole.size() + 2 && vehstate::read(lost, back) && back == b, "D11: they go and come back the same");
+        check(vehstate::read(whole, back) && back == a, "D11: nothing is added for a whole one");
+        check(vehstate::differs(a, b) && vehstate::intact(a) && !vehstate::intact(b), "D11: losing one is sent, and said again");
+        auto cut = lost;
+        cut.pop_back();
+        check(vehstate::read(cut, back) && back == a, "D11: cut short: taken as not said");
+        check(!vehstate::looseRepair(0, a) && !vehstate::looseRepair(0x1003, b) && vehstate::looseRepair(0x1003, a),
+              "D11: whole again: the copy is repaired");
+        a.parts[vehstate::kBody] = 200;
+        check(!vehstate::looseRepair(0x1003, a), "D11: not while its owner's is damaged");
+        check(vehstate::kLooseCount <= 16, "D11: one bit each");
+    }
+    // D12: windows rolled down.
+    {
+        vehstate::State a, back;
+        a.flags2 = vehstate::kBodyKnown;
+        a.parts[vehstate::kWindows] = 0x07;
+        a.rolled = 0x05;
+        for (uint16_t loose : {0, 0x1003}) {
+            a.loose = loose;
+            const auto sent = vehstate::data(a);
+            check(sent.size() == vehstate::kSize + 4u + (loose ? 2 : 0) && vehstate::read(sent, back) && back == a,
+                  "D12: rolled down goes and comes back, with parts off and without");
+            auto cut = sent;
+            cut.pop_back();
+            check(vehstate::read(cut, back) && !back.rolled && back.loose == loose, "D12: cut short: gone, as before");
+        }
+        vehstate::State gone = a;
+        gone.rolled = 0;
+        check(vehstate::differs(a, gone), "D12: the difference is sent");
+        check(vehstate::rolledDown(0x01, 0, 0, true) == 0x01 && vehstate::rolledDown(0x01, 0, 0, false) == 0,
+              "D12: gone with no glass broken: rolled down; else broken");
+        check(vehstate::rolledDown(0x03, 0x01, 0x01, false) == 0x01, "D12: one shot while another is down: that one is broken");
+        check(vehstate::rolledDown(0x03, 0x01, 0, true) == 0x02, "D12: one missing from before stays missing");
+        check(vehstate::rolledDown(0, 0x03, 0x03, true) == 0, "D12: up again");
+    }
+    // D17: the mud, after everything else.
+    {
+        vehstate::State a, back;
+        a.flags2 = vehstate::kBodyKnown;
+        a.flags3 = vehstate::kEngineKnown | vehstate::kMudKnown;
+        a.mud = 11;
+        a.dirt = 3;
+        a.parts[vehstate::kWindows] = 0x03;
+        for (uint16_t loose : {0, 0x1003})
+            for (uint8_t rolled : {0, 0x02}) {
+                a.loose = loose;
+                a.rolled = rolled;
+                const auto sent = vehstate::data(a);
+                check(sent.size() == vehstate::kSize + 4u + (loose ? 2 : 0) + (rolled ? 1 : 0) && sent.back() == 11 &&
+                          vehstate::read(sent, back) && back == a,
+                      "D17: mud goes and comes back, with parts off and windows down and without");
+                auto cut = sent;
+                cut.pop_back();
+                check(vehstate::read(cut, back) && !back.mud && !(back.flags3 & vehstate::kMudKnown) && back.loose == loose &&
+                          back.rolled == rolled && back.dirt == 3,
+                      "D17: cut short: mud not said, the rest as it is");
+            }
+        vehstate::State clean = a;
+        clean.mud = 0;
+        check(vehstate::differs(a, clean) && vehstate::read(vehstate::data(clean), back) && (back.flags3 & vehstate::kMudKnown),
+              "D17: washed is told, and said");
+    }
+    // D4: a plane's and a helicopter's lights for flying, at the very end.
+    {
+        vehstate::State a, back;
+        a.flags2 = vehstate::kBodyKnown;
+        a.parts[vehstate::kWindows] = 0x03;
+        for (uint8_t flight : {1, 2, 3})
+            for (uint8_t mud : {uint8_t(0), vehstate::kMudKnown})
+                for (uint8_t rolled : {0, 0x02}) {
+                    a.flight = flight;
+                    a.flags3 = static_cast<uint8_t>(vehstate::kEngineKnown | mud);
+                    a.mud = mud ? 9 : 0;
+                    a.rolled = rolled;
+                    auto sent = vehstate::data(a);
+                    check(sent.back() == flight && vehstate::read(sent, back) && back == a, "D4: the lights for flying go and come back");
+                    sent.pop_back();
+                    check(vehstate::read(sent, back) && !back.flight && back.mud == a.mud && back.rolled == rolled, "D4: not said: off, the rest as it is");
+                }
+        vehstate::State off = a;
+        off.flight = 0;
+        check(vehstate::differs(a, off) && vehstate::data(off).size() + 1 == vehstate::data(a).size(), "D4: put out is told, by saying nothing");
+        vehstate::FlightLights f;
+        uint8_t on = 0, out = 0;
+        f.step(0, 3, 1000, on, out);
+        check(!on && !out && !f.lit(), "D4: lights we did not light are left on");
+        f = {};
+        f.step(1, 0, 2000, on, out);
+        check(on == 1 && !out && f.lit() == 1, "D4: the low one alone");
+        f.step(3, 1, 2100, on, out);
+        check(on == 2 && !out && f.lit() == 3, "D4: then the other, at once");
+        f.step(2, 3, 2200, on, out);
+        check(!on && out == 1, "D4: the low one out, the other stays");
+        f.step(2, 2, 2300, on, out);
+        check(!on && !out && f.lit() == 2, "D4: nothing more to do");
+        check(vehstate::lightsDue(2, 0, 1010, 1000) && !vehstate::lightsDue(2, 2, 1010, 1000) && vehstate::lightsDue(2, 2, 2000, 1000),
+              "D4: a driver's change is shown at once, a retry a second later");
+    }
+    // K4: the searchlight.
+    {
+        vehstate::RadioWatch r;
+        check(!r.set(0, 1000), "D9: a new copy's radio is left alone");
+        check(!r.set(4, 1000) && !r.set(5, 1300) && !r.set(5, 1600), "D9: not while its driver goes through the stations");
+        check(r.set(5, 1700) && r.plays == 5 && !r.set(5, 9000), "D9: the one they stay on, once");
+        check(!r.set(0, 9100) && r.set(0, 9500) && r.plays == 0, "D9: and off");
+    }
+    {
+        vehstate::SearchlightWatch s;
+        check(!s.set(false, true, 1000) && !s.set(false, false, 2000), "K4: one we did not light is left on");
+        check(s.set(true, false, 3000) && s.lit && !s.set(true, true, 3100), "K4: lit as its pilot's, once");
+        check(s.set(false, true, 4000) && !s.set(false, false, 4100) && !s.lit, "K4: and put out with it");
+        check(!s.set(false, true, 9000), "K4: put out once, no longer ours");
+        check(s.set(true, false, 10000) && s.set(true, false, 11500) && s.set(true, false, 13000) && !s.set(true, false, 20000),
+              "K4: a copy with no such light is asked three times, no more");
+    }
+    vehstate::State lamp = body, lampBack;
+    lamp.flags3 = vehstate::kSearchlight;
+    check(vehstate::differs(body, lamp) && vehstate::read(vehstate::data(lamp), lampBack) && lampBack == lamp,
+          "K4: a searchlight is sent, both ways");
     vehstate::State dirtier = body;
     dirtier.dirt = 10;
     check(vehstate::differs(body, dirtier), "D17: a step of dirt is sent");
@@ -692,6 +912,23 @@ void vehStateChecks() {
     check(vehstate::brokenHere(0b0100, 0, 0, 0b0100) == 0, "C12: told once");
     check(vehstate::brokenHere(0b0001, 0b0001, 0, 0) == 0, "C12: a window its owner just repaired is not a hit");
     check(vehstate::brokenHere(0xC0, 0, 0, 0) == 0, "C12: windows a VEHSTATE does not carry are not told");
+    vehstate::HurtWatch hurtBy;
+    hurtBy.look(240, true);
+    check(hurtBy.tell(false) == 0 && hurtBy.tell(false) == 0, "C12: the first look at a copy's engine is no hit");
+    hurtBy.look(220, true);
+    check(hurtBy.tell(false) == 0 && hurtBy.tell(false) == 20 && hurtBy.tell(false) == 0, "C12: what we shot off is told once, a look later");
+    hurtBy.look(200, false);
+    check(hurtBy.tell(false) == 0 && hurtBy.tell(false) == 0, "C12: a crash is not our hit");
+    hurtBy.put(150);
+    hurtBy.look(150, true);
+    hurtBy.look(250, true);
+    check(hurtBy.tell(false) == 0 && hurtBy.tell(false) == 0, "C12: its owner's state put on the copy is not a hit, nor is a repair");
+    hurtBy.look(100, true);
+    check(hurtBy.tell(false) == 0 && hurtBy.tell(true) == 0 && hurtBy.tell(false) == 0, "C12: what our explosion did is its owner's game's");
+    uint16_t last = 0;
+    check(vehstate::turns({30, 10, 20}, last, 2) == std::vector<uint16_t>({10, 20}) && last == 20, "the street: a few at a time");
+    check(vehstate::turns({30, 10, 20}, last, 2) == std::vector<uint16_t>({30, 10}), "the street: round and round");
+    check(vehstate::turns({40}, last, 2) == std::vector<uint16_t>({40}) && vehstate::turns({}, last, 2).empty(), "the street: few cars, or none");
     check(!vehstate::smashLive(1500) && vehstate::smashLive(vehstate::kSmashAfterMs),
           "C12: a copy just made has its windows removed, a live one smashed");
     vehstate::State lit, back;

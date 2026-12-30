@@ -57,7 +57,7 @@ static void blendTests() {
         CHECK(worst < 1e-4f);
     }
     // Run on past the newest pose, then the late pose puts the point 1.2 m back: the followed point does not jump; it
-    // keeps on from where it was and comes to the pose within error_blend_ms.
+    // keeps on from where it was and comes to the pose within the blend's time.
     {
         blend::Offset o;
         float pos[3] = {0, 0, 0}, vel[3] = {5, 0, 0}, out[3], before[3];
@@ -95,7 +95,7 @@ static void blendTests() {
         CHECK(dist(out, pos) < 1e-4f);
         CHECK(o.blends == 0);
     }
-    // error_blend_ms=0: as before, the point as it is.
+    // vimp_error_blend_ms 0: as before, the point as it is.
     {
         blend::Offset o;
         float pos[3] = {0, 0, 0}, vel[3] = {5, 0, 0}, out[3];

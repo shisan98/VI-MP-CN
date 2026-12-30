@@ -51,6 +51,7 @@ int main() {
         check(scrub(ri, h, R_RAW_DATA), "a mouse report is the mouse's");
         check(emptied(ri), "its motion, buttons and wheel are gone");
         check(h.motion == 42, "|dx| + |dy| counted");
+        check(std::abs(h.dx) + std::abs(h.dy) == 42 && (h.dx < 0 || h.dy < 0), "and which way it went");
         check(h.reports[R_RAW_DATA] == 1 && h.reports[R_RAW_BUFFER] == 0, "counted under its route");
         check(h.buttons == 0 && h.wheel == 0, "no button, no wheel");
         check(h.any(), "something was held back");
@@ -193,7 +194,7 @@ int main() {
         const uintptr_t real = 0x1000, hook = 0x2000, other = 0x3000;
         check(nextFor(real, real, hook, false) == real, "user32's own: the hook calls user32");
         check(nextFor(other, real, hook, false) == other, "another mod's stub: the hook calls the stub");
-        check(nextFor(other, real, hook, true) == real, "an older vimp.asi's hook: user32, not the stale hook");
+        check(nextFor(other, real, hook, true) == real, "an older client's hook: user32, not the stale hook");
         check(nextFor(hook, real, hook, false) == 0, "ours already: left alone");
         check(nextFor(0, real, hook, false) == 0, "an empty entry: left alone");
         const Chain chains[2] = {{0x400000, 0x500000, other}, {0x700000, 0x710000, 0x4000}};

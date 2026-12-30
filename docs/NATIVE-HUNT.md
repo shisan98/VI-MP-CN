@@ -1,28 +1,31 @@
 # Finding what an unnamed native does
 
-GTA VI 1.0.2.1 has about 6,830 natives. ViceHook's NativeDB (`data/natives-1794606036.json`) lists all of them, but
+GTA VI 1.0.2.1 has about 6,830 natives. The NativeDB (`client/host/data/natives-1794606036.json`) lists all of them, but
 4,776 have no name (`_0x<hash>`) and 548 have no known parameters. Some are stubs that do nothing: for example,
 `IS_PED_GOING_INTO_COVER` and `IS_PED_AIMING_FROM_COVER` always answer 0.
 
 The game's own scripts call these natives all the time. Watching which ones an action uses, and with what arguments,
-is the quickest way to tell what one does. ViceHook already hooks every handler for this. `tools/native_hunt.py` reads
+is the quickest way to tell what one does. `vimp.dll` can hook every handler for this. `tools/native_hunt.py` reads
 what it logs.
 
 ## 1. Count while doing the action
 
-In game, open ViceHook's console with the key left of 1 (\`). VI:MP's F8 console is a different one.
+The native console works in a server on your own PC (join `127.0.0.1`), or in one that sets `vimp_dev_tools on`. It is
+shut everywhere else, also before you join: a `vimp-natives.run` left in `%APPDATA%\ViMP\client` waits until then.
+
+In game, open the native console with the key left of 1 (\`). VI:MP's F8 console is a different one.
 
 1. Stand still somewhere quiet and type `trace count 10`. This is the **base**: what the scripts call anyway.
 2. Type `trace count 10` again, and do the action during those 10 seconds: take cover, crouch, open a door, start
    a car. Do only that action.
-3. A notification says when each count is done. Both counts go to `ViceTrace.log`, beside `ViceHook.dll` (in the
-   game layer's `mods` folder).
+3. A notification says when each count is done. Both counts go to `vimp-trace.log`, in the client's data
+   folder (`%APPDATA%\ViMP\client`).
 
 ## 2. Compare the two counts
 
 ```
-python tools/native_hunt.py counts ViceTrace.log
-python tools/native_hunt.py diff ViceTrace.log --base 1 --action 2 --run ViceConsole.run
+python tools/native_hunt.py counts vimp-trace.log
+python tools/native_hunt.py diff vimp-trace.log --base 1 --action 2 --run vimp-natives.run
 ```
 
 `counts` numbers the count sessions in the log.
@@ -31,20 +34,20 @@ python tools/native_hunt.py diff ViceTrace.log --base 1 --action 2 --run ViceCon
 Unnamed natives come first, then those the base never called. Within each group the rarest come first, because a
 native called once or twice during the action is usually the one that matters.
 
-`--run` writes a `ViceConsole.run` with a `trace 0x<id>` line for each unnamed one (100 at most, `--max-trace`).
+`--run` writes a `vimp-natives.run` with a `trace 0x<id>` line for each unnamed one (100 at most, `--max-trace`).
 
 ## 3. Log their arguments
 
-1. Put that `ViceConsole.run` beside `ViceHook.dll`. ViceHook runs the file each time it changes, even with the
+1. Put that `vimp-natives.run` in that folder. The console runs the file each time it changes, even with the
    console closed.
 2. Do the action again.
 3. Type `untrace` in the console.
 
-Each distinct call goes to `ViceTrace.log` with its arguments, its result and the script thread that made it.
+Each distinct call goes to `vimp-trace.log` with its arguments, its result and the script thread that made it.
 
 ```
-python tools/native_hunt.py calls ViceTrace.log
-python tools/native_hunt.py calls ViceTrace.log --native 0x588B18CEA936D6EB
+python tools/native_hunt.py calls vimp-trace.log
+python tools/native_hunt.py calls vimp-trace.log --native 0x588B18CEA936D6EB
 ```
 
 `calls` groups the traced calls by native: how many distinct calls, from which threads, and a few examples.
@@ -69,8 +72,8 @@ Parameters the NativeDB has wrong go under `param_types` and a second name for a
 
 ## Notes
 
-- Calls made by ViceHook and its plugins (`vimp.asi` included) are left out. Only the game's own scripts are seen,
+- Calls made by `vimp.dll` are left out. Only the game's own scripts are seen,
   so with other players nearby, the natives VI:MP calls on their copies do not show up.
-- ViceHook traces at most 1,000 natives at once and logs 40 distinct calls of each.
-- `tools/native_hunt.py` needs ViceHook's checkout beside this repo for names and parameters (`--vicehook` to point
+- The tracer takes at most 1,000 natives at once and logs 40 distinct calls of each.
+- `tools/native_hunt.py` takes names and parameters from `client/host/data` (`--data` to point
   elsewhere). Without it, it still compares the counts.

@@ -4,7 +4,7 @@
 #
 #   1. takes the shared lock (C:\Projects\VIctory-runs\JUEGO-EN-USO.txt); stops if it is someone else's or a game
 #      is open;
-#   2. backs up larp-runtime\mods\vimp.asi, vimp.ini and ViceHook.dll and puts the kit's there;
+#   2. backs up larp-runtime\mods\vimp.dll, vimp.ini and ViceHook.dll and puts the kit's there;
 #   3. starts its own vimp-server on a free port (7811-7830) and one game, Jugador1, with the player's own graphics
 #      profile (only the streaming budget is set: 3072 MB);
 #   4. presses A through larp's scripted pad until the welcome (nobody plays the start screen), then 20 s for the world;
@@ -16,7 +16,7 @@
 #
 #   powershell -ExecutionPolicy Bypass -File tools\test-passenger.ps1 -Kit <folder> [-N 10] [-Paths park,line] [-Only base,warp]
 #
-# -Kit: a folder with vimp.exe, vimp-server.exe, vimp-bot.exe, vimp.asi, ViceHook.dll, vimp.ini.example, config.ini.
+# -Kit: a folder with vimp.exe, vimp-server.exe, vimp-bot.exe, vimp.dll, vimp.ini.example, config.ini.
 param(
     [Parameter(Mandatory = $true)][string]$Kit,
     [string]$Out = '',
@@ -38,13 +38,16 @@ $ErrorActionPreference = 'Stop'
 $Runs = 'C:\Projects\VIctory-runs'
 $Rt = if ($Runtime -eq 'vodka') { 'C:\Vodka\vodka-win64' } else { "$Runs\larp-runtime" }
 $Mods = "$Rt\mods"
+$env:VIMP_DATA_DIR = $Mods  # this test's vimp.ini and logs, not the player's own (client\datadir.h)
 $Game = 'C:\filemanager\GTA6\game_scarlett_master.exe'
 $Lock = "$Runs\JUEGO-EN-USO.txt"
 $Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 if (-not $Out) { $Out = "$Runs\pasajero\$Stamp" }
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Resp = "$Out\respaldo-mods"
-$Files = 'vimp.asi', 'vimp.ini', 'ViceHook.dll'
+# vimp.asi and ViceHook.dll: an older VI:MP's. Neither may stay beside this vimp.dll, which leaves the game to a vimp.asi
+# and has the host inside.
+$Files = 'vimp.dll', 'vimp.asi', 'vimp.ini', 'ViceHook.dll'
 $Tag = "hilo pasajero $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
 
 # The variants: name -> the options of the paxtest line (client\paxtest.h).
@@ -115,7 +118,7 @@ function Say($m) {
 function Games { @(Get-Process larp, vodka, victory, game_scarlett_master -ErrorAction SilentlyContinue) }
 function FreePort { $p = 7811; while ((Get-NetUDPEndpoint -LocalPort $p -ErrorAction SilentlyContinue) -and $p -lt 7830) { $p++ }; $p }
 
-foreach ($f in 'vimp.exe', 'vimp-server.exe', 'vimp-bot.exe', 'vimp.asi', 'ViceHook.dll', 'vimp.ini.example') {
+foreach ($f in 'vimp.exe', 'vimp-server.exe', 'vimp-bot.exe', 'vimp.dll', 'vimp.ini.example') {
     if (-not (Test-Path "$Kit\$f")) { throw "the kit has no $f ($Kit)" }
 }
 $server = $null; $gamePid = $null; $bot = $null; $tookLock = $false; $modsSwapped = $false
@@ -157,11 +160,11 @@ try {
         if (Test-Path "$Mods\$f") { Copy-Item "$Mods\$f" "$Resp\$f" } else { New-Item -ItemType File "$Resp\$f.no-habia" | Out-Null }
     }
     $modsSwapped = $true
-    Copy-Item -Force "$Kit\vimp.asi" "$Mods\vimp.asi"
-    Copy-Item -Force "$Kit\ViceHook.dll" "$Mods\ViceHook.dll"
+    Copy-Item -Force "$Kit\vimp.dll" "$Mods\vimp.dll"
+    Remove-Item -Force "$Mods\ViceHook.dll", "$Mods\vimp.asi" -ErrorAction SilentlyContinue
     Copy-Item -Force "$Kit\vimp.ini.example" "$Mods\vimp.ini"
     if (Test-Path $benchFile) { Remove-Item -Force $benchFile }
-    Say "mods: the kit's vimp.asi ($((Get-FileHash "$Kit\vimp.asi").Hash.Substring(0, 12))); backup in $Resp"
+    Say "mods: the kit's vimp.dll ($((Get-FileHash "$Kit\vimp.dll").Hash.Substring(0, 12))); backup in $Resp"
     # 3. Server and game.
     $port = FreePort
     $server = Start-Process "$Kit\vimp-server.exe" -ArgumentList "--bind 127.0.0.1:$port --name test-passenger" -WorkingDirectory $Kit `

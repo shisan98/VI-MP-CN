@@ -56,7 +56,7 @@ __declspec(noinline) void crashHere() {
 static int child(const char* path) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     g_log = _fsopen(path, "w", _SH_DENYNO);
-    crashwatch::start(true, 1000);
+    crashwatch::start(1000);
     for (int i = 0; i < 6; ++i) {
         crashwatch::beat(nowMs());
         Sleep(50);
@@ -118,8 +118,7 @@ int main(int argc, char** argv) {
     auto has = [&](const char* s) { return log.find(s) != std::string::npos; };
 
     check(code == 0xC0000005u, "the child ended by its access violation");
-    check(has("crash: crash_log=1"), "the crash filter said it is on");
-    check(has("hang: hang_log_ms=1000"), "the hang watch said it is on");
+    check(has("crash: a crash of the game is written here, and the game standing still for 1000 ms"), "the filter and the hang watch said they are on");
     check(has("hang: our pass has not run for"), "the stand-still was seen");
     check(has("our step standing still on purpose"), "the hang line has our step");
     check(has("crashwatch_test.exe+0x"), "the hang line has where the script thread stood");

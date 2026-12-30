@@ -3,6 +3,33 @@ using System.Globalization;
 
 namespace CitizenFX.Core
 {
+    public static class MathUtil
+    {
+        public const float ZeroTolerance = 1e-6f;
+        public const float Pi = (float)Math.PI;
+        public const float TwoPi = (float)(2 * Math.PI);
+        public const float PiOverTwo = (float)(Math.PI / 2);
+        public const float PiOverFour = (float)(Math.PI / 4);
+
+        public static bool IsZero(float a) => Math.Abs(a) < ZeroTolerance;
+        public static bool IsOne(float a) => IsZero(a - 1f);
+        public static bool WithinEpsilon(float a, float b, float epsilon) => Math.Abs(a - b) <= epsilon;
+        public static bool NearEqual(float a, float b) => a == b || Math.Abs(a - b) <= ZeroTolerance * Math.Max(1f, Math.Max(Math.Abs(a), Math.Abs(b)));
+        public static float DegreesToRadians(float degree) => degree * (Pi / 180f);
+        public static float RadiansToDegrees(float radian) => radian * (180f / Pi);
+        public static float Clamp(float value, float min, float max) => value < min ? min : value > max ? max : value;
+        public static int Clamp(int value, int min, int max) => value < min ? min : value > max ? max : value;
+        public static float Lerp(float from, float to, float amount) => (1 - amount) * from + amount * to;
+        public static double Lerp(double from, double to, double amount) => (1 - amount) * from + amount * to;
+        public static float SmoothStep(float amount) => amount <= 0 ? 0 : amount >= 1 ? 1 : amount * amount * (3 - 2 * amount);
+        public static float Mod(float value, float modulo) => modulo == 0f ? value : value % modulo;
+        public static float Wrap(float value, float min, float max)
+        {
+            double range = (double)max - min;
+            return range <= 0 ? min : (float)(value - range * Math.Floor((value - min) / range));
+        }
+    }
+
     public struct Vector2 : IEquatable<Vector2>
     {
         public float X;
@@ -23,6 +50,21 @@ namespace CitizenFX.Core
 
         public float Length() => (float)Math.Sqrt(X * X + Y * Y);
         public float LengthSquared() => X * X + Y * Y;
+
+        public void Normalize()
+        {
+            float l = Length();
+            if (l > 0) this /= l;
+        }
+
+        public static Vector2 Normalize(Vector2 v)
+        {
+            v.Normalize();
+            return v;
+        }
+
+        public static float Dot(Vector2 a, Vector2 b) => a.X * b.X + a.Y * b.Y;
+        public static Vector2 Lerp(Vector2 a, Vector2 b, float t) => a + (b - a) * t;
 
         public static float Distance(Vector2 a, Vector2 b) => (a - b).Length();
         public static float DistanceSquared(Vector2 a, Vector2 b) => (a - b).LengthSquared();

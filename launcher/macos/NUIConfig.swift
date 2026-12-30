@@ -42,11 +42,11 @@ final class MacNUIHost: @unchecked Sendable {
     }
 
     // Call off the main thread. Only the disposable session's mods folder is changed.
-    static func start(directory: URL, modsDirectory: URL, logURL: URL, timeout: TimeInterval = 10) throws -> MacNUIHost {
+    // `program`: the session's vimp.exe, which the shim passes every other command to.
+    static func start(directory: URL, modsDirectory: URL, program real: URL, logURL: URL, timeout: TimeInterval = 10) throws -> MacNUIHost {
         let fm = FileManager.default
         let executable = directory.appendingPathComponent("vimp-nui-host")
         let shim = directory.appendingPathComponent("vimp-nui-mac.exe")
-        let real = modsDirectory.appendingPathComponent("vimp.exe")
         guard isAvailable(in: directory) else { throw Failure.missingPackage }
         guard regular(real), regular(modsDirectory.appendingPathComponent("vimp.asi")) else { throw Failure.missingClient }
 

@@ -96,9 +96,7 @@ function changing(green) {
 // When Present is paused, an empty reply confirms the helper has requested a
 // capture. Queue one last copy for the old view, then wait for the new pull
 // before resuming presentation. Ignore late replies to the destroyed view.
-window.chrome.webview.addEventListener('message', e => {
-    const token = e.data?.vimpView;
-    if (!token || e.data.error) return;
+function emptyReply(token) {
     if (stage === 'pending') {
         oldToken = token;
         stage = 'primed';
@@ -107,7 +105,13 @@ window.chrome.webview.addEventListener('message', e => {
         oldToken = undefined;
         report('opened', {});
     }
+}
+if (window.chrome?.webview) window.chrome.webview.addEventListener('message', e => {
+    if (e.data?.vimpView && !e.data.error) emptyReply(e.data.vimpView);
 });
+else new PerformanceObserver(list => { // CEF: the pulls are requests.
+    for (const e of list.getEntries()) if (e.responseStatus === 204) emptyReply(e.name.split(':').at(-2));
+}).observe({type: 'resource'});
 window.addEventListener('message', e => {
     if (stage === 'primed' && e.data?.type === 'restart') {
         current.destroy();
@@ -238,7 +242,7 @@ void run(HWND window, const std::string& helper) {
             shotId = 0;
             if (++shots == 1) nui::page("viewtest", "index.html", {{"index.html", kPage}});
         }
-        nui::poll([&](const auto&, const auto& name, const auto& body, uint32_t id) {
+        nui::poll([&](const auto&, const auto& name, const auto& body, uint32_t id, const auto&) {
             std::printf("viewtest: %s %s\n", name.c_str(), body.c_str());
             if (name == "failed") throw std::runtime_error(body);
             if (name == "resize") resize = true;
@@ -311,7 +315,7 @@ void run(HWND window, const std::string& helper) {
 
 int main(int argc, char** argv) {
     if (argc != 2 || !std::filesystem::is_regular_file(argv[1])) {
-        std::puts("Usage: game_view_test.exe <path to vimp.exe>");
+        std::puts("Usage: game_view_test.exe <path to vimp.exe, with nui-cef beside it to test CEF>");
         return 1;
     }
     // The test ends before the 600 frames that normally remove the trial marker.

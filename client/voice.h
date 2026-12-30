@@ -166,10 +166,10 @@ struct Scripted {
     uint64_t pttUntil = 0;                // a script holds push to talk (SetControlNormal 249)
 };
 Scripted& scripted();
-// Is this server id talking (ourselves included)? Set by vimp.asi; false until then.
+// Is this server id talking (ourselves included)? Set by vimp.dll; false until then.
 extern bool (*talkingFn)(int serverId);
 
-// Our own voice, for a resource that draws a voice HUD (GetVimpVoiceState). Set by vimp.asi when voice starts.
+// Our own voice, for a resource that draws a voice HUD (GetVimpVoiceState). Set by vimp.dll when voice starts.
 struct State {
     bool on = false;           // the microphone and speakers run (a resource uses voice, the player has it on)
     bool talking = false;      // our voice is going out now

@@ -15,6 +15,8 @@ builds it with Inno Setup from the same folder as the zip (`packaging/installer.
 - Updates keep coming from the updater (docs/UPDATES.md), into the same folder: the installer is only for the
   first time. Running a newer Setup over an install also works (it asks to close VI:MP first). After an
   update, vimp.exe writes its version into the installer's entry in Settings > Apps (`cli/src/link.rs`).
+- Does not carry Chromium for servers' pages: the window downloads it on its first start
+  ([UPDATES.md](UPDATES.md#chromium-for-resource-pages)). Uninstalling removes it.
 - Not signed yet: SmartScreen says "Windows protected your PC" (More info > Run anyway), as for the zip.
   Turning signing on (release.yml) must sign the Setup as well.
 

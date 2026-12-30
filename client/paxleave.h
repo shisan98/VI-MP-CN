@@ -76,4 +76,21 @@ struct Leave {
     }
 };
 
+constexpr uint64_t kMovedMs = 1000;  // TaskWarpPedIntoVehicle takes a frame or more
+
+// A script moves us to another seat of the car we ride in. The seat we hold stays held until we sit in the new one: the
+// seat can be taken, and in a moving car the warp often does nothing.
+struct Moved {
+    uint64_t until = 0;
+
+    void ask(uint64_t now) { until = now + kMovedMs; }
+
+    // in: the seat we are in now. True once: that one is ours from now on.
+    bool arrived(int in, int held, uint64_t now) {
+        if (now >= until || in < 0 || in == held) return false;
+        until = 0;
+        return true;
+    }
+};
+
 }  // namespace paxleave

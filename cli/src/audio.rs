@@ -1,6 +1,6 @@
 //! The microphone and the speakers, for the Settings screen: Windows' list of them, a live level of the
 //! microphone (and hearing yourself through the speakers), and a test chime. The ids are Windows' endpoint
-//! ids, the same ones vimp.asi keeps in vimp.ini (voice_input_device, voice_output_device), and it opens
+//! ids, the same ones vimp.dll keeps in vimp.ini (voice_input_device, voice_output_device), and it opens
 //! them the same way: waveIn and waveOut at 48 kHz, 16-bit.
 //!
 //! Std only: winmm and the few COM calls (IMMDeviceEnumerator) are declared here.
@@ -356,7 +356,7 @@ fn mic_loop(input: &str, output: &str, monitor: bool, gain: f32, run: &AtomicBoo
 
 // ---- the test chime ---------------------------------------------------------------------------------------
 
-/// The chime vimp.asi plays from its settings menu: E5 then A5, 300 ms each with soft edges.
+/// The chime vimp.dll plays from its settings menu: E5 then A5, 300 ms each with soft edges.
 pub fn chime() -> Vec<i16> {
     let note = RATE as usize * 3 / 10;
     let gap = RATE as usize / 20;
@@ -397,7 +397,7 @@ pub fn play_test(output: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A loudness as 0..1 for the page's meter, as vimp.asi shows it: -54 dB (nothing) to -6 dB.
+/// A loudness as 0..1 for the page's meter, as vimp.dll shows it: -54 dB (nothing) to -6 dB.
 pub fn meter(rms: f32) -> f32 {
     if rms <= 0.0 {
         return 0.0;

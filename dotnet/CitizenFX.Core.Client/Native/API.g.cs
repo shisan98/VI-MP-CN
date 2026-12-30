@@ -534,12 +534,10 @@ namespace CitizenFX.Core.Native
         public static void GetEntityQuaternion(Vector3 p0, InputArgument p1, InputArgument p2, InputArgument p3, InputArgument p4) => Run("GetEntityQuaternion", p0, p1, p2, p3, p4);
         public static void GetEntityQuaternion(float p0X, float p0Y, float p0Z, InputArgument p1, InputArgument p2, InputArgument p3, InputArgument p4) => GetEntityQuaternion(new Vector3(p0X, p0Y, p0Z), p1, p2, p3, p4);
         public static Vector3 GetEntityRotation(int p0, int p1) => Get<Vector3>("GetEntityRotation", p0, p1);
-        public static Vector3 GetEntityRotationVelocity(Vector3 p0) => Get<Vector3>("GetEntityRotationVelocity", p0);
-        public static Vector3 GetEntityRotationVelocity(float p0X, float p0Y, float p0Z) => GetEntityRotationVelocity(new Vector3(p0X, p0Y, p0Z));
+        public static Vector3 GetEntityRotationVelocity(int p0) => Get<Vector3>("GetEntityRotationVelocity", p0);
         public static uint GetEntityScript(int p0) => Get<uint>("GetEntityScript", p0);
         public static float GetEntitySpeed(int p0) => Get<float>("GetEntitySpeed", p0);
-        public static Vector3 GetEntitySpeedVector(Vector3 p0, bool p1) => Get<Vector3>("GetEntitySpeedVector", p0, p1);
-        public static Vector3 GetEntitySpeedVector(float p0X, float p0Y, float p0Z, bool p1) => GetEntitySpeedVector(new Vector3(p0X, p0Y, p0Z), p1);
+        public static Vector3 GetEntitySpeedVector(int p0, bool p1) => Get<Vector3>("GetEntitySpeedVector", p0, p1);
         public static float GetEntitySubmergedLevel(int p0) => Get<float>("GetEntitySubmergedLevel", p0);
         public static uint GetEntityType(int p0) => Get<uint>("GetEntityType", p0);
         public static float GetEntityUprightValue(int p0) => Get<float>("GetEntityUprightValue", p0);

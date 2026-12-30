@@ -115,7 +115,8 @@ impl Bridge {
         let file = std::env::temp_dir().join(format!("vimp-js-host-{}-{}.js", std::process::id(), HOST_FILES.fetch_add(1, Ordering::Relaxed)));
         std::fs::write(&file, HOST_JS).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
         let mut cmd = Command::new(node);
-        cmd.arg(&file);
+        // For import() from a resource's scripts, which run in a context of their own.
+        cmd.arg("--experimental-vm-modules").arg(&file);
         let r = self.launch(cmd, format!("Node.js not found ({node}): extract the release's VI-MP-runtimes zip into VI:MP's folder (its node folder goes beside vimp-server), install Node.js {MIN_NODE} or newer, or set vimp_js_node"));
         let _ = std::fs::remove_file(&file);
         let r = r.and_then(|version| {

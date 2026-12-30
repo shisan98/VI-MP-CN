@@ -10,7 +10,9 @@
 //!   vimp-netbench [--profile lan|good|normal|bad|awful|all] [--players N] [--secs S] [--seed K]
 //!                 [--delay adaptive|<ms>] [--tick HZ] [--pose-hz HZ] [--fps LO-HI] [--relay instant|tick] [--csv]
 //!                 [--phase0] [--npcs N] [--traffic N] [--parked N] [--npc-hz HZ] [--churn]
+//!   vimp-netbench --pings 30,100,200 [--play game|KEY=VALUE,...]... [--matrix] [--seeds N] (mixed.rs)
 
+mod mixed;
 mod net;
 mod play;
 mod suite;
@@ -33,6 +35,8 @@ const REC: &str = include_str!("../../../testdata/rec-larp1.csv");
 #[derive(Debug, Clone)]
 struct Opts {
     suite: Option<Suite>,
+    /// --pings: players on different lines, drawn as the game draws them.
+    mix: mixed::Mix,
     profiles: Vec<Profile>,
     players: usize,
     secs: u64,
@@ -80,6 +84,7 @@ impl Default for Opts {
         Opts {
             profiles: PROFILES.to_vec(),
             suite: None,
+            mix: mixed::Mix::default(),
             players: 8,
             secs: 60,
             seed: 1,
@@ -124,6 +129,15 @@ fn parse_args() -> Result<Opts, String> {
                 o.profiles = if p == "all" { PROFILES.to_vec() } else { vec![net::profile(&p).ok_or(format!("no profile {p}"))?] };
             }
             "--synctest" => o.suite = Some(v()?.parse()?),
+            "--pings" => {
+                let list: Result<Vec<u64>, _> = v()?.split(',').map(str::parse).collect();
+                o.mix.pings = list.ok().filter(|l| l.iter().all(|p| *p <= 1000)).ok_or("--pings MS,MS,... (round trips, up to 1000)")?;
+            }
+            "--jitter-pct" => o.mix.jitter_pct = v()?.parse().map_err(|_| "--jitter-pct N")?,
+            "--loss-pct" => o.mix.loss_pct = v()?.parse().map_err(|_| "--loss-pct N")?,
+            "--seeds" => o.mix.seeds = v()?.parse().map_err(|_| "--seeds N")?,
+            "--play" => o.mix.plays.push(v()?.parse()?),
+            "--matrix" => o.mix.matrix = true,
             "--players" => o.players = v()?.parse().map_err(|_| "--players N")?,
             "--secs" => o.secs = v()?.parse().map_err(|_| "--secs S")?,
             "--seed" => o.seed = v()?.parse().map_err(|_| "--seed K")?,
@@ -185,6 +199,17 @@ fn parse_args() -> Result<Opts, String> {
     }
     if o.players < 2 || o.players > 250 {
         return Err("--players 2..250".into());
+    }
+    if !o.mix.pings.is_empty() {
+        if o.suite.is_some() || o.npcs + o.traffic + o.parked > 0 || o.churn || o.delay.is_some() {
+            return Err("--pings goes with --players, --secs, --seed, --seeds, --pose-hz, --fps, --tick, --relay and --play".into());
+        }
+        if o.players < 2 * o.mix.pings.len() || o.secs == 0 || o.mix.seeds == 0 || !(10..=vimp_proto::MAX_POSE_HZ).contains(&o.pose_hz) {
+            return Err("--pings needs a driver and a walker for each ping, a duration, a seed and a pose rate of 10..128".into());
+        }
+        if o.mix.plays.is_empty() {
+            o.mix.plays.push(mixed::Play::default());
+        }
     }
     if o.suite.is_some() && (o.players > 200 || o.secs == 0 || o.churn || o.npcs != 0 || o.traffic != 0 || o.parked != 0) {
         return Err("SyncTest needs 2..200 players, positive duration and no extra NPC, traffic or churn flags".into());
@@ -325,6 +350,11 @@ impl Run {
             max: opts.players.max(2) + 1,
             net_budget_kbps: opts.budget_kbps,
             max_dgram_bytes: opts.max_dgram,
+            // What --npcs, --traffic and --parked ask for, whatever the default limits.
+            worldsync: true,
+            npc_max: vimp_server::MAX_NPC_CLAIMS,
+            traffic_max: vimp_server::traffic::MAX_TRAFFIC_CLAIMS,
+            parked_max: vimp_server::traffic::MAX_TRAFFIC_CLAIMS,
             ..Config::default()
         };
         let mut rng = Rng::new(opts.seed * 7919 + 1);
@@ -536,6 +566,10 @@ impl Run {
                 }
                 c.set_node(id, NODE_WEAPON, vec![0; 9]);
                 c.set_node(id, NODE_HEALTH, vec![200, 0, 0]);
+                if !owned.is_empty() {
+                    c.send_blob(blob::KIND_HELLO_NPCS, &[]);
+                    c.send_blob(blob::KIND_HELLO_TRAFFIC, &[]);
+                }
                 for o in &owned {
                     c.claim(o.0, o.1);
                 }
@@ -555,7 +589,7 @@ impl Run {
     fn stock_frame(&mut self, i: usize, id: u16, now: u64, l: u64) {
         self.shared_frame(i, l);
         if now as f64 >= self.pl[i].next_pose {
-            // As vimp.asi: on average every `every` ms whatever the frame rate, at most one a frame.
+            // As vimp.dll: on average every `every` ms whatever the frame rate, at most one a frame.
             let every = 1000.0 / self.opts.pose_hz.clamp(10, vimp_proto::MAX_POSE_HZ) as f64;
             self.pl[i].next_pose = (self.pl[i].next_pose + every).max(now as f64 + every / 2.0);
             let p = self.truth(i, now);
@@ -839,11 +873,16 @@ fn main() {
             eprintln!(
                 "vimp-netbench [--synctest SUITE] [--profile lan|good|normal|bad|awful|all] [--players N] [--secs S] [--seed K] \
                  [--delay adaptive|<ms>] [--tick HZ] [--pose-hz HZ] [--fps LO-HI] [--relay instant|tick] [--csv] [--phase0] \
-                 [--npcs N] [--traffic N] [--parked N] [--npc-hz HZ] [--churn]"
+                 [--npcs N] [--traffic N] [--parked N] [--npc-hz HZ] [--churn]\n\
+                 vimp-netbench --pings MS,MS,... [--jitter-pct N] [--loss-pct N] [--play game|KEY=VALUE,...]... [--matrix] [--seeds N]"
             );
             std::process::exit(2);
         }
     };
+    if !opts.mix.pings.is_empty() {
+        mixed::report(&opts, &opts.mix);
+        return;
+    }
     if let Some(suite) = opts.suite {
         suite::report(&opts, suite);
         return;

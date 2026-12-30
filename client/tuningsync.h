@@ -29,9 +29,9 @@ void reset() { state = {}; }
 
 void hello() {
     reset();
-    auto base = reinterpret_cast<uintptr_t>(getGameBase());
+    auto base = reinterpret_cast<uintptr_t>(vimp::host::gameBase());
     using namespace vehicle_shop;
-    if (!base || getGameVersion() != 1794606036u || faulted ||
+    if (!base || ::vimp::gamehost::runtime_info().game_build_stamp() != 1794606036u || faulted ||
         !headMatches(base, kObjectFromRef) || !headMatches(base, vsync::kLookComp) ||
         !headMatches(base, kSlots) || !headMatches(base, kOptions) || !headMatches(base, kRead) ||
         !headMatches(base, kFree) || !headMatches(base, kEnter) || !headMatches(base, kLeave) ||
@@ -82,7 +82,7 @@ void invalidate(uint16_t net, uint64_t now) {
 bool equipped(uint16_t net) {
     auto it = state.cars.find(net);
     return state.active && !vehicle_shop::faulted && it != state.cars.end() &&
-           it->second.version && !it->second.failed;
+           it->second.version && !it->second.failed && it->second.settled.installed.empty();
 }
 
 bool blocked(uint16_t net, uint64_t now) {
@@ -181,7 +181,7 @@ void leaving(uint16_t net, uint64_t now) {
         c.retryAt = now + 2000;
         return;
     }
-    c.sent = tuning::sameEquipment(current, c.confirmed) ? tuning::Equipment{} : std::move(current);
+    c.sent = c.known(current) ? tuning::Equipment{} : std::move(current);
     publish(net, c, now);
 }
 
@@ -196,8 +196,9 @@ void finish(uint16_t net, Car& c, uint64_t now, const char* error) {
         logf("tuning: vehicle %u revision %u skipped: %s", net, c.version, error);
     } else {
         ++state.applied;
-        logf("tuning: vehicle %u revision %u verified, %zu items after %u passes",
-             net, c.version, c.confirmed.installed.size(), c.passes);
+        logf("tuning: vehicle %u revision %u verified, %zu items after %u passes%s", net, c.version,
+             (c.settled.installed.empty() ? c.confirmed : c.settled).installed.size(), c.passes,
+             c.settled.installed.empty() ? "" : ", but for parts its shop does not offer here");
     }
     // A refit can rebuild the body. Invalidate once at the end, even after a
     // partially applied batch, so geometry and broken parts can settle in order.
@@ -231,6 +232,7 @@ void check(uint16_t net, Car& c, bool local, uint64_t now, bool& fitBudget) {
         return;
     }
     c.model = current.model;
+    if (tuning::sameEquipment(current, c.confirmed)) c.settled = {};
     if (!c.applying && local) {
         const bool driving = g_sentVeh > 0 && (g_sentVeh >> 8) == net;
         c.nextRead = now + (driving ? 175 : 1200);
@@ -238,13 +240,13 @@ void check(uint16_t net, Car& c, bool local, uint64_t now, bool& fitBudget) {
             c.nextRead = now + 150;
             return;
         }
-        if (c.sent.installed.empty() && !tuning::sameEquipment(c.confirmed, current))
+        if (c.sent.installed.empty() && !c.known(current))
             c.sent = std::move(current);
         return;
     }
     if (!c.applying) {
         c.audit = now + 5000;
-        if (tuning::sameEquipment(current, c.confirmed)) return;
+        if (c.known(current)) return;
         c.resetFit();
         c.deadline = now + 9000;
     }
@@ -257,17 +259,22 @@ void check(uint16_t net, Car& c, bool local, uint64_t now, bool& fitBudget) {
     }
     if (!c.stable(current)) return;
     if (tuning::sameEquipment(current, c.confirmed)) return finish(net, c, now, nullptr);
-    if (c.passes >= 3) return finish(net, c, now, "equipment still differs");
     if (!fitBudget) return;
     fitBudget = false;
-    if (auto error = tuning::compatible(shop, current, c.confirmed)) return finish(net, c, now, error);
+    tuning::Equipment target;
+    if (auto error = tuning::reachable(shop, current, c.confirmed, vehicle_shop::slotOf, target)) return finish(net, c, now, error);
+    if (tuning::sameEquipment(current, target)) {
+        c.settled = std::move(target);
+        return finish(net, c, now, nullptr);
+    }
+    if (c.passes >= 3) return finish(net, c, now, "equipment still differs");
     if (shop.unchanged(current)) {
         c.candidate = {};
         return;
     }
     if (!local) shop.copyNet = net;
     c.touched = true;
-    if (auto error = tuning::restore(shop, c.confirmed)) {
+    if (auto error = tuning::restore(shop, target)) {
         if (!std::strcmp(error, "tuning pending")) { c.candidate = {}; return; }
         return finish(net, c, now, error);
     }

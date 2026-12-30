@@ -127,6 +127,13 @@ inline bool wants(const Input& in, uint64_t now, float at[3]) {
     return std::isfinite(at[0]) && std::isfinite(at[1]) && std::isfinite(at[2]);
 }
 
+// The walk-while-aiming task goes ~2.2 m/s at most, so a copy whose player had let the aim go and ran was held to that for
+// the linger, and set off 0.5 s and 2 m late. (The sender holds its own flag over the flicker: OwnAim.)
+constexpr float kRunsOffMps = 2.0f;
+inline bool runsOff(bool aiming, float newestMps, uint64_t sinceShotMs) {
+    return !aiming && newestMps > kRunsOffMps && sinceShotMs >= kShotAimMs;
+}
+
 // Fills in from a remote's weapon node (aim.h has no Remote type).
 inline void inputFrom(bool armed, bool aiming, const float aimAt[3], uint64_t aimAtWhen, const float shotAt[3], uint64_t shotAtWhen,
                       Input& in) {

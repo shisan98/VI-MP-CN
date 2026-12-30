@@ -1,42 +1,22 @@
-//! Updates from the GitHub releases of VI:MP (github.com/VI-MP/VI-MP, which was github.com/bcortezf/VI-MP).
-//!
-//! vimp.exe asks for the latest release, and when it is newer than itself, downloads its
-//! `*-windows-x64.zip` and puts the files beside vimp.exe. A running vimp.exe (or vimp-server.exe) cannot be
-//! overwritten on Windows but can be renamed: the old file becomes `<name>.old`, the new one takes its
-//! place, and the `.old` files go at the next start. What the user made is never touched: config.ini,
-//! vimp.ini, and the server folder's files that are already there (server.cfg, resources).
-//!
-//! Std only: Windows' own curl.exe and tar.exe download and unzip (HTTPS only, and only release files of
-//! github.com/VI-MP/VI-MP, or of the names it had: `trusted_url`). Nothing is installed unless its SHA-256 (worked out here, `Sha256`) matches what
-//! the release publishes: GitHub's digest of the asset and the release's SHA256SUMS.txt, which must agree
-//! when both are there; a release with neither is refused. `auto_update` in config.ini: auto (default: install
-//! on opening the window), notify (only say so) or off. See docs/SECURITY.md.
-//!
-//! Two channels (`update_channel` in config.ini, docs/UPDATES.md): stable (default) takes GitHub's latest
-//! release, which is never a pre-release (built from main); beta takes the newest release of all,
-//! pre-releases included (built from develop, tagged like v0.2.3-beta.1).
+//! Chinese launcher releases only: the owner-authorized GitHub repository is the single
+//! publication authority. Never fall back to the upstream English updater or a test URL.
+//! The exact published CN Windows ZIP, tag and SHA-256 must match before installation.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// The repo this version asks for its releases: the VI-MP organization's, where it has lived since the move.
-pub const REPO: &str = "VI-MP/VI-MP";
-/// Where the repo was before (github.com/bcortezf/VI-MP). GitHub sends that name's API and release files to REPO,
-/// and versions made before the move still ask there: its release files stay trusted, so that a release page that
-/// still gives the old name, or a redirect, never stops an update. Never create a new repo with this name: it
-/// would take the redirect over (AGENTS.md).
-pub const REPO_OLD: &str = "bcortezf/VI-MP";
-/// Where the repo moved (the VI-MP organization): the same as REPO since the move. Versions made before it trust
-/// this name to keep updating once their old address redirects here.
-pub const REPO_MOVED: &str = "VI-MP/VI-MP";
-/// A name the repo was going to take in the organization (VI-MP/vimp). It kept VI-MP/VI-MP, but versions out
-/// there trust this one too, so it stays trusted here: the list only grows.
-pub const REPO_FINAL: &str = "VI-MP/vimp";
+/// Sole release authority for the Chinese client. GitHub publication + verified SHA-256
+/// is the trust model, not an independent publisher signature.
+pub const REPO: &str = "shisan98/VI-MP-CN";
+const API_ROOT: &str = "https://api.github.com/repos/shisan98/VI-MP-CN";
+const RELEASE_ROOT: &str = "https://github.com/shisan98/VI-MP-CN/releases";
+const CN_UPDATE_CONTRACT: &str = "VI-MP-CN-UPDATE-V1";
+pub const OLDEST_PICK: &str = "0.3.9";
 
-/// The version of this vimp.exe. VIMP_FAKE_VERSION pretends another one (to test updates).
+/// The actual build version, not a runtime input that can alter upgrade/downgrade policy.
 pub fn current() -> String {
-    std::env::var("VIMP_FAKE_VERSION").ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+    env!("CARGO_PKG_VERSION").to_string()
 }
 
 /// What `update_channel` says: "stable" or "beta".
@@ -68,7 +48,7 @@ pub fn dev_build(exe_dir: &Path) -> bool {
 /// A version as semver orders it: "v0.2.3-beta.1" -> ([0, 2, 3], ["beta", "1"]). Build metadata (+...) does
 /// not count.
 fn parse_version(v: &str) -> (Vec<u64>, Vec<String>) {
-    let v = v.trim().trim_start_matches(['v', 'V']);
+    let v = v.trim().strip_prefix("cn-").unwrap_or(v.trim()).trim_start_matches(['v', 'V']);
     let v = v.split('+').next().unwrap_or("");
     let (core, pre) = v.split_once('-').unwrap_or((v, ""));
     let mut nums: Vec<u64> = core.split('.').map(|p| p.trim().parse().unwrap_or(0)).collect();
@@ -311,117 +291,122 @@ pub struct Release {
     pub date: String,
 }
 
-/// The release to install from GitHub's answer: one release (/releases/latest) or a list (/releases), for
-/// a channel. Stable never takes a pre-release; beta takes the newest version of all. Err if there is none
-/// with a Windows zip.
-pub fn release_from(json: &str, channel: &str) -> Result<Release, String> {
-    let j = Json::parse(json).ok_or("GitHub's answer is not JSON")?;
-    if let Some(m) = j.str("message") {
-        return Err(format!("GitHub: {m}"));
-    }
-    let list = match &j {
-        Json::Arr(a) => a.iter().collect::<Vec<_>>(),
-        one => vec![one],
-    };
-    let mut first_err = None;
-    let mut best: Option<Release> = None;
-    for r in list {
-        if channel != "beta" && r.truthy("prerelease") {
-            continue;
-        }
-        match release_of(r) {
-            Ok(rel) => {
-                if best.as_ref().map_or(true, |b| newer(&rel.tag, &b.tag)) {
-                    best = Some(rel);
-                }
-            }
-            Err(e) => {
-                first_err.get_or_insert(e);
-            }
-        }
-    }
-    best.ok_or_else(|| first_err.unwrap_or_else(|| format!("{REPO} has no {channel} release yet")))
+/// The newest installable release on this channel, or a confirmed absence. An old
+/// CN release with the retired updater is normal history, not a network failure.
+pub fn release_from(json:&str,channel:&str)->Result<Option<Release>,String>{
+    let list=catalog_from(json,Some(channel))?;
+    Ok(list.into_iter().next())
 }
 
+/// Strict owner release tag and exact package name, not arbitrary .zip.
+fn cn_version(tag: &str) -> Option<&str> {
+    let v = tag.strip_prefix("cn-")?;
+    if v.len()>40 || v.contains("..") { return None; }
+    let (core, pre) = v.split_once('-').map_or((v,None), |(a,b)|(a,Some(b)));
+    let numeric = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+         && (part=="0" || !part.starts_with('0')) && part.parse::<u64>().is_ok();
+    if core.split('.').count()!=3 || !core.split('.').all(numeric) { return None; }
+    if let Some(pre)=pre {
+        if pre.is_empty() || !pre.split('.').all(|p| !p.is_empty() && p.bytes().all(|c|c.is_ascii_alphanumeric() || c==b'-')) {return None;}
+    }
+    Some(v)
+}
+fn release_tag(rel: &Release) -> String { format!("cn-{}",rel.tag.trim_start_matches('v')) }
+fn expected_asset(v: &str) -> String { format!("VI-MP-CN-v{v}-windows-x64.zip") }
+fn asset_url(tag: &str, name: &str) -> String { format!("{RELEASE_ROOT}/download/{tag}/{name}") }
+
+/// Official body checksum only when the body explicitly names the sole expected Windows asset.
+fn body_digest(body: &str, asset: &str) -> Result<Option<String>, String> {
+    if !body.contains(asset) {return Ok(None);}
+    let mut values=Vec::new();
+    for line in body.lines() {
+        let line=line.trim().trim_matches(['#','*','`',' ']);
+        let lower=line.to_ascii_lowercase();
+        if lower.starts_with("sha-256") || lower.starts_with("sha256") {
+            for word in line.split(|c:char|!c.is_ascii_hexdigit()) {
+                if is_hex64(word) {values.push(word.to_ascii_lowercase());}
+            }
+        } else if let Some(h)=sum_for(line,asset) {values.push(h);}
+    }
+    values.sort();values.dedup();
+    if values.len()>1 {return Err("中文发布页的 SHA-256 相互冲突，未安装。".into());}
+    Ok(values.pop())
+}
 fn release_of(j: &Json) -> Result<Release, String> {
-    let tag = j.str("tag_name").ok_or("the release has no tag")?.to_string();
-    if j.truthy("draft") {
-        return Err(format!("{tag} is a draft"));
-    }
-    let assets = match j.get("assets") {
-        Some(Json::Arr(a)) => a.as_slice(),
-        _ => &[],
+    let raw = j.str("tag_name").ok_or("中文发布缺少版本标签")?;
+    let v = cn_version(raw).ok_or("不是 VI-MP-CN 正式版本标签")?;
+    if compare(v, OLDEST_PICK).is_lt() {return Err(format!("旧中文版本 {v} 不支持安全自有更新，不可切换。"));}
+    if j.truthy("draft") {return Err("草稿不是可安装的中文发布".into());}
+    let assets = match j.get("assets") {Some(Json::Arr(a))=>a.as_slice(), _=> &[]};
+    let asset = expected_asset(v);
+    let mut zips=assets.iter().filter(|a|a.str("name")==Some(asset.as_str()));
+    let zip=zips.next().ok_or_else(||format!("{raw} 没有正式中文 Windows x64 安装包"))?;
+    if zips.next().is_some() {return Err("重复中文 Windows 安装包，拒绝更新".into());}
+    let url=zip.str("browser_download_url").ok_or("中文安装包没有下载地址")?;
+    if url!=asset_url(raw,&asset) {return Err("中文安装包地址与发布标签不符，未安装。".into());}
+    let size=zip.num("size").filter(|n|n.is_finite() && n.fract()==0.0 && *n>0.0 && *n<=4_294_967_296.0)
+        .ok_or("中文安装包大小无效")? as u64;
+    let digest=match zip.get("digest") {
+        None|Some(Json::Null)=>None,
+        Some(Json::Str(d))=>Some(d.strip_prefix("sha256:").filter(|h|is_hex64(h)).ok_or("发布包 SHA-256 无效")?.to_ascii_lowercase()),
+        _=>return Err("发布包 SHA-256 无效".into())
     };
-    let zip = assets
-        .iter()
-        .find(|a| a.str("name").is_some_and(|n| n.to_ascii_lowercase().ends_with("-windows-x64.zip")))
-        .or_else(|| assets.iter().find(|a| a.str("name").is_some_and(|n| n.to_ascii_lowercase().ends_with(".zip"))))
-        .ok_or_else(|| format!("{tag} has no Windows zip yet"))?;
-    let sha256 = zip
-        .str("digest")
-        .and_then(|d| d.strip_prefix("sha256:"))
-        .map(str::to_ascii_lowercase)
-        .filter(|h| is_hex64(h));
-    let sums_url = assets
-        .iter()
-        .find(|a| a.str("name").is_some_and(|n| n.eq_ignore_ascii_case(SUMS)))
-        .and_then(|a| a.str("browser_download_url"))
-        .map(str::to_string);
-    Ok(Release {
-        page: j.str("html_url").unwrap_or_default().to_string(),
-        notes: j.str("body").unwrap_or_default().to_string(),
-        asset: zip.str("name").unwrap_or_default().to_string(),
-        url: zip.str("browser_download_url").ok_or("the zip has no download link")?.to_string(),
-        size: zip.num("size").unwrap_or(0.0) as u64,
-        sha256,
-        sums_url,
-        prerelease: j.truthy("prerelease"),
-        date: j.str("published_at").map(|d| d.chars().take(10).collect()).unwrap_or_default(),
-        tag,
-    })
+    let notes=j.str("body").unwrap_or_default().to_string();
+    let body=body_digest(&notes,&asset)?;
+    if let (Some(a),Some(b))=(&digest,&body) {if a!=b {return Err("GitHub 与中文发布页 SHA-256 冲突，未安装。".into());}}
+    let sha256=digest.or(body);
+    let mut lists=assets.iter().filter(|a|a.str("name")==Some(SUMS));
+    let sums_url=match lists.next() {
+        None=>None,
+        Some(a)=>{
+            let u=a.str("browser_download_url").ok_or("校验清单缺少地址")?;
+            if u!=asset_url(raw,SUMS) || lists.next().is_some(){return Err("中文校验清单地址或数量异常".into());}
+            Some(u.to_string())
+        }
+    };
+    if sha256.is_none() && sums_url.is_none() {return Err("中文发行未发布 SHA-256，不能安装。".into());}
+    Ok(Release{ page:format!("{RELEASE_ROOT}/tag/{raw}"), notes, asset, url:url.to_string(),size,sha256,sums_url,
+        prerelease:j.truthy("prerelease") || v.contains('-'),
+        date:j.str("published_at").map(|d|d.chars().take(10).collect()).unwrap_or_default(),
+        tag:format!("v{v}") })
 }
 
-/// The checksum list a release carries beside its zip.
 pub const SUMS: &str = "SHA256SUMS.txt";
+fn is_hex64(h: &str) -> bool {h.len()==64 && h.bytes().all(|b|b.is_ascii_hexdigit())}
 
-fn is_hex64(h: &str) -> bool {
-    h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-/// VIMP_UPDATE_URL is set: a test (docs/UPDATES.md), where file:// and other hosts are allowed.
-fn test_mode() -> bool {
-    std::env::var("VIMP_UPDATE_URL").is_ok_and(|u| !u.trim().is_empty())
-}
-
-/// Whether a release file may be downloaded from `url`: HTTPS from this repo's releases on github.com (GitHub
-/// then redirects to its own download host, HTTPS too: curl is told to refuse anything else). In a test
-/// (`test_mode`) any address is allowed.
-pub fn trusted_url(url: &str, test: bool) -> bool {
-    if test {
-        return true;
+/// Revalidate even cached releases; never a runtime test override.
+fn origin(rel: &Release) -> Result<(), String> {
+    let tag=release_tag(rel);
+    let v=cn_version(&tag).ok_or("中文发布标签无效")?;
+    if compare(v,OLDEST_PICK).is_lt() || rel.asset!=expected_asset(v) || rel.url!=asset_url(&tag,&rel.asset)
+       || rel.sums_url.as_ref().is_some_and(|u|*u!=asset_url(&tag,SUMS))
+       || rel.sha256.as_ref().is_some_and(|h|!is_hex64(h)) || rel.size==0 || rel.size>4_294_967_296
+       || (rel.sha256.is_none() && rel.sums_url.is_none()) {
+        return Err("发布包不符合 VI-MP-CN 安全更新合同，未安装。".into());
     }
-    if url.contains("..") || url.contains('@') {
-        return false;
-    }
-    [REPO, REPO_OLD, REPO_MOVED, REPO_FINAL].iter().any(|repo| {
-        let prefix = format!("https://github.com/{repo}/releases/download/");
-        url.len() > prefix.len() && url[..prefix.len()].eq_ignore_ascii_case(&prefix)
-    })
+    Ok(())
 }
 
 /// The SHA-256 for `asset` in a SHA256SUMS.txt (`<hex>  <name>`, or `<hex> *<name>`), lowercase.
 pub fn sum_for(sums: &str, asset: &str) -> Option<String> {
-    sums.lines().find_map(|l| {
-        let (hash, name) = l.trim().split_once(char::is_whitespace)?;
-        let name = name.trim_start().trim_start_matches('*');
-        (is_hex64(hash) && name == asset).then(|| hash.to_ascii_lowercase())
-    })
+    let mut result:Option<String>=None;
+    for l in sums.lines() {
+        if let Some((hash,name))=l.trim().split_once(char::is_whitespace) {
+            if name.trim_start().trim_start_matches('*')!=asset {continue;}
+            if !is_hex64(hash){return None;}
+            let h=hash.to_ascii_lowercase();
+            if result.as_ref().is_some_and(|v|*v!=h){return None;}
+            result=Some(h);
+        }
+    }
+    result
 }
 
 /// The SHA-256 the download must have: GitHub's digest of the asset and the line for it in SHA256SUMS.txt.
 /// Both must agree when both are there; at least one must be. `sums` is the text of SHA256SUMS.txt if the
 /// release has one.
 pub fn expected_sha256(digest: Option<&str>, sums: Option<&str>, asset: &str) -> Result<String, String> {
+    if digest.is_some_and(|h|!is_hex64(h)) {return Err("发布包 SHA-256 无效，未安装。".into());}
     let listed = match sums {
         Some(text) => Some(sum_for(text, asset).ok_or_else(|| format!("{SUMS} does not list {asset}: not installed"))?),
         None => None,
@@ -443,13 +428,9 @@ pub fn verify(have: &str, want: &str, asset: &str) -> Result<(), String> {
     }
 }
 
-/// Where to ask: VIMP_UPDATE_URL (another repo, or a file:// to test), else the repo's latest release
-/// (stable) or its last 30 releases, pre-releases included (beta).
-fn api_url(channel: &str) -> String {
-    std::env::var("VIMP_UPDATE_URL").ok().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| match channel {
-        "beta" => format!("https://api.github.com/repos/{REPO}/releases?per_page=30"),
-        _ => format!("https://api.github.com/repos/{REPO}/releases/latest"),
-    })
+/// Only the owner's exact GitHub metadata endpoint.
+fn ask<T>(github: &str, none: &str, parse: impl Fn(&str) -> Result<T, String>) -> Result<T, String> {
+    parse(&api_get(&format!("{API_ROOT}{github}"), none)?)
 }
 
 pub(crate) fn tool(name: &str) -> Command {
@@ -468,18 +449,19 @@ pub(crate) fn tool(name: &str) -> Command {
     c
 }
 
-/// curl.exe for one address: HTTPS only (redirects too), unless a test points elsewhere.
+/// TLS only; do not read user curlrc or enable alternative update protocols.
 fn curl(url: &str) -> Command {
-    let proto = if test_mode() { "=https,file" } else { "=https" };
-    let mut c = tool("curl");
-    c.args(["-fsSL", "--proto", proto, "--proto-redir", proto, "--retry", "2", "-A"]).arg(format!("VI-MP-updater/{}", current())).arg(url);
+    let mut c=tool("curl");
+    c.args(["-q","-fsSL","--proto","=https","--proto-redir","=https","--max-redirs","5","--retry","2","-A"])
+        .arg(format!("{CN_UPDATE_CONTRACT}/{}",current())).arg(url);
     c
 }
 
-/// GitHub's API answer at `url` (10 s at most). `none`: what to say when it is a 404.
+/// The owner repository's GitHub API response.
 fn api_get(url: &str, none: &str) -> Result<String, String> {
     let out = curl(url)
-        .args(["-H", "Accept: application/vnd.github+json", "--max-time", "10"])
+        .args(["-H", "Accept: application/vnd.github+json", "--connect-timeout", "5", "--max-time", "10"])
+        .args(["--max-redirs","0"])
         .output()
         .map_err(|e| format!("cannot run curl.exe ({e}); it comes with Windows 10 and 11"))?;
     if !out.status.success() {
@@ -488,30 +470,24 @@ fn api_get(url: &str, none: &str) -> Result<String, String> {
         return Err(if err.contains("404") {
             none.to_string()
         } else if err.contains("403") || err.contains("429") {
-            "GitHub said too many checks from this network; try again in an hour".into()
+            "GitHub 暂时限制检查次数，请稍后重试。".into()
         } else {
-            format!("cannot reach GitHub: {}", if err.is_empty() { "no answer" } else { err })
+            format!("无法连接 VI-MP-CN 官方发布：{}", if err.is_empty() { "无响应" } else { err })
         });
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Asks GitHub for the latest release of a channel (10 s at most).
-pub fn latest(channel: &str) -> Result<Release, String> {
-    crate::update_health::observe(&crate::config_path(), channel, crate::now_ms, || {
-        // /releases/latest skips pre-releases: 404 there can mean "only betas so far".
-        let body = api_get(&api_url(channel), &format!("{REPO} has no {channel} release yet"))?;
-        release_from(&body, channel)
+/// Eligible CN packages for both channels; never consult upstream.
+pub fn latest(channel: &str) -> Result<Option<Release>, String> {
+    crate::update_health::observe(&crate::config_path(),channel,crate::now_ms,||{
+        ask("/releases?per_page=100","无法获取 VI-MP-CN 官方发行目录（404）。",|body| release_from(body,channel))
     })
 }
 
 // ---- picking a version (Settings > Updates > Version to play, `vimp update --to`) ------------------
 //
 // Unlike the updates above, a pick may go back: Stable after a beta, or the exact version a server runs.
-
-/// The oldest release that can be picked: the first one that updates itself, so VI:MP can always come
-/// back from it.
-pub const OLDEST_PICK: &str = "0.2.2";
 
 /// What a pick asks for.
 #[derive(Debug, Clone, PartialEq)]
@@ -530,7 +506,7 @@ pub fn want(s: &str) -> Result<Want, String> {
         "beta" | "staging" | "pre" | "prerelease" | "develop" => return Ok(Want::Latest("beta")),
         _ => {}
     }
-    let v = t.trim_start_matches(['v', 'V']);
+    let v = t.strip_prefix("cn-").unwrap_or(t).trim_start_matches(['v', 'V']);
     let ok = v.len() <= 32
         && v.as_bytes().first().is_some_and(u8::is_ascii_digit)
         && v.chars().all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c));
@@ -541,26 +517,32 @@ pub fn want(s: &str) -> Result<Want, String> {
     }
 }
 
-/// The releases in GitHub's answer that can be picked, the newest version first: no drafts, none without a
-/// Windows zip, none older than OLDEST_PICK.
-pub fn releases_from(json: &str) -> Result<Vec<Release>, String> {
-    let j = Json::parse(json).ok_or("GitHub's answer is not JSON")?;
-    if let Some(m) = j.str("message") {
-        return Err(format!("GitHub: {m}"));
-    }
-    let list = match &j {
-        Json::Arr(a) => a.iter().collect::<Vec<_>>(),
-        one => vec![one],
+/// Distinguish real metadata errors/rejected eligible assets from a successful catalog
+/// with only old, draft, foreign, or another channel's releases. Never install an old CN file.
+fn catalog_from(json:&str,channel:Option<&str>)->Result<Vec<Release>,String>{
+    let j=Json::parse(json).ok_or("GitHub 回复不是有效 JSON")?;
+    if let Some(m)=j.str("message"){return Err(format!("GitHub API: {m}"));}
+    let list=match &j {
+        Json::Arr(a)=>a.iter().collect::<Vec<_>>(),
+        Json::Obj(_) if j.str("tag_name").is_some()=>vec![&j],
+        _=>return Err("GitHub 中文发行目录格式无效".into())
     };
-    let mut out: Vec<Release> = list
-        .into_iter()
-        .filter_map(|r| release_of(r).ok())
-        .filter(|r| compare(&r.tag, OLDEST_PICK) != std::cmp::Ordering::Less)
-        .collect();
-    out.sort_by(|a, b| compare(&b.tag, &a.tag));
-    out.dedup_by(|a, b| compare(&a.tag, &b.tag) == std::cmp::Ordering::Equal);
+    let mut out=Vec::new();
+    for row in list{
+        let raw=row.str("tag_name").ok_or("GitHub 中文发行记录缺少标签")?;
+        if row.truthy("draft"){continue;}
+        let Some(ver)=cn_version(raw)else{
+            if raw.starts_with("cn-"){return Err("中文发行标签无效，未通过校验。".into());}
+            continue;
+        };
+        if compare(ver,OLDEST_PICK).is_lt(){continue;}
+        if channel==Some("stable") && (row.truthy("prerelease")||ver.contains('-')){continue;}
+        out.push(release_of(row)?);
+    }
+    out.sort_by(|a,b|compare(&b.tag,&a.tag));out.dedup_by(|a,b|compare(&a.tag,&b.tag).is_eq());
     Ok(out)
 }
+pub fn releases_from(json:&str)->Result<Vec<Release>,String>{catalog_from(json,None)}
 
 /// The release `want` names in a list from `releases_from` (newest first).
 pub fn pick<'a>(list: &'a [Release], want: &Want) -> Result<&'a Release, String> {
@@ -571,9 +553,9 @@ pub fn pick<'a>(list: &'a [Release], want: &Want) -> Result<&'a Release, String>
             .ok_or_else(|| format!("{REPO} has no {} release yet", if *ch == "beta" { "staging (beta)" } else { "stable" })),
         Want::Exact(v) => list.iter().find(|r| compare(&r.tag, v) == std::cmp::Ordering::Equal).ok_or_else(|| {
             if compare(v, OLDEST_PICK) == std::cmp::Ordering::Less {
-                format!("VI:MP {v} is older than {OLDEST_PICK}, the first that updates itself: it cannot be picked")
+                format!("旧中文版 {v} 早于自有更新基线 {OLDEST_PICK}，不能安全切换。")
             } else {
-                format!("VI:MP {v} is not among the releases on GitHub (a build that was never published?)")
+                format!("VI-MP-CN 官方尚无支持安全更新的版本 {v}。")
             }
         }),
     }
@@ -589,54 +571,57 @@ pub fn pick_for(list: &[Release], v: &str) -> Want {
         .unwrap_or_else(|| Want::Exact(v.trim_start_matches(['v', 'V']).to_string()))
 }
 
-/// The releases on GitHub that can be picked (its last 100), newest first.
+/// The releases that can be picked (GitHub's last 100), newest first.
 pub fn releases() -> Result<Vec<Release>, String> {
-    let url = std::env::var("VIMP_UPDATE_URL")
-        .ok()
-        .filter(|u| !u.trim().is_empty())
-        .unwrap_or_else(|| format!("https://api.github.com/repos/{REPO}/releases?per_page=100"));
-    releases_from(&api_get(&url, &format!("{REPO} has no releases yet"))?)
+    ask("/releases?per_page=100", "无法获取 VI-MP-CN 官方发行目录（404）。", releases_from)
 }
 
 // ---- download -----------------------------------------------------------------------------------
 
-fn work_dir(tag: &str) -> PathBuf {
-    let tag: String = tag.chars().filter(|c| c.is_ascii_alphanumeric() || ".-_".contains(*c)).collect();
-    std::env::temp_dir().join("vimp-update").join(tag)
+fn work_dir(tag:&str)->PathBuf {
+    use std::sync::atomic::{AtomicU64,Ordering};
+    static NEXT:AtomicU64=AtomicU64::new(0);
+    let tag:String=tag.chars().filter(|c|c.is_ascii_alphanumeric()||".-_".contains(*c)).collect();
+    std::env::temp_dir().join(format!("vimp-cn-update-{tag}-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)))
 }
 
-/// The release's SHA256SUMS.txt, if it has one (1 MB at most).
+/// Official checksum on the exact CN release.
 fn fetch_sums(rel: &Release) -> Result<Option<String>, String> {
-    let Some(url) = &rel.sums_url else { return Ok(None) };
-    if !trusted_url(url, test_mode()) {
-        return Err(format!("{SUMS} is not on {REPO}'s releases ({url}): not installed"));
-    }
-    let out = curl(url)
-        .args(["--max-time", "30", "--max-filesize", "1048576"])
-        .output()
-        .map_err(|e| format!("cannot run curl.exe: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("cannot download {SUMS}: {}", String::from_utf8_lossy(&out.stderr).trim()));
-    }
-    Ok(Some(String::from_utf8_lossy(&out.stdout).into_owned()))
+    let Some(url)=&rel.sums_url else{return Ok(None);};
+    let sums=fetch_small(url,SUMS)?;
+    String::from_utf8(sums).map(Some).map_err(|_|"中文校验清单编码无效".into())
 }
 
-/// Downloads the release's zip; `progress(done, total)` while it comes. Refuses an address outside the repo's
-/// releases, then checks size and SHA-256 (`expected_sha256`): a file that does not match is deleted.
+fn github_asset_final(url:&str)->bool{
+    [RELEASE_ROOT,"https://release-assets.githubusercontent.com/","https://objects.githubusercontent.com/","https://github-releases.githubusercontent.com/"]
+       .iter().any(|host|url.starts_with(*host) && (host.ends_with('/') || url.as_bytes().get(host.len())==Some(&b'/')))
+}
+/// A published checksum file; split the final URL from its body and reject foreign destinations.
+fn fetch_small(url:&str,name:&str)->Result<Vec<u8>,String>{
+    let out=curl(url).args(["--max-time","30","--max-filesize","1048576","--write-out","\n%{url_effective}"])
+       .output().map_err(|e|e.to_string())?;
+    if !out.status.success(){return Err(format!("无法下载校验清单 {name}"));}
+    let Some(split)=out.stdout.iter().rposition(|b|*b==b'\n')else{return Err("校验清单下载来源未知".into());};
+    if !github_asset_final(&String::from_utf8_lossy(&out.stdout[split+1..])){return Err("校验清单重定向非官方 GitHub 存储".into());}
+    Ok(out.stdout[..split].to_vec())
+}
+
+/// Downloads the release's zip; `progress(done, total)` while it comes. Refuses an address that `origin`
+/// does, then checks size and SHA-256 (`expected_sha256`): a file that does not match is deleted.
 pub fn download(rel: &Release, mut progress: impl FnMut(u64, u64)) -> Result<PathBuf, String> {
-    if !trusted_url(&rel.url, test_mode()) {
-        return Err(format!("{} is not on {REPO}'s releases ({}): not installed", rel.asset, rel.url));
-    }
+    origin(rel)?;
     let sums = fetch_sums(rel)?;
     let want = expected_sha256(rel.sha256.as_deref(), sums.as_deref(), &rel.asset)?;
     let dir = work_dir(&rel.tag);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    std::fs::create_dir(&dir).map_err(|e| format!("cannot make {}: {e}",dir.display()))?;
+    struct OwnedDownload(Option<PathBuf>);
+    impl Drop for OwnedDownload {fn drop(&mut self){if let Some(p)=self.0.take(){let _=std::fs::remove_dir_all(p);}}}
+    let mut cleanup=OwnedDownload(Some(dir.clone()));
     let zip = dir.join("release.zip");
     let mut child = curl(&rel.url)
-        .args(["--max-time", "900", "-o"])
+        .args(["--max-time","900","--max-filesize",&rel.size.to_string(),"--write-out","%{url_effective}","-o"])
         .arg(&zip)
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run curl.exe: {e}"))?;
@@ -661,17 +646,19 @@ pub fn download(rel: &Release, mut progress: impl FnMut(u64, u64)) -> Result<Pat
         }
         return Err(format!("the download failed: {}", err.trim()));
     }
+    let mut final_url=String::new();
+    if let Some(mut stream)=child.stdout.take(){std::io::Read::read_to_string(&mut stream,&mut final_url).map_err(|e|e.to_string())?;}
+    if !github_asset_final(&final_url){return Err("安装包重定向非官方 GitHub 存储，未安装。".into());}
     let got = std::fs::metadata(&zip).map(|m| m.len()).unwrap_or(0);
     progress(got, rel.size.max(got));
     if rel.size > 0 && got != rel.size {
         let _ = std::fs::remove_dir_all(&dir);
-        return Err(format!("the download is {got} bytes, GitHub says {}", rel.size));
+        return Err(format!("the download is {got} bytes, the release says {}", rel.size));
     }
     let checked = sha256_file(&zip).and_then(|have| verify(&have, &want, &rel.asset));
-    if checked.is_err() {
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-    checked.map(|()| zip)
+    checked?;
+    cleanup.0=None;
+    Ok(zip)
 }
 
 // ---- SHA-256 (FIPS 180-4), so the check needs no other program ---------------------------------------
@@ -774,15 +761,41 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(h.hex())
 }
 
-/// Unzips (tar.exe reads zips) and finds the folder with vimp.exe: the zip's root or its one folder.
-pub fn extract(zip: &Path) -> Result<PathBuf, String> {
-    let dir = zip.with_file_name("files");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
-    let out = tool("tar").arg("-xf").arg(zip).arg("-C").arg(&dir).output().map_err(|e| format!("cannot run tar.exe: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("cannot unzip the release: {}", String::from_utf8_lossy(&out.stderr).trim()));
+/// Portable archive member names only. Reject absolute, traversal, ADS and Win32 aliases.
+fn normal_name(name:&str)->bool {
+    let n=name.trim_end_matches('/');
+    if n.is_empty()||n.starts_with('/')||n.contains('\\')||n.contains(':'){return false;}
+    n.split('/').all(|c|{
+        let base=c.split('.').next().unwrap_or("").to_ascii_uppercase();
+        !c.is_empty() && c!="." && c!=".." && !c.ends_with(['.',' '])
+            && !c.chars().any(|x|x.is_control()||"<>:\"|?*".contains(x))
+            && !matches!(base.as_str(),"CON"|"PRN"|"AUX"|"NUL"|"COM1"|"COM2"|"COM3"|"COM4"|"COM5"|"COM6"|"COM7"|"COM8"|"COM9"|"LPT1"|"LPT2"|"LPT3"|"LPT4"|"LPT5"|"LPT6"|"LPT7"|"LPT8"|"LPT9")
+    })
+}
+fn zip_entries(list:&str)->bool {
+    let mut seen=std::collections::BTreeSet::new();
+    let mut any=false;
+    for n in list.lines(){
+        if !normal_name(n)||!seen.insert(n.trim_end_matches('/').to_ascii_lowercase()){return false;}
+        any=true;
     }
+    any
+}
+/// Inspect before extracting a checked ZIP; no symbolic/hardlink or special entries.
+pub fn extract(zip:&Path)->Result<PathBuf,String>{
+    let names=tool("tar").arg("-tf").arg(zip).output().map_err(|e|e.to_string())?;
+    let lines=String::from_utf8_lossy(&names.stdout);
+    let types=tool("tar").arg("-tvf").arg(zip).output().map_err(|e|e.to_string())?;
+    let typed=String::from_utf8_lossy(&types.stdout);
+    if !names.status.success()||!types.status.success()||!zip_entries(&lines)
+      || lines.lines().count()!=typed.lines().count()||typed.lines().any(|l| !matches!(l.as_bytes().first(),Some(b'-'|b'd'))) {
+        return Err("中文安装包含不安全路径或链接，未安装。".into());
+    }
+    let dir=zip.with_file_name("files");
+    if dir.exists(){return Err("更新解压目录已存在，未安装。".into());}
+    std::fs::create_dir(&dir).map_err(|e|format!("cannot make {}: {e}",dir.display()))?;
+    let out=tool("tar").arg("-xf").arg(zip).arg("-C").arg(&dir).output().map_err(|e|e.to_string())?;
+    if !out.status.success(){return Err("中文安装包解压失败，原版本未更改。".into());}
     release_root(&dir)
 }
 
@@ -799,31 +812,89 @@ fn release_root(dir: &Path) -> Result<PathBuf, String> {
 
 // ---- install ------------------------------------------------------------------------------------
 
-/// Never written by an update, wherever they are.
-const USER_FILES: [&str; 2] = ["config.ini", "vimp.ini"];
-
-/// Every file under `root`, relative to it.
-fn files(root: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut todo = vec![PathBuf::new()];
-    while let Some(rel) = todo.pop() {
-        let Ok(rd) = std::fs::read_dir(root.join(&rel)) else { continue };
-        for e in rd.flatten() {
-            let r = rel.join(e.file_name());
-            match e.file_type() {
-                Ok(t) if t.is_dir() => todo.push(r),
-                Ok(t) if t.is_file() => out.push(r),
-                _ => {}
-            }
+/// File paths shipped by the actual CN client package. This is not an arbitrary ZIP installer.
+/// All user configuration, server data, caches, saves, mods and unknown paths stay untouched.
+fn package_file(rel:&Path)->bool {
+    let n=rel.to_string_lossy().replace('\\',"/").to_ascii_lowercase();
+    if !normal_name(&n){return false;}
+    let parts:Vec<_>=n.split('/').collect();
+    if parts.iter().any(|p|matches!(*p,"config.ini"|"vimp.ini"|"server.cfg"|"mods"|"save"|"saves"|"data"|"cache"|"userdata"|"online-data"|"server"|"vodka")){return false;}
+    if parts.len()==1 {
+        return matches!(parts[0],"vimp.exe"|"vimp.dll"|"vimp.asi"|"vicehook.dll"|"vimp_stream.dll"|"client.sha256"|"license"|"third_party.md"|"使用说明.txt");
+    }
+    if parts[0]=="loader" {return n=="loader/xinput1_4.dll";}
+    if is_old(parts.last().unwrap_or(&"")){return false;}
+    match parts.as_slice(){
+        ["nui-cef",file]=>matches!(*file,"chromium.txt"|"vimp_nui_backend.dll"|"vimp_nui_game.dll"),
+        ["cs",file]=>matches!(*file,"vimp-cs.exe"|"citizenfx.core.client.dll"|"citizenfx.core.client.deps.json"|"citizenfx.core.client.runtimeconfig.json"),
+        ["v8",file]=>matches!(*file,"icudtl.dat"|"icuuc.dll"|"third_party_abseil-cpp_absl.dll"|"third_party_icu_icui18n.dll"|"third_party_zlib.dll"|"v8_libbase.dll"|"v8_libplatform.dll"|"v8.dll"),
+        ["licenses",file]=> (file.contains("license")||file.contains("notice")||file.starts_with("ofl-")) && (file.ends_with(".txt")||file.ends_with(".md")),
+        ["dotnet",file]=>matches!(*file,"dotnet.exe"|"license.txt"|"thirdpartynotices.txt"),
+        ["dotnet","host","fxr",ver,"hostfxr.dll"]=>ver.split('.').count()==3&&ver.split('.').all(|p|p.parse::<u64>().is_ok()),
+        ["dotnet","shared","microsoft.netcore.app",ver,file]=>ver.split('.').count()==3&&ver.split('.').all(|p|p.parse::<u64>().is_ok())
+            && (file.ends_with(".dll")||file.ends_with(".json")||matches!(*file,"createdump.exe"|".version")),
+        _=>false
+    }
+}
+fn reparse(m:&std::fs::Metadata)->bool {
+    #[cfg(windows)] {use std::os::windows::fs::MetadataExt; if m.file_attributes() & 0x400 !=0{return true;}}
+    m.file_type().is_symlink()
+}
+fn safe_path(root:&Path,rel:&Path)->Result<(),String>{
+    let mut p=root.to_path_buf();
+    let inspect=|p:&Path|->Result<(),String>{match std::fs::symlink_metadata(p){
+        Ok(m) if reparse(&m)=>Err(format!("拒绝链接或重解析点：{}",p.display())),
+        Ok(_)=>Ok(()),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(()),Err(e)=>Err(e.to_string())
+    }};
+    for parent in root.ancestors(){inspect(parent)?;}
+    inspect(&p)?;
+    for c in rel.components(){
+       if !matches!(c,std::path::Component::Normal(_)){return Err("不安全的安装路径".into());}
+       p.push(c.as_os_str());inspect(&p)?;
+    }
+    Ok(())
+}
+fn files(root:&Path)->Result<Vec<PathBuf>,String>{
+    let mut out=Vec::new();let mut todo=vec![PathBuf::new()];
+    safe_path(root,Path::new(""))?;
+    while let Some(rel)=todo.pop(){
+        for e in std::fs::read_dir(root.join(&rel)).map_err(|e|e.to_string())? {
+            let e=e.map_err(|e|e.to_string())?;
+            let r=rel.join(e.file_name());let m=std::fs::symlink_metadata(e.path()).map_err(|e|e.to_string())?;
+            if reparse(&m){return Err("安装包不能含链接。".into());}
+            if m.is_dir(){todo.push(r);}else if m.is_file(){out.push(r);}else{return Err("安装包含非普通文件。".into());}
         }
     }
-    out.sort();
-    out
+    out.sort();Ok(out)
+}
+/// Check the actual CN launcher contract and the package's own component manifest before
+/// any installation writes. An old/untranslated launcher cannot pass merely by naming its ZIP.
+fn validate_payload(root:&Path)->Result<(),String>{
+    for rel in files(root)?{safe_path(root,&rel)?;}
+    let exe=std::fs::read(root.join("vimp.exe")).map_err(|_|"中文包缺少启动器")?;
+    if !exe.windows(CN_UPDATE_CONTRACT.len()).any(|w|w==CN_UPDATE_CONTRACT.as_bytes())
+        || !exe.windows(API_ROOT.len()).any(|w|w==API_ROOT.as_bytes()) {
+        return Err("该中文启动器未实现自有更新合同；禁止安装旧版或英文版。".into());
+    }
+    let manifest=std::fs::read_to_string(root.join("client.sha256")).map_err(|_|"中文安装包缺少组件校验清单")?;
+    let modern = root.join("vimp.dll").is_file();
+    let required: &[&str] = if modern {
+        &["vimp.dll","vimp.asi","ViceHook.dll","loader/xinput1_4.dll","cs/vimp-cs.exe",
+          "nui-cef/chromium.txt","nui-cef/vimp_nui_backend.dll","nui-cef/vimp_nui_game.dll"]
+    } else {
+        &["vimp.asi","ViceHook.dll","loader/xinput1_4.dll","vimp_stream.dll"]
+    };
+    for rel in required {
+       let want=sum_for(&manifest,rel).ok_or_else(||format!("中文组件校验缺失或冲突：{rel}"))?;
+       let have=sha256_file(&root.join(rel))?;
+       if have!=want{return Err(format!("中文组件 {rel} 校验失败，未安装。"));}
+    }
+    Ok(())
 }
 
 fn is_old(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    n.ends_with(".old") || n.contains(".old-")
+    n.ends_with(".old") || n.contains(".old-") || n.contains(".cn-update-old")
 }
 
 /// Windows ERROR_SHARING_VIOLATION (32): another process (or our own hold) has the file open.
@@ -876,14 +947,13 @@ fn move_aside_err(dst: &Path, err: &std::io::Error) -> String {
     msg
 }
 
-/// The name the file in use moves to: `<name>.old`, or `<name>.old-<n>` while an older one is still held.
-fn old_name(dst: &Path) -> PathBuf {
-    let base = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let first = dst.with_file_name(format!("{base}.old"));
-    if !first.exists() || std::fs::remove_file(&first).is_ok() {
-        return first;
-    }
-    (1..1000).map(|n| dst.with_file_name(format!("{base}.old-{n}"))).find(|p| !p.exists() || std::fs::remove_file(p).is_ok()).unwrap_or(first)
+/// Never delete an earlier backup to make a new one.
+fn old_name(dst:&Path)->PathBuf {
+    let base=dst.file_name().map(|n|n.to_string_lossy().into_owned()).unwrap_or_default();
+    let first=dst.with_file_name(format!("{base}.cn-update-old"));
+    if !first.exists(){return first;}
+    (1..10000).map(|n|dst.with_file_name(format!("{base}.cn-update-old-{n}"))).find(|p|!p.exists())
+      .unwrap_or_else(||dst.with_file_name(format!("{base}.cn-update-old-{}",std::process::id())))
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -896,91 +966,89 @@ pub struct Installed {
 
 /// Puts the release's files (`from`) into `to`. All or nothing: if one cannot be written, the ones done
 /// already go back as they were.
-pub fn install(from: &Path, to: &Path) -> Result<Installed, String> {
-    let mut done = Installed::default();
-    // (new file, the old one moved aside or None if there was none)
-    let mut undo: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
-    let mut result = Ok(());
-    for rel in files(from) {
-        let name = rel.display().to_string();
-        let file = rel.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        let dst = to.join(&rel);
-        let in_server = rel.components().next().is_some_and(|c| c.as_os_str().eq_ignore_ascii_case("server"));
-        if USER_FILES.contains(&file.as_str()) || is_old(&file) || (in_server && dst.exists()) {
-            if dst.exists() {
-                done.kept.push(name);
+pub fn install(from:&Path,to:&Path)->Result<Installed,String>{
+    install_checked(from,to,package_file)
+}
+
+// The separately verified upstream Chromium runtime may write only into nui-cef.
+pub(crate) fn install_chromium(from:&Path,to:&Path)->Result<Installed,String>{
+    install_checked(from,to,|r| r.starts_with("nui-cef") && r!=Path::new("nui-cef/chromium.txt"))
+}
+
+fn install_checked(from:&Path,to:&Path,allowed:fn(&Path)->bool)->Result<Installed,String>{
+    let mut done=Installed::default();let mut work=Vec::new();
+    for rel in files(from)?{
+        let name=rel.display().to_string();
+        if !allowed(&rel){done.kept.push(name);continue;}
+        safe_path(from,&rel)?;safe_path(to,&rel)?;
+        let dst=to.join(&rel);
+        if dst.is_dir(){return Err(format!("目标组件不是普通文件：{name}；未更改原版本。"));}
+        work.push((rel,name));
+    }
+    let mut undo:Vec<(PathBuf,Option<PathBuf>)>=Vec::new();
+    for (idx,(rel,name)) in work.into_iter().enumerate(){
+        let src=from.join(&rel);let dst=to.join(&rel);
+        if dst.is_file() && sha256_file(&src).ok().zip(sha256_file(&dst).ok()).is_some_and(|(a,b)|a==b){continue;}
+        let stage=dst.with_file_name(format!(".cn-update-{}-{idx}.tmp",std::process::id()));
+        let step=(||->Result<Option<PathBuf>,String>{
+            safe_path(to,&rel)?;
+            if let Some(dir)=dst.parent(){std::fs::create_dir_all(dir).map_err(|e|format!("无法准备组件目录：{e}"))?;}
+            let mut input=std::fs::File::open(&src).map_err(|e|e.to_string())?;
+            let mut output=std::fs::OpenOptions::new().write(true).create_new(true).open(&stage).map_err(|e|e.to_string())?;
+            let copied=std::io::copy(&mut input,&mut output).and_then(|_|output.sync_all());drop(output);
+            if let Err(e)=copied{let _=std::fs::remove_file(&stage);return Err(e.to_string());}
+            if sha256_file(&stage).ok().zip(sha256_file(&src).ok()).is_none_or(|(a,b)|a!=b){
+                let _=std::fs::remove_file(&stage);return Err("组件复制校验失败".into());
             }
-            continue;
-        }
-        let src = from.join(&rel);
-        if dst.is_file() && std::fs::read(&src).ok() == std::fs::read(&dst).ok() {
-            continue;
-        }
-        let step = (|| -> Result<Option<PathBuf>, String> {
-            if let Some(dir) = dst.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
-            }
-            let old = move_aside(&dst)?;
-            if let Err(e) = std::fs::copy(&src, &dst) {
-                if let Some(o) = &old {
-                    let _ = std::fs::rename(o, &dst);
-                }
-                return Err(format!("cannot write {}: {e}", dst.display()));
+            let old=match move_aside(&dst){Ok(v)=>v,Err(e)=>{let _=std::fs::remove_file(&stage);return Err(e);}};
+            if let Err(e)=std::fs::rename(&stage,&dst){
+                let _=std::fs::remove_file(&stage);
+                if let Some(ref o)=old{std::fs::rename(o,&dst).map_err(|r|format!("安装失败且原文件需恢复：{} ({r})",o.display()))?;}
+                return Err(e.to_string());
             }
             Ok(old)
         })();
-        match step {
-            Ok(old) => {
-                if old.is_some() { &mut done.replaced } else { &mut done.added }.push(name);
-                undo.push((dst, old));
-            }
-            Err(e) => {
-                result = Err(e);
-                break;
+        match step{
+            Ok(old)=>{if old.is_some(){done.replaced.push(name);}else{done.added.push(name);}undo.push((dst,old));}
+            Err(e)=>{
+                let mut failed=Vec::new();
+                for (d,o) in undo.into_iter().rev(){
+                    if let Err(r)=std::fs::remove_file(&d){failed.push(format!("{}: {r}",d.display()));continue;}
+                    if let Some(o)=o{if let Err(r)=std::fs::rename(&o,&d){failed.push(format!("{}: {r}",o.display()));}}
+                }
+                return if failed.is_empty(){Err(format!("{e}。此前已替换组件已回滚。"))}
+                    else{Err(format!("{e}。回滚存在错误，保留原备份：{}",failed.join("; ")))};
             }
         }
     }
-    if let Err(e) = result {
-        for (dst, old) in undo.into_iter().rev() {
-            let _ = std::fs::remove_file(&dst);
-            if let Some(o) = old {
-                let _ = std::fs::rename(&o, &dst);
-            }
-        }
-        return Err(format!("{e}. Nothing was changed."));
-    }
-    if let Err(e) = crate::client_digest::write_digest(to) {
-        for (dst, old) in undo.into_iter().rev() {
-            let _ = std::fs::remove_file(&dst);
-            if let Some(o) = old {
-                let _ = std::fs::rename(o, &dst);
-            }
-        }
-        return Err(format!("{e}. Nothing was changed."));
-    }
+    // The verified release manifest is installed transactionally like every component.
+    // Do not regenerate/truncate the previous manifest during a failed copy.
     Ok(done)
 }
 
-/// The `.old` files a past update left beside vimp.exe and one folder down (the ones still held stay for
-/// next time).
-pub fn clean_old(dir: &Path) {
-    let mut dirs = vec![dir.to_path_buf()];
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        dirs.extend(rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
+/// Clean only this updater's own known client-component backups, never arbitrary .old,
+/// games, Mods or saves. Old installers' ambiguous legacy backups are left intact.
+pub fn clean_old(dir:&Path){
+    let mut dirs=vec![dir.to_path_buf()];
+    for sub in ["loader","licenses","cs","dotnet","v8"]{
+        let p=dir.join(sub);
+        if std::fs::symlink_metadata(&p).is_ok_and(|m|m.is_dir()&&!reparse(&m)){dirs.push(p);}
     }
-    for d in dirs {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
-            if e.file_type().is_ok_and(|t| t.is_file()) && is_old(&e.file_name().to_string_lossy()) {
-                let _ = std::fs::remove_file(e.path());
+    for d in dirs{
+        let Ok(rd)=std::fs::read_dir(&d)else{continue;};
+        for e in rd.flatten(){
+            let n=e.file_name().to_string_lossy().to_string();
+            let Some((base,suffix))=n.split_once(".cn-update-old")else{continue;};
+            if !suffix.is_empty() && !suffix.strip_prefix('-').is_some_and(|n|!n.is_empty()&&n.bytes().all(|b|b.is_ascii_digit())){continue;}
+            let rel=d.strip_prefix(dir).unwrap_or(Path::new("")).join(base);
+            if package_file(&rel)&&e.file_type().is_ok_and(|t|t.is_file())&&std::fs::symlink_metadata(e.path()).is_ok_and(|m|!reparse(&m)){
+                let _=std::fs::remove_file(e.path());
             }
         }
     }
 }
 
-pub fn clean_downloads() {
-    let _ = std::fs::remove_dir_all(std::env::temp_dir().join("vimp-update"));
-}
+pub fn clean_downloads() { /* per-operation owned directory cleanup only */ }
 
 /// The whole update: download, check, unzip, install into `to`. `progress` gets a line for each step and
 /// (done, total) bytes while downloading.
@@ -988,11 +1056,9 @@ pub fn update(rel: &Release, to: &Path, mut step: impl FnMut(&str), progress: im
     step(&format!("Downloading {} ({:.1} MB)...", rel.asset, rel.size as f64 / 1e6));
     let zip = download(rel, progress)?;
     step("Checked (SHA-256). Unzipping...");
-    let root = extract(&zip)?;
-    step("Installing...");
-    let done = install(&root, to)?;
-    clean_downloads();
-    Ok(done)
+    let done=(||{let root=extract(&zip)?;validate_payload(&root)?;step("Installing...");install(&root,to)})();
+    if let Some(dir)=zip.parent(){let _=std::fs::remove_dir_all(dir);}
+    done
 }
 
 #[cfg(test)]
@@ -1036,58 +1102,51 @@ mod tests {
         assert!(Json::parse(&"[".repeat(500)).is_none());
     }
 
+    fn cn_api(version:&str,pre:bool,digest:Option<&str>)->String{
+        let raw=format!("cn-{version}");let name=expected_asset(version);
+        let digest=digest.map(|v|format!(r#","digest":"sha256:{v}""#)).unwrap_or_default();
+        format!(r#"{{"tag_name":"{raw}","prerelease":{pre},"draft":false,"body":"","assets":[{{"name":"{name}","size":100,"browser_download_url":"{}"{digest}}}]}}"#,asset_url(&raw,&name))
+    }
     #[test]
-    fn release_from_github() {
-        let api = r###"{"url":"x","html_url":"https://github.com/bcortezf/VI-MP/releases/tag/v0.2.2","tag_name":"v0.2.2",
-          "draft":false,"prerelease":false,"body":"## What's new\r\n- auto-update",
-          "assets":[{"name":"notes.txt","size":3,"browser_download_url":"https://x/notes.txt"},
-            {"name":"VI-MP-v0.2.2-windows-x64.zip","size":4020616,"digest":"sha256:ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
-             "browser_download_url":"https://github.com/bcortezf/VI-MP/releases/download/v0.2.2/VI-MP-v0.2.2-windows-x64.zip"}]}"###;
-        let r = release_from(api, "stable").unwrap();
-        assert_eq!(r.tag, "v0.2.2");
-        assert_eq!(r.asset, "VI-MP-v0.2.2-windows-x64.zip");
-        assert_eq!(r.size, 4020616);
-        assert_eq!(r.sha256.as_deref(), Some("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"));
-        assert!(r.notes.starts_with("## What's new"));
-        assert!(!r.prerelease);
-        assert!(release_from(r#"{"tag_name":"v1","assets":[]}"#, "stable").unwrap_err().contains("no Windows zip"));
-        assert!(release_from(r#"{"message":"Not Found"}"#, "stable").unwrap_err().contains("Not Found"));
+    fn release_from_github(){
+        let h="a".repeat(64);let api=cn_api("0.3.9",false,Some(&h));
+        let r=release_from(&api,"stable").unwrap().unwrap();
+        assert_eq!(r.tag,"v0.3.9");assert_eq!(r.asset,"VI-MP-CN-v0.3.9-windows-x64.zip");
+        assert_eq!(r.sha256.as_deref(),Some(h.as_str()));assert!(origin(&r).is_ok());
+        assert_eq!(r.page,"https://github.com/shisan98/VI-MP-CN/releases/tag/cn-0.3.9");
+        assert!(release_from(&cn_api("0.3.8",false,Some(&h)),"stable").unwrap().is_none());
+        assert!(release_from(&api.replace("cn-0.3.9","v0.3.9"),"stable").unwrap().is_none());
+        assert!(release_from(&api.replace("VI-MP-CN-v0.3.9-windows-x64.zip","Source code.zip"),"stable").is_err());
+        assert!(release_from(&api.replace("shisan98/VI-MP-CN","VI-MP/VI-MP"),"stable").is_err());
+        assert!(release_from(&cn_api("0.3.9",false,None),"stable").is_err());
+        assert!(release_from(r#"{"message":"Not Found"}"#,"stable").unwrap_err().contains("Not Found"));
     }
 
     #[test]
-    fn channels_pick_their_release() {
-        let rel = |tag: &str, pre: bool| {
-            format!(
-                r#"{{"tag_name":"{tag}","prerelease":{pre},"draft":false,"html_url":"h","body":"",
-                "assets":[{{"name":"VI-MP-{tag}-windows-x64.zip","size":1,"browser_download_url":"https://x/{tag}.zip"}}]}}"#
-            )
-        };
-        // GitHub lists the newest first, but do not count on it.
-        let list = format!(
-            "[{},{},{},{},{}]",
-            rel("v0.2.3-beta.1", true),
-            rel("v0.2.3-beta.2", true),
-            rel("v0.2.2", false),
-            r#"{"tag_name":"v0.2.4-beta.1","prerelease":true,"draft":true,"assets":[]}"#,
-            rel("v0.2.1", false)
-        );
-        assert_eq!(release_from(&list, "beta").unwrap().tag, "v0.2.3-beta.2");
-        assert!(release_from(&list, "beta").unwrap().prerelease);
-        assert_eq!(release_from(&list, "stable").unwrap().tag, "v0.2.2");
-        // Beta also takes a stable release once it is the newest.
-        let list = format!("[{},{}]", rel("v0.2.3", false), rel("v0.2.3-beta.2", true));
-        assert_eq!(release_from(&list, "beta").unwrap().tag, "v0.2.3");
-        // A list with only pre-releases has nothing for stable.
-        let list = format!("[{}]", rel("v0.2.3-beta.1", true));
-        assert!(release_from(&list, "stable").unwrap_err().contains("no stable release"));
-        assert_eq!(release_from("[]", "beta").unwrap_err(), format!("{REPO} has no beta release yet"));
-        // 0.2.5-beta.1 after 0.2.4: Beta moves up to it, Stable stays on 0.2.4 (nothing newer for it).
-        let list = format!("[{},{}]", rel("v0.2.5-beta.1", true), rel("v0.2.4", false));
-        assert!(newer("v0.2.5-beta.1", "0.2.4"));
-        assert_eq!(release_from(&list, "beta").unwrap().tag, "v0.2.5-beta.1");
-        assert_eq!(release_from(&list, "stable").unwrap().tag, "v0.2.4");
-        assert!(!newer(&release_from(&list, "stable").unwrap().tag, "0.2.4"));
-        assert!(!newer("v0.2.4", "0.2.5-beta.1"));
+    fn channels_pick_their_release(){
+        let h="a".repeat(64);let rel=|v,pre|cn_api(v,pre,Some(&h));
+        let list=format!("[{},{},{},{},{}]",rel("0.4.1-beta.1",true),rel("0.4.1-beta.2",false),rel("0.4.0",false),
+           rel("0.5.0",true).replace("\"draft\":false","\"draft\":true"),rel("0.3.8",false));
+        assert_eq!(release_from(&list,"beta").unwrap().unwrap().tag,"v0.4.1-beta.2");
+        assert_eq!(release_from(&list,"stable").unwrap().unwrap().tag,"v0.4.0");
+        assert!(release_from(&rel("0.4.1-beta.2",false),"stable").unwrap().is_none());
+        assert_eq!(release_from(&format!("[{},{}]",rel("0.4.1",false),rel("0.4.1-beta.2",true)),"beta").unwrap().unwrap().tag,"v0.4.1");
+        assert!(release_from("[]","beta").unwrap().is_none());
+    }
+
+    #[test]
+    fn old_chinese_catalog_is_successful_empty_not_an_api_error(){
+        let old=cn_api("0.3.8",false,Some(&"a".repeat(64)));
+        let older=cn_api("0.3.0",false,Some(&"b".repeat(64)));
+        let historical=format!("[{old},{older}]");
+        assert!(releases_from(&historical).unwrap().is_empty());
+        assert!(release_from(&historical,"stable").unwrap().is_none());
+        assert!(release_from(&historical,"beta").unwrap().is_none());
+        assert!(release_from(r#"{"message":"API rate limit exceeded"}"#,"stable").is_err());
+        assert!(releases_from("null").is_err());
+        let unsafe_new=cn_api("0.4.0",false,None);
+        assert!(releases_from(&format!("[{old},{unsafe_new}]")).is_err());
+        assert!(release_from(&format!("[{old},{unsafe_new}]"),"stable").is_err());
     }
 
     #[test]
@@ -1103,44 +1162,17 @@ mod tests {
     }
 
     #[test]
-    fn picks_go_back_too() {
-        let rel = |tag: &str, pre: bool| {
-            format!(
-                r#"{{"tag_name":"{tag}","prerelease":{pre},"draft":false,"html_url":"h","body":"","published_at":"2026-12-12T10:00:00Z",
-                "assets":[{{"name":"VI-MP-{tag}-windows-x64.zip","size":1,"browser_download_url":"https://x/{tag}.zip"}}]}}"#
-            )
-        };
-        // As GitHub lists them: by date, not by version (beta.10 after beta.2), a draft, and ones too old.
-        let list = format!(
-            "[{},{},{},{},{},{},{},{}]",
-            rel("v0.2.8-beta.2", true),
-            rel("v0.2.8-beta.10", true),
-            rel("v0.2.7", false),
-            r#"{"tag_name":"v0.2.9-beta.1","prerelease":true,"draft":true,"assets":[]}"#,
-            rel("v0.2.7-beta.9", true),
-            rel("v0.2.6", false),
-            rel("v0.2.1", true),
-            rel("v0.1.0", true)
-        );
-        let l = releases_from(&list).unwrap();
-        let tags: Vec<&str> = l.iter().map(|r| r.tag.as_str()).collect();
-        assert_eq!(tags, ["v0.2.8-beta.10", "v0.2.8-beta.2", "v0.2.7", "v0.2.7-beta.9", "v0.2.6"]);
-        assert_eq!(l[0].date, "2026-12-12");
-        // Stable from a newer beta: back to the newest stable release.
-        assert_eq!(pick(&l, &Want::Latest("stable")).unwrap().tag, "v0.2.7");
-        assert_eq!(pick(&l, &Want::Latest("beta")).unwrap().tag, "v0.2.8-beta.10");
-        assert_eq!(pick(&l, &want("0.2.7-beta.9").unwrap()).unwrap().tag, "v0.2.7-beta.9");
-        assert_eq!(pick(&l, &want("v0.2.6").unwrap()).unwrap().tag, "v0.2.6");
-        // A server's version: the channel it is the newest of, else pinned.
-        assert_eq!(pick_for(&l, "0.2.7"), Want::Latest("stable"));
-        assert_eq!(pick_for(&l, "v0.2.8-beta.10"), Want::Latest("beta"));
-        assert_eq!(pick_for(&l, "v0.2.8-beta.2"), Want::Exact("0.2.8-beta.2".into()));
-        assert!(pick(&l, &want("0.2.1").unwrap()).unwrap_err().contains("older than 0.2.2"));
-        assert!(pick(&l, &want("0.2.8-beta.7").unwrap()).unwrap_err().contains("not among the releases"));
-        // Only betas: Stable has nothing.
-        let l = releases_from(&format!("[{}]", rel("v0.2.8-beta.1", true))).unwrap();
-        assert!(pick(&l, &Want::Latest("stable")).unwrap_err().contains("no stable release"));
-        assert!(releases_from(r#"{"message":"API rate limit exceeded"}"#).unwrap_err().contains("rate limit"));
+    fn picks_go_back_too(){
+        let h="a".repeat(64);let rel=|v,p|cn_api(v,p,Some(&h));
+        let list=format!("[{},{},{},{},{}]",rel("0.4.2-beta.2",true),rel("0.4.2-beta.10",true),rel("0.4.1",false),rel("0.3.9",false),rel("0.3.8",false));
+        let l=releases_from(&list).unwrap();
+        assert_eq!(l.iter().map(|r|r.tag.as_str()).collect::<Vec<_>>(),["v0.4.2-beta.10","v0.4.2-beta.2","v0.4.1","v0.3.9"]);
+        assert_eq!(pick(&l,&Want::Latest("stable")).unwrap().tag,"v0.4.1");
+        assert_eq!(pick(&l,&Want::Latest("beta")).unwrap().tag,"v0.4.2-beta.10");
+        assert_eq!(pick(&l,&want("cn-0.3.9").unwrap()).unwrap().tag,"v0.3.9");
+        assert_eq!(pick_for(&l,"0.4.1"),Want::Latest("stable"));
+        assert_eq!(pick_for(&l,"v0.4.2-beta.2"),Want::Exact("0.4.2-beta.2".into()));
+        assert!(pick(&l,&want("0.3.8").unwrap()).is_err());
     }
 
     fn tmp(name: &str) -> PathBuf {
@@ -1161,66 +1193,54 @@ mod tests {
     }
 
     #[test]
-    fn install_keeps_the_users_files() {
-        let (from, to) = (tmp("from"), tmp("to"));
-        for (f, t) in [
-            ("vimp.exe", "new exe"),
-            ("vimp.asi", "new asi"),
-            ("ViceHook.dll", "same"),
-            ("licenses/LICENSE-new.txt", "lic"),
-            ("server/server.cfg", "release cfg"),
-            ("server/resources/hello/fxmanifest.lua", "hello"),
-            ("server/resources/extra/fxmanifest.lua", "extra"),
-            ("config.ini", "release config"),
-        ] {
-            put(&from, f, t);
+    fn install_keeps_the_users_files(){
+        let (from,to)=(tmp("from"),tmp("to"));
+        for (f,t) in [("vimp.exe","new exe"),("vimp.asi","new asi"),("ViceHook.dll","same"),("licenses/LICENSE-new.txt","lic"),
+            ("config.ini","release config"),("vimp.ini","release vimp"),("server.cfg","release cfg"),("server/resources/hello.lua","evil"),
+            ("mods/private.asi","release mod"),("vodka-cache/cache.bin","release cache"),("saves/slot","release save"),("dotnet/config.ini","release inner"),("dotnet/mods/a","evil")]{
+            put(&from,f,t);
         }
-        for (f, t) in [
-            ("vimp.exe", "old exe"),
-            ("vimp.asi", "old asi"),
-            ("ViceHook.dll", "same"),
-            ("config.ini", "mine"),
-            ("server/server.cfg", "my cfg"),
-            ("server/resources/hello/fxmanifest.lua", "my hello"),
-        ] {
-            put(&to, f, t);
+        for (f,t) in [("vimp.exe","old exe"),("vimp.asi","old asi"),("ViceHook.dll","same"),
+            ("config.ini","mine"),("vimp.ini","my vimp"),("server.cfg","my cfg"),("server/resources/hello.lua","my hello"),
+            ("mods/private.asi","my mod"),("mods/private.asi.old","my backup"),("vodka-cache/cache.bin","my cache"),("saves/slot","my save"),("dotnet/config.ini","my inner")]{
+            put(&to,f,t);
         }
-        let done = install(&from, &to).unwrap();
-        assert_eq!(read(&to, "vimp.exe"), "new exe");
-        assert_eq!(read(&to, "vimp.exe.old"), "old exe");
-        assert_eq!(read(&to, "vimp.asi"), "new asi");
-        assert_eq!(read(&to, "ViceHook.dll.old"), "<none>");
-        assert_eq!(read(&to, "licenses/LICENSE-new.txt"), "lic");
-        assert_eq!(read(&to, "config.ini"), "mine");
-        assert_eq!(read(&to, "server/server.cfg"), "my cfg");
-        assert_eq!(read(&to, "server/resources/hello/fxmanifest.lua"), "my hello");
-        assert_eq!(read(&to, "server/resources/extra/fxmanifest.lua"), "extra");
-        assert_eq!(done.replaced.len(), 2, "{done:?}");
-        assert!(done.kept.iter().any(|k| k.ends_with("server.cfg")));
-        // Again: an old .old is replaced, nothing else changes.
-        put(&from, "vimp.exe", "newer exe");
-        install(&from, &to).unwrap();
-        assert_eq!(read(&to, "vimp.exe.old"), "new exe");
+        let done=install(&from,&to).unwrap();
+        assert_eq!(read(&to,"vimp.exe"),"new exe");assert_eq!(read(&to,"vimp.exe.cn-update-old"),"old exe");
+        assert_eq!(read(&to,"vimp.asi"),"new asi");assert_eq!(read(&to,"licenses/LICENSE-new.txt"),"lic");
+        for (f,t) in [("config.ini","mine"),("vimp.ini","my vimp"),("server.cfg","my cfg"),("server/resources/hello.lua","my hello"),
+            ("mods/private.asi","my mod"),("vodka-cache/cache.bin","my cache"),("saves/slot","my save"),("dotnet/config.ini","my inner"),("dotnet/mods/a","<none>")]{
+            assert_eq!(read(&to,f),t);
+        }
+        assert_eq!(done.replaced.len(),2);put(&from,"vimp.exe","newer exe");install(&from,&to).unwrap();
+        assert_eq!(read(&to,"vimp.exe.cn-update-old"),"old exe");assert_eq!(read(&to,"vimp.exe.cn-update-old-1"),"new exe");
         clean_old(&to);
-        assert_eq!(read(&to, "vimp.exe.old"), "<none>");
-        assert_eq!(read(&to, "vimp.exe"), "newer exe");
-        let _ = std::fs::remove_dir_all(&from);
-        let _ = std::fs::remove_dir_all(&to);
+        assert_eq!(read(&to,"vimp.exe.cn-update-old"),"<none>");assert_eq!(read(&to,"mods/private.asi.old"),"my backup");
+        assert_eq!(read(&to,"vimp.exe"),"newer exe");
+        let _=std::fs::remove_dir_all(from);let _=std::fs::remove_dir_all(to);
     }
 
     #[test]
-    fn install_undoes_on_failure() {
-        let (from, to) = (tmp("from2"), tmp("to2"));
-        put(&from, "a.txt", "new a");
-        put(&from, "b/c.txt", "new c");
-        put(&to, "a.txt", "old a");
-        // "b" is a file where the release needs a folder: the second file cannot be written.
-        put(&to, "b", "in the way");
-        assert!(install(&from, &to).unwrap_err().contains("Nothing was changed"));
-        assert_eq!(read(&to, "a.txt"), "old a");
-        assert_eq!(read(&to, "a.txt.old"), "<none>");
-        let _ = std::fs::remove_dir_all(&from);
-        let _ = std::fs::remove_dir_all(&to);
+    fn install_undoes_on_failure(){
+        let (from,to)=(tmp("from2"),tmp("to2"));
+        put(&from,"licenses/LICENSE-test.txt","new a");put(&from,"vimp.exe","new exe");put(&to,"licenses/LICENSE-test.txt","old a");put(&to,"vimp.exe","old exe");
+        let blocked=format!(".cn-update-{}-1.tmp",std::process::id());put(&to,&blocked,"unrelated existing temp");
+        assert!(install(&from,&to).is_err());assert_eq!(read(&to,"licenses/LICENSE-test.txt"),"old a");
+        assert_eq!(read(&to,"vimp.exe"),"old exe");assert_eq!(read(&to,&blocked),"unrelated existing temp");
+        let _=std::fs::remove_dir_all(from);let _=std::fs::remove_dir_all(to);
+    }
+
+    #[test]
+    fn validates_new_contract_before_any_install(){
+        let from=tmp("contract");put(&from,"vimp.exe","old upstream");assert!(validate_payload(&from).is_err());
+        put(&from,"vimp.exe",&format!("{CN_UPDATE_CONTRACT} {API_ROOT}"));
+        let mut manifest=String::new();
+        for rel in &["vimp.asi","ViceHook.dll","loader/xinput1_4.dll","vimp_stream.dll"] {put(&from,rel,rel);manifest.push_str(&format!("{}\t{rel}\n",sha256_file(&from.join(rel)).unwrap()));}
+        put(&from,"client.sha256",&manifest);assert!(validate_payload(&from).is_ok());
+        put(&from,"vimp.asi","wrong");assert!(validate_payload(&from).is_err());
+        assert!(zip_entries("CN/vimp.exe\nCN/loader/xinput1_4.dll\n"));
+        for bad in ["../mods/a","CN/../a","C:/a","CN/a:stream","CN/CON.txt","CN/filename. ","CN/a\ncn/A","/absolute"]{assert!(!zip_entries(bad),"{bad}");}
+        let _=std::fs::remove_dir_all(from);
     }
 
     #[test]
@@ -1291,48 +1311,29 @@ mod tests {
     }
 
     #[test]
-    fn downloads_only_from_the_repos_releases() {
-        assert_eq!(REPO, "VI-MP/VI-MP", "the organization's repo is the one asked");
-        let at = |repo: &str| format!("https://github.com/{repo}/releases/download/v0.2.5/VI-MP-v0.2.5-windows-x64.zip");
-        assert!(trusted_url(&at(REPO), false));
-        assert!(trusted_url(&at("vi-mp/vi-mp"), false), "GitHub names ignore case");
-        // The name it had before the move: GitHub redirects it, and older release pages still give it.
-        assert!(trusted_url(&at("bcortezf/VI-MP"), false), "the old name");
-        assert!(trusted_url(&at("BCortezF/vi-mp"), false), "the old name, any case");
-        // A name it was going to take in the organization stays trusted: the list only grows.
-        assert!(trusted_url(&at("VI-MP/vimp"), false), "VI-MP/vimp");
-        assert!(trusted_url(&at("vi-mp/VIMP"), false), "VI-MP/vimp, any case");
-        for bad in [
-            "https://github.com/VI-MP/resources/releases/download/v0.2.5/x.zip",
-            "https://github.com/VI-MP/VI-MP-fork/releases/download/v0.2.5/x.zip",
-            "https://github.com/VI-MP/vimp-fork/releases/download/v0.2.5/x.zip",
-            "https://github.com/VI-MP/hook/releases/download/v0.2.5/x.zip",
-            "https://github.com/someone/vimp/releases/download/v0.2.5/x.zip",
-            "https://github.com/VI-MP/VI-MP/releases/download/../../../other/x.zip",
-            "http://github.com/bcortezf/VI-MP/releases/download/v0.2.5/x.zip",
-            "https://github.com/someone/VI-MP/releases/download/v0.2.5/x.zip",
-            "https://github.com/bcortezf/VI-MP-fork/releases/download/v0.2.5/x.zip",
-            "https://github.com.evil.example/bcortezf/VI-MP/releases/download/v0.2.5/x.zip",
-            "https://github.com/bcortezf/VI-MP/releases/download/../../../other/x.zip",
-            "https://github.com/bcortezf/VI-MP/releases/download/",
-            "https://evil.example/x.zip",
-            "file:///C:/test/x.zip",
-        ] {
-            assert!(!trusted_url(bad, false), "{bad}");
+    fn downloads_only_from_owner_release_and_exact_checksum(){
+        let hash="a".repeat(64);let api=cn_api("0.4.0",false,Some(&hash));let mut r=release_from(&api,"stable").unwrap().unwrap();
+        assert_eq!(REPO,"shisan98/VI-MP-CN");
+        assert!(origin(&r).is_ok());
+        for bad in ["https://updates.vimp.app/download/file.zip","https://github.com/VI-MP/VI-MP/releases/download/cn-0.4.0/VI-MP-CN-v0.4.0-windows-x64.zip",
+           "file:///C:/a.zip","https://github.com.evil.example/foo","https://github.com/shisan98/VI-MP-CN/releases/download/cn-0.3.9/VI-MP-CN-v0.4.0-windows-x64.zip"]{
+           let bad=Release{url:bad.into(),..r.clone()};assert!(origin(&bad).is_err());
         }
-        // A test (VIMP_UPDATE_URL) may use file:// and its own server.
-        assert!(trusted_url("file:///C:/test/x.zip", true));
-    }
-
-    #[test]
-    fn a_release_lists_its_checksums_file() {
-        let api = r#"{"tag_name":"v0.2.5","assets":[
-            {"name":"VI-MP-v0.2.5-windows-x64.zip","size":1,"browser_download_url":"https://github.com/bcortezf/VI-MP/releases/download/v0.2.5/VI-MP-v0.2.5-windows-x64.zip"},
-            {"name":"SHA256SUMS.txt","size":1,"browser_download_url":"https://github.com/bcortezf/VI-MP/releases/download/v0.2.5/SHA256SUMS.txt"}]}"#;
-        let r = release_from(api, "stable").unwrap();
-        assert_eq!(r.sums_url.as_deref(), Some("https://github.com/bcortezf/VI-MP/releases/download/v0.2.5/SHA256SUMS.txt"));
-        assert_eq!(r.sha256, None);
-        assert_eq!(release_from(r#"{"tag_name":"v1","assets":[{"name":"a-windows-x64.zip","browser_download_url":"u"}]}"#, "stable").unwrap().sums_url, None);
+        r.sums_url=Some(format!("{RELEASE_ROOT}/download/cn-0.4.0/{SUMS}"));assert!(origin(&r).is_ok());
+        r.sums_url=Some("https://evil.example/SHA256SUMS.txt".into());assert!(origin(&r).is_err());
+        assert!(github_asset_final("https://release-assets.githubusercontent.com/assets/file?token=x"));
+        assert!(!github_asset_final("https://release-assets.githubusercontent.com.evil.example/file"));
+        let note=format!("Download {}\nSHA-256 {}",r.asset,hash);
+        assert_eq!(body_digest(&note,&r.asset).unwrap().as_deref(),Some(hash.as_str()));
+        let other="b".repeat(64);
+        assert!(body_digest(&format!("{note}\nSHA256 {other}"),&r.asset).is_err());
+        // GitHub's digest and the named body hash cannot disagree.
+        let conflict=api.replace("\"body\":\"\"",&format!("\"body\":\"Download {}\\nSHA-256 {other}\"",r.asset));
+        assert!(release_from(&conflict,"stable").is_err());
+        let no_digest=cn_api("0.4.0",false,None);
+        let body=no_digest.replace("\"body\":\"\"",&format!("\"body\":\"Download {}\\nSHA-256 {hash}\"",r.asset));
+        assert_eq!(release_from(&body,"stable").unwrap().unwrap().sha256.as_deref(),Some(hash.as_str()));
+        assert!(sum_for(&format!("{hash} {}\n{other} {}",r.asset,r.asset),&r.asset).is_none());
     }
 
     #[test]
@@ -1344,4 +1345,33 @@ mod tests {
         assert!(!dev_build(&d));
         let _ = std::fs::remove_dir_all(&d);
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a disposable copy of a reviewed client and release ZIP"]
+fn cn_cross_version_install() {
+    let dir = PathBuf::from(std::env::var_os("CN_TEST_STAGE").unwrap());
+    let to = dir.join("old");
+    let zip = dir.join("candidate.zip");
+    let body = std::fs::read_to_string(dir.join("catalog.json")).unwrap();
+    let rel = release_from(&body,"beta").unwrap().unwrap();
+    assert!(release_from(&body,"stable").unwrap().is_none());
+    assert!(newer(&rel.tag, "0.3.9"));
+    origin(&rel).unwrap();
+    let sums = std::fs::read_to_string(dir.join("SHA256SUMS.txt")).unwrap();
+    assert_eq!(sha256_file(&zip).unwrap(), expected_sha256(rel.sha256.as_deref(),Some(&sums),&rel.asset).unwrap());
+    let from=extract(&zip).unwrap();
+    validate_payload(&from).unwrap();
+    let config=std::fs::read(to.join("config.ini")).unwrap();
+    let done=install(&from,&to).unwrap();
+    assert_eq!(std::fs::read(to.join("config.ini")).unwrap(),config);
+    for f in files(&from).unwrap() {
+        if f==Path::new("config.ini") {continue;}
+        assert_eq!(sha256_file(&from.join(&f)).unwrap(),sha256_file(&to.join(&f)).unwrap(),"missing or stale file {}",f.display());
+    }
+    validate_payload(&to).unwrap();
+    println!("UPGRADE PASS {:?} preserved {:?}, added {}, replaced {}",rel.tag,done.kept,done.added.len(),done.replaced.len());
+    std::fs::remove_file(from.join("vimp.dll")).unwrap();
+    assert!(validate_payload(&from).is_err());
 }

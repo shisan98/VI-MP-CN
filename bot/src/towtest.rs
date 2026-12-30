@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use crate::ramtest::Bot;
-use vimp_proto::{appearance, blob, read_tow, tow, vehicle, Pose, ENTITY_VEHICLE, F_VEHICLE, NODE_APPEARANCE, NODE_TOW, NODE_VEHICLE};
+use vimp_proto::{appearance, blob, read_tow, tow, vehicle, Pose, ENTITY_VEHICLE, F_VEHICLE, NODE_APPEARANCE, NODE_TOW, NODE_VEHICLE, TOW_TRAILER};
 
 const SPEED: f32 = 20.0;
 const HITCH_M: f32 = 8.0;
@@ -51,7 +51,7 @@ fn round(i: usize, ping: u64, server: SocketAddr, model: u64, ped: u64) -> Resul
                 for n in [t, r] {
                     b[0].cl.set_node(n, NODE_APPEARANCE, appearance(model, 0));
                 }
-                b[0].cl.set_node(t, NODE_TOW, tow(r));
+                b[0].cl.set_node(t, NODE_TOW, tow(r, TOW_TRAILER));
                 b[0].cl.request_seat(t, -1, true);
                 b[0].cl.set_node(ids[0], NODE_VEHICLE, vehicle(t, -1));
                 cars = Some((t, r));
@@ -98,7 +98,7 @@ fn round(i: usize, ping: u64, server: SocketAddr, model: u64, ped: u64) -> Resul
                 off = off.max((t - r - HITCH_M).abs());
             }
         }
-        let says = |k: usize| b[k].cl.remotes.get(&truck).and_then(|e| e.nodes.get(&NODE_TOW)).and_then(|n| read_tow(&n.1));
+        let says = |k: usize| b[k].cl.remotes.get(&truck).and_then(|e| e.nodes.get(&NODE_TOW)).and_then(|n| read_tow(&n.1).map(|t| t.0));
         if !out && first == DRIVE_MS && now > go + DRIVE_MS + 500 {
             if says(1) != Some(trailer) || says(2) != Some(trailer) {
                 return Err("the others were not told what it tows".into());
@@ -123,9 +123,9 @@ fn round(i: usize, ping: u64, server: SocketAddr, model: u64, ped: u64) -> Resul
         }
         if has_both.is_some() && again == AGAIN_MS && unhooked.is_none() {
             unhooked = Some(now);
-            b[1].cl.set_node_after(truck, NODE_TOW, tow(0));
+            b[1].cl.set_node_after(truck, NODE_TOW, tow(0, TOW_TRAILER));
         }
-        if unhooked.is_some() && b[2].cl.remotes.get(&truck).and_then(|e| e.nodes.get(&NODE_TOW)).and_then(|n| read_tow(&n.1)) == Some(0) {
+        if unhooked.is_some() && b[2].cl.remotes.get(&truck).and_then(|e| e.nodes.get(&NODE_TOW)).and_then(|n| read_tow(&n.1).map(|t| t.0)) == Some(0) {
             seen_off = Some(now);
         }
         if seen_off.is_some() {

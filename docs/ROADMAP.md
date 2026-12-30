@@ -32,7 +32,6 @@ the bot shows that too.
 
 ## Later
 
-- Pages drawn on surfaces in the world (DUI) (#349)
 - Loading screens for resources (#350)
 - Freeroam with the pause map open, without a save game (#141)
 

@@ -68,6 +68,37 @@ int main() {
         for (uint64_t now = 0; now < 1000; now += 16) sent += due(next, now, 1000.0 / 128) ? 1 : 0;
         check(sent == 63, "128 Hz at 60 fps: one a frame, never more");
     }
+    {
+        // How many go in ten seconds at a frame rate, and the longest wait between two.
+        const auto run = [](double fps, double every, uint64_t& longest) {
+            Pace p;
+            int sent = 0;
+            uint64_t last = 0;
+            longest = 0;
+            for (int i = 0; i < static_cast<int>(fps * 10); ++i) {
+                const uint64_t now = 1000 + static_cast<uint64_t>(i * 1000.0 / fps);
+                if (!p.due(now, every)) continue;
+                if (last && i > fps) longest = now - last > longest ? now - last : longest;
+                last = now;
+                ++sent;
+            }
+            return sent;
+        };
+        uint64_t longest = 0;
+        const double every = 1000.0 / 30;
+        int n = run(38, every, longest);
+        check(n >= 378 && longest <= 27, "38 fps: every frame, none 52 ms after the last");
+        n = run(60, every, longest);
+        check(n >= 295 && n <= 310 && longest <= 34, "60 fps: every second frame, 30 a second");
+        n = run(144, every, longest);
+        check(n >= 280 && n <= 320 && longest <= 36, "144 fps: about 30 a second");
+        n = run(20, every, longest);
+        check(n >= 198 && longest <= 50, "20 fps: every frame");
+        for (double fps = 25; fps <= 240; fps += 1) {
+            n = run(fps, every, longest);
+            if (longest > 43 || n > 500) check(false, "never over 43 ms apart, nor 50 a second");
+        }
+    }
     std::printf("%s\n", g_fail ? "FAILED" : "all ok");
     return g_fail ? 1 : 0;
 }

@@ -1,9 +1,10 @@
-// Wet and bloody clothes (L14) and a player on fire (W2), with no game: grime_test.exe checks it. The game side is grimesync.h.
+// Wet, sweaty and bloody clothes (L14) and a player on fire (W2), with no game: grime_test.exe checks it. The game side is grimesync.h.
 //
 // A player's own game says how wet it is (_GET_PED_WETNESS_AMOUNT: 0 dry, 1 soaked; it dries by itself, about 0.026 a
 // second), whether it counts as bloody (_IS_BLOODY: its blood marks weighed against the game's threshold) and whether it
 // burns (IS_ENTITY_ON_FIRE). They go in NODE_GRIME (25: u8 wet in steps 0..kWetSteps, u8 flags, bit 0 bloody, bit 1 on fire, bit 2 "I tell whether I burn"; the server passes it on as any node, an
-// older client ignores it): when they change, at most every kSendMs, and every kAgainMs besides.
+// older client ignores it): when they change, at most every kSendMs, and every kAgainMs besides. A third byte, u8 sweat in
+// the same steps (GET and SET_PED_SWEAT), comes from a game that can read it; without it the copy's sweat is left alone.
 //
 // The copy:
 // - Wet: set to its player's (SET_PED_WETNESS_HEIGHT 1.0, then _SET_PED_WETNESS_AMOUNT, as the game's scripts soak a
@@ -42,7 +43,11 @@ struct State {
     bool bloody = false;
     bool onFire = false;
     bool tellsFire = false;
-    bool operator==(const State& o) const { return wet == o.wet && bloody == o.bloody && onFire == o.onFire && tellsFire == o.tellsFire; }
+    bool tellsSweat = false;
+    uint8_t sweat = 0;  // 0..kWetSteps, with tellsSweat
+    bool operator==(const State& o) const {
+        return wet == o.wet && bloody == o.bloody && onFire == o.onFire && tellsFire == o.tellsFire && tellsSweat == o.tellsSweat && sweat == o.sweat;
+    }
     bool operator!=(const State& o) const { return !(*this == o); }
 };
 
@@ -55,7 +60,9 @@ inline uint8_t wetStep(float amount) {
 inline float wetAmount(uint8_t step) { return static_cast<float>(std::min<int>(step, kWetSteps)) / kWetSteps; }
 
 inline std::vector<uint8_t> write(const State& s) {
-    return {static_cast<uint8_t>(std::min<int>(s.wet, kWetSteps)), static_cast<uint8_t>((s.bloody ? kBloody : 0) | (s.onFire ? kOnFire : 0) | (s.tellsFire ? kTellsFire : 0))};
+    std::vector<uint8_t> d{static_cast<uint8_t>(std::min<int>(s.wet, kWetSteps)), static_cast<uint8_t>((s.bloody ? kBloody : 0) | (s.onFire ? kOnFire : 0) | (s.tellsFire ? kTellsFire : 0))};
+    if (s.tellsSweat) d.push_back(static_cast<uint8_t>(std::min<int>(s.sweat, kWetSteps)));
+    return d;
 }
 
 inline bool read(const std::vector<uint8_t>& d, State& s) {
@@ -64,6 +71,8 @@ inline bool read(const std::vector<uint8_t>& d, State& s) {
     s.bloody = (d[1] & kBloody) != 0;
     s.onFire = (d[1] & kOnFire) != 0;
     s.tellsFire = (d[1] & kTellsFire) != 0;
+    s.tellsSweat = d.size() > 2;
+    s.sweat = s.tellsSweat ? static_cast<uint8_t>(std::min<int>(d[2], kWetSteps)) : uint8_t{0};
     return true;
 }
 
@@ -89,6 +98,11 @@ inline WetDo wetFix(float copyAmount, uint8_t want) {
     if (!std::isfinite(copyAmount)) copyAmount = 0;
     if (want == 0) return copyAmount > kSlack ? WetDo::Clear : WetDo::None;
     return std::fabs(copyAmount - wetAmount(want)) > kSlack ? WetDo::Set : WetDo::None;
+}
+
+// Whether a copy's sweat is set to its player's.
+inline bool sweatFix(float copyAmount, const State& want) {
+    return want.tellsSweat && std::fabs((std::isfinite(copyAmount) ? copyAmount : 0) - wetAmount(want.sweat)) > kSlack;
 }
 
 // A copy's blood, moved only by its player's turns.

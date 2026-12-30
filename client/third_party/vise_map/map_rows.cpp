@@ -327,7 +327,9 @@ bool put_back_strip(MapRowHeap& heap, uint64_t source, const StripAt& at, uint64
         return false;
     const bool heading_ok =
         heap.write_u32(source + kMapSourceHeading, saved.heading) &&
-        heap.notify_field(source + kMapSourceHeading);
+        heap.notify_field(source + kMapSourceHeading) &&
+        heap.write_u32(source + kMapSourceFilled, saved.filled) &&
+        heap.notify_field(source + kMapSourceFilled);
     const bool rebuild_ok = heap.rebuild_items(at.items, saved.count, saved.focus);
     return heading_ok && rebuild_ok;
 }
@@ -630,6 +632,8 @@ MapStripShowResult map_marker_strip_show(
     MapStripHeld previous{at.count, 0u, current_heading};
     if (!heap.read_u32(at.items + kMapItemsFocus, previous.focus))
         return fail("the strip's focus is not readable");
+    if (!heap.read_u32(initial_source + kMapSourceFilled, previous.filled))
+        return fail("the strip's total is not readable");
     MapStripHeld held = previous;
     if (existing_title != 0u) {
         const bool same_rows =
@@ -776,7 +780,11 @@ MapStripShowResult map_marker_strip_show(
                                "once their fields were told of"))
             return false;
 
-        if (!heap.notify_field(src + kMapSourceFilled)) {
+        // The title numbers the focused row among all of them, headings too: count up to the last one it can focus.
+        auto total = static_cast<uint32_t>(request.row_count);
+        while (total && request.rows[total - 1].kind != MapStripRowKind::Marker &&
+               request.rows[total - 1].kind != MapStripRowKind::Group) --total;
+        if (!heap.write_u32(src + kMapSourceFilled, total) || !heap.notify_field(src + kMapSourceFilled)) {
             result.error = "failed to notify strip fill";
             return false;
         }
@@ -990,6 +998,30 @@ MapStripLayResult map_marker_strip_lay(
     result.ok = true;
     result.laid = changed;
     return result;
+}
+
+bool map_marker_strip_windowed(
+    const MapRowHeap& heap,
+    uint64_t source,
+    uint64_t delegate_obj,
+    uint32_t start,
+    uint32_t end)
+{
+    StripAt at{};
+    if (!delegate_obj || start == end || !read_strip(heap, source, at) || end > at.count ||
+        start >= at.count || title_past(heap, at, at.count) == 0u)
+        return false;
+    const uint32_t asked = start < end ? end - start : at.count - start + end;
+    if (asked >= at.count)
+        return false;
+    for (const uint32_t i : {start, end - (end ? 1u : 0u)}) {
+        uint64_t entry = 0u;
+        if (!heap.read_u64(array_slot(at.storage, at.count + 1u + i), entry) || !any_ours_entry(heap, entry))
+            return false;
+    }
+    uint32_t handle = 0u;
+    return heap.read_u32(at.items + kMapItemsDelegate, handle) &&
+           heap.resolve_handle(handle) == delegate_obj;
 }
 
 bool map_marker_strip_filled_by(

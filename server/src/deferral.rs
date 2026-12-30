@@ -1,12 +1,14 @@
 //! playerConnecting with deferrals (FiveM): a player who sends HELLO is asked about before it joins.
 //! Until the scripts answer it is "connecting": it has a temporary id, no ped and no slot, and its
-//! client shows the text the scripts give it (CONNECTING). Without scripts nobody is asked.
+//! client shows the text the scripts give it (CONNECTING), or a form (presentCard: CARD). Without scripts nobody is asked.
 //!
 //! The rules are FiveM's (ClientDeferral), written from its behaviour.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::Arc;
 
+use vimp_proto::card::{self, AnswerIn, CardMsg};
 use vimp_proto::Msg;
 
 use crate::{Core, Kicked, LastSeen, ScriptIn, KICKED_MEMORY_MS, TIMEOUT_MS};
@@ -19,22 +21,47 @@ pub const MAX_PENDING: usize = 32;
 pub const MAX_PENDING_PER_IP: usize = 4;
 /// The most time scripts have to decide (convar `vimp_deferral_timeout`, in seconds).
 pub const DEFERRAL_TIMEOUT_MS: u64 = 120_000;
+/// The least time a player has to fill in a card (presentCard), when `vimp_deferral_timeout` is shorter.
+pub const CARD_TIMEOUT_MS: u64 = 300_000;
+/// Answers to one card closer than this are not taken (the client says them again).
+pub const ANSWER_EVERY_MS: u64 = 500;
 /// FiveM's reason when a resource cancels the event and gives none.
 pub const DEFAULT_REASON: &str = "Resource prevented connection.";
 
 /// What the scripts say of a player who is connecting.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Connect {
-    /// Not decided yet: the text for its screen.
-    Wait(String),
+    /// Not decided yet: the text for its screen, and the card over it for a client that draws them.
+    Wait(String, Option<Arc<Card>>),
     Allow,
     /// Not let in, with this reason.
     Deny(String),
 }
 
+/// An Adaptive Card a resource shows (presentCard).
+#[derive(Debug, PartialEq)]
+pub struct Card {
+    /// A random number: only who was offered the card can ask for it or answer it.
+    pub id: u32,
+    pub json: String,
+}
+
+impl Card {
+    /// None: too large, or no random number to be had.
+    pub fn new(json: &str) -> Option<Card> {
+        if json.is_empty() || json.len() > card::MAX_CARD {
+            return None;
+        }
+        let r = crate::os_random()?;
+        Some(Card { id: u32::from_le_bytes([r[0], r[1], r[2], r[3]]).max(1), json: json.to_string() })
+    }
+}
+
 #[derive(Debug)]
 struct Deferral {
     message: String,
+    /// Its card, and its place among the cards of this connection.
+    card: Option<(u64, Arc<Card>)>,
     done: bool,
 }
 
@@ -42,6 +69,7 @@ struct Deferral {
 #[derive(Debug, Default)]
 pub struct Deferrals {
     by: BTreeMap<String, Deferral>,
+    cards: u64,
     /// setKickReason: the reason if the event is canceled.
     kick_reason: Option<String>,
     rejected: Option<String>,
@@ -49,7 +77,7 @@ pub struct Deferrals {
 
 impl Deferrals {
     fn of(&mut self, resource: &str) -> &mut Deferral {
-        self.by.entry(resource.to_string()).or_insert_with(|| Deferral { message: "Deferring connection...".into(), done: false })
+        self.by.entry(resource.to_string()).or_insert_with(|| Deferral { message: "Deferring connection...".into(), card: None, done: false })
     }
 
     pub fn defer(&mut self, resource: &str) {
@@ -57,7 +85,25 @@ impl Deferrals {
     }
 
     pub fn update(&mut self, resource: &str, message: &str) {
-        self.of(resource).message = message.to_string();
+        let d = self.of(resource);
+        d.message = message.to_string();
+        d.card = None;
+    }
+
+    /// `text`: what a client that draws no cards shows (empty: what it showed before).
+    pub fn present(&mut self, resource: &str, text: &str, card: Option<Card>) {
+        self.cards += 1;
+        let at = self.cards;
+        let d = self.of(resource);
+        if !text.is_empty() {
+            d.message = text.to_string();
+        }
+        d.card = card.map(|c| (at, Arc::new(c)));
+    }
+
+    /// The resource whose card this is, while it waits for an answer.
+    pub fn owner_of(&self, card: u32) -> Option<&str> {
+        self.by.iter().find(|(_, d)| !d.done && d.card.as_ref().is_some_and(|(_, c)| c.id == card)).map(|(r, _)| r.as_str())
     }
 
     pub fn done(&mut self, resource: &str) {
@@ -88,7 +134,9 @@ impl Deferrals {
         if lines.is_empty() {
             Connect::Allow
         } else {
-            Connect::Wait(lines.join("\n"))
+            // One card at a time: the newest.
+            let card = self.by.values().filter(|d| !d.done).filter_map(|d| d.card.as_ref()).max_by_key(|(at, _)| *at);
+            Connect::Wait(lines.join("\n"), card.map(|(_, c)| c.clone()))
         }
     }
 
@@ -110,10 +158,19 @@ pub(crate) struct Pending {
     pub(crate) session: Option<u64>,
     /// The session numbers this address had before (see Player::replaced).
     pub(crate) replaced: Vec<u64>,
-    started: u64,
+    /// Refused if nobody has decided by then.
+    until: u64,
     seen: LastSeen,
     /// What its screen shows.
     message: String,
+    card: Option<Arc<Card>>,
+    /// How many times `card` changed.
+    card_change: u16,
+    /// It said HELLO_CARD.
+    draws_cards: bool,
+    answer: AnswerIn,
+    /// When its last answer to the card was taken.
+    answered: Option<u64>,
 }
 
 impl Core {
@@ -168,10 +225,15 @@ impl Core {
         self.log.push(format!("connecting: {name} ({id}) from {from}"));
         let discord_pass = self.hello_pass.take();
         let seen = LastSeen::new(now);
+        // From the date, so that a client that waits through a restart of the server takes what the new one says as newer.
+        let change = self.unix_time() as u16;
         self.script_in.push(ScriptIn::Connecting {
             id, name: name.clone(), endpoint: from.to_string(), license: license.clone(), discord_pass, last_seen: seen.clone(),
         });
-        self.pending.insert(id, Pending { addr: from, name, license, session, replaced, started: now, seen, message: String::new() });
+        self.pending.insert(id, Pending {
+            addr: from, name, license, session, replaced, until: now + self.deferral_timeout_ms, seen, message: String::new(),
+            card: None, card_change: change, draws_cards: false, answer: AnswerIn::default(), answered: None,
+        });
     }
 
     fn show_connecting(&mut self, id: u16) {
@@ -179,14 +241,74 @@ impl Core {
         if !p.message.is_empty() {
             self.out.push((p.addr, Msg::connecting(p.session.unwrap_or(0), &p.message)));
         }
+        self.offer_card(id);
+    }
+
+    /// Which card is on its screen, or that none is (a repeated one is for a lost one).
+    fn offer_card(&mut self, id: u16) {
+        let Some(p) = self.pending.get(&id) else { return };
+        if p.draws_cards {
+            let (card, size) = p.card.as_ref().map_or((0, 0), |c| (c.id, c.json.len() as u32));
+            self.out.push((p.addr, CardMsg::Offer { card, size, change: p.card_change }.encode(p.session.unwrap_or(0))));
+        }
+    }
+
+    /// A CARD from a connecting player.
+    pub(crate) fn on_card(&mut self, id: u16, session: u64, m: CardMsg, now: u64) {
+        let Some(p) = self.pending.get_mut(&id).filter(|p| p.session == Some(session)) else { return };
+        match m {
+            CardMsg::Hello => {
+                p.draws_cards = true;
+                self.offer_card(id);
+            }
+            CardMsg::Get { card, from, count } => {
+                if let Some(c) = p.card.as_ref().filter(|c| c.id == card) {
+                    for piece in card::pieces(card, &c.json, from, count) {
+                        self.out.push((p.addr, piece.encode(session)));
+                    }
+                }
+            }
+            CardMsg::Answer { card, n, piece, pieces, data } => {
+                if p.card.as_ref().is_none_or(|c| c.id != card) {
+                    return;
+                }
+                if !p.answer.knows(n) && p.answered.is_some_and(|t| now.saturating_sub(t) < ANSWER_EVERY_MS) {
+                    return;
+                }
+                let (have, whole) = p.answer.push(n, piece, pieces, data);
+                if let Some(have) = have {
+                    self.out.push((p.addr, CardMsg::Got { card, n, have }.encode(session)));
+                }
+                let Some(answer) = whole else { return };
+                // The scripts have their time again to look at it; a second answer to the same card gives no more.
+                if p.answered.is_none() {
+                    p.until = now + self.deferral_timeout_ms;
+                }
+                p.answered = Some(now);
+                if let Ok(json) = String::from_utf8(answer) {
+                    self.script_in.push(ScriptIn::CardAnswer { id, card, json });
+                }
+            }
+            CardMsg::Offer { .. } | CardMsg::Piece { .. } | CardMsg::Got { .. } => {}
+        }
     }
 
     /// What the scripts decided about connecting player `id`.
     pub fn connecting(&mut self, id: u16, verdict: Connect) {
         match verdict {
-            Connect::Wait(message) => {
+            Connect::Wait(message, card) => {
+                let (now, limit) = (self.now, self.deferral_timeout_ms);
                 let Some(p) = self.pending.get_mut(&id) else { return };
-                if p.message != message {
+                let new_card = p.card.as_ref().map(|c| c.id) != card.as_ref().map(|c| c.id);
+                if new_card {
+                    // The player's time to fill it in is not the scripts' time to decide.
+                    p.until = now + if card.is_some() { limit.max(CARD_TIMEOUT_MS) } else { limit };
+                    p.card = card;
+                    p.card_change = p.card_change.wrapping_add(1);
+                    p.answer = AnswerIn::default();
+                    p.answered = None;
+                }
+                if new_card || p.message != message {
                     p.message = message;
                     self.show_connecting(id);
                 }
@@ -232,8 +354,7 @@ impl Core {
         for id in gone {
             self.cancel_connecting(id, "timed out");
         }
-        let limit = self.deferral_timeout_ms;
-        let late: Vec<u16> = self.pending.iter().filter(|(_, p)| now.saturating_sub(p.started) > limit).map(|(&id, _)| id).collect();
+        let late: Vec<u16> = self.pending.iter().filter(|(_, p)| now > p.until).map(|(&id, _)| id).collect();
         for id in late {
             self.refuse_connecting(id, "connection timed out");
         }
@@ -251,14 +372,36 @@ mod tests {
         d.defer("queue");
         d.defer("allowlist");
         d.update("queue", "you are number 2");
-        assert_eq!(d.state(), Connect::Wait("allowlist: Deferring connection...\nqueue: you are number 2".into()));
+        assert_eq!(d.state(), Connect::Wait("allowlist: Deferring connection...\nqueue: you are number 2".into(), None));
         d.done("allowlist");
         assert!(d.waits_for("queue") && !d.waits_for("allowlist"));
-        assert_eq!(d.state(), Connect::Wait("queue: you are number 2".into()));
+        assert_eq!(d.state(), Connect::Wait("queue: you are number 2".into(), None));
         d.done("queue");
         assert_eq!(d.state(), Connect::Allow);
         d.reject("late", "not on the list");
         assert_eq!(d.state(), Connect::Deny("not on the list".into()));
+    }
+
+    #[test]
+    fn the_newest_card_is_shown_until_its_resource_says_something_else() {
+        let shown = |d: &Deferrals| match d.state() {
+            Connect::Wait(text, card) => (text, card.map(|c| c.json.clone())),
+            other => panic!("{other:?}"),
+        };
+        let mut d = Deferrals::default();
+        d.defer("rules");
+        d.defer("whitelist");
+        d.present("whitelist", "Code?", Card::new("{1}"));
+        d.present("rules", "", Card::new("{2}"));
+        assert_eq!(shown(&d), ("rules: Deferring connection...\nwhitelist: Code?".into(), Some("{2}".into())));
+        let Connect::Wait(_, Some(card)) = d.state() else { panic!() };
+        assert_eq!(d.owner_of(card.id), Some("rules"));
+        d.done("rules");
+        assert_eq!(d.owner_of(card.id), None);
+        assert_eq!(shown(&d).1, Some("{1}".into()));
+        d.update("whitelist", "Checking...");
+        assert_eq!(shown(&d), ("whitelist: Checking...".into(), None));
+        assert_eq!(Card::new(&"x".repeat(card::MAX_CARD + 1)), None);
     }
 
     #[test]

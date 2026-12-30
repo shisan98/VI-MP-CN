@@ -7,6 +7,8 @@
 //!
 //! All times are server milliseconds.
 
+use vimp_proto::read_melee;
+
 /// Shots a second a player may keep up.
 pub const SHOT_RATE: f64 = 20.0;
 /// Shots a player may send at once after a pause.
@@ -15,6 +17,15 @@ pub const SHOT_BURST: f64 = 30.0;
 pub const HIT_RATE: f64 = 20.0;
 /// Hits a player may report at once after a pause. A shotgun reports one for each target.
 pub const HIT_BURST: f64 = 30.0;
+/// Blows (EVENT_MELEE) a second a player may keep up. A game tells each move as it starts: the fastest hands make about
+/// four a second.
+pub const BLOW_RATE: f64 = 20.0;
+/// Blows a player may tell at once after a pause: all its game told while its line was dead (8 s of it at most: after that
+/// the game joins again).
+pub const BLOW_BURST: f64 = 40.0;
+/// How long a fight goes on for a player who hears no more of it: their copy of the fighter stops then. (A game says again
+/// that its player is fighting every 4 s.)
+pub const FIGHT_LASTS_MS: u64 = 8_000;
 /// Farthest point from the shooter a shot may be aimed at, in metres.
 pub const SHOT_TARGET_RANGE_M: f32 = 1500.0;
 /// Farthest apart shooter and victim may be, in metres.
@@ -54,6 +65,48 @@ impl Bucket {
     }
 }
 
+/// The fight a player tells the others of: its blows, limited, and always its end.
+#[derive(Clone, Debug)]
+pub struct Fight {
+    budget: Bucket,
+    /// The last event passed on, and when, of a fight whose end was not.
+    told: Option<(u64, Vec<u8>)>,
+}
+
+impl Default for Fight {
+    fn default() -> Self {
+        Self { budget: Bucket::new(BLOW_BURST), told: None }
+    }
+}
+
+impl Fight {
+    /// Whether `event`, an EVENT_MELEE of the player (`melee`), may be passed on. One that cannot be read may not.
+    ///
+    /// The end of a fight the others know of always passes, or their copies would fight on after it.
+    pub fn judge(&mut self, event: &[u8], now_ms: u64) -> bool {
+        let Some((phase, ..)) = read_melee(event) else { return false };
+        let ends = phase == 0 && self.told.is_some();
+        let passes = ends || self.budget.take(now_ms, BLOW_RATE, BLOW_BURST);
+        if passes {
+            self.told = (phase != 0).then(|| (now_ms, event.to_vec()));
+        }
+        passes
+    }
+
+    /// The EVENT_MELEE for a player who comes to see this one now: the fight that goes on, with whom and with what, but not
+    /// the move it was last told with, which is over. `None` when there is no fight.
+    pub fn goes_on(&self, now_ms: u64) -> Option<Vec<u8>> {
+        let (at, event) = self.told.as_ref()?;
+        if now_ms.saturating_sub(*at) > FIGHT_LASTS_MS {
+            return None;
+        }
+        let mut event = event.clone();
+        // The move and its clips are the last eight bytes, in the games that send them.
+        event.iter_mut().skip(23).take(8).for_each(|b| *b = 0);
+        Some(event)
+    }
+}
+
 /// Straight-line distance between two points.
 pub fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
     // Squared in f64, so that far away points do not overflow.
@@ -71,6 +124,9 @@ fn within(a: [f32; 3], b: [f32; 3], range: f32) -> bool {
 pub struct CombatStats {
     pub shots_relayed: u64,
     pub shots_dropped: u64,
+    /// Moves told and ends of fights (EVENT_MELEE).
+    pub blows_relayed: u64,
+    pub blows_dropped: u64,
     pub hits_delivered: u64,
     pub hits_dropped: u64,
     /// Hits a script cancelled.
@@ -142,6 +198,10 @@ mod tests {
         (0..1000).take_while(|_| bucket.take(now_ms, rate, burst)).count()
     }
 
+    fn blow(phase: u8) -> Vec<u8> {
+        vimp_proto::melee(phase, 7, 0, ORIGIN, 9)
+    }
+
     fn hit(damage: u16, from: Option<[f32; 3]>, to: Option<[f32; 3]>) -> HitClaim {
         HitClaim { damage, from, to }
     }
@@ -196,6 +256,46 @@ mod tests {
         assert!(bucket.take(10_000, 1.0, 2.0));
         assert!(bucket.take(5_000, 1.0, 2.0));
         assert!(!bucket.take(5_000, 1.0, 2.0));
+    }
+
+    #[test]
+    fn blows_are_limited_and_the_end_of_a_fight_is_not() {
+        let mut fight = Fight::default();
+        assert!(!fight.judge(&[1, 0], 0), "what cannot be read is no blow");
+        let mut told = |phase, now_ms| (0..1000).filter(|_| fight.judge(&blow(phase), now_ms)).count();
+        assert_eq!(told(1, 1_000), 40);
+        // The end of the fight passes with nothing left to spend, once.
+        assert_eq!(told(0, 1_000), 1);
+        assert_eq!(told(1, 1_000), 0);
+        assert_eq!(told(1, 2_000), 20);
+        assert_eq!(told(0, 2_000), 1);
+        assert_eq!(told(1, 60_000), 40);
+    }
+
+    #[test]
+    fn a_fight_goes_on_until_its_end_or_a_long_silence() {
+        let mut fight = Fight::default();
+        assert_eq!(fight.goes_on(0), None);
+        // As told, but the move: whatever the age of the game, it is as long as it was.
+        let still = vimp_proto::melee(1, 7, 0, ORIGIN, 0);
+        for more in [&[][..], &[9, 0, 0, 0], &[9, 0, 0, 0, 5, 5, 5, 5]] {
+            assert!(fight.judge(&[&still[..], more].concat(), 1_000));
+            assert_eq!(fight.goes_on(1_000), Some([&still[..], &vec![0; more.len()]].concat()));
+        }
+        assert!(fight.goes_on(1_000 + FIGHT_LASTS_MS).is_some());
+        assert_eq!(fight.goes_on(1_001 + FIGHT_LASTS_MS), None);
+        assert!(fight.judge(&blow(1), 20_000));
+        assert!(fight.judge(&blow(0), 20_100));
+        assert_eq!(fight.goes_on(20_100), None);
+    }
+
+    #[test]
+    fn the_fastest_hands_never_reach_the_limit() {
+        let mut fight = Fight::default();
+        // Four moves a second for a minute, then what eight seconds of silence held back, and on.
+        assert!((0..240).all(|n| fight.judge(&blow(1), n * 250)));
+        assert!((0..34).all(|_| fight.judge(&blow(1), 68_000)));
+        assert!((1..240).all(|n| fight.judge(&blow(1), 68_000 + n * 250)));
     }
 
     #[test]

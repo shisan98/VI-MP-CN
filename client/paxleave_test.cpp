@@ -121,6 +121,23 @@ int main() {
         CHECK(l.step(true, true, 0, 5).act == Act::Wait);
         CHECK(l.step(false, false, 0, 5).act == Act::Wait);
     }
+    {  // a script moves us to another seat of the car: the one we ride in is held until we are seen in the new one
+        Moved m;
+        CHECK(!m.arrived(1, 0, 1000));  // nobody asked: the game's own doing
+        m.ask(1000);
+        CHECK(!m.arrived(0, 0, 990));  // a frame whose time was read before the script ran
+        CHECK(!m.arrived(0, 0, 1016));
+        CHECK(!m.arrived(-1, 0, 1032));  // the wheel is not a seat we were moved to
+        CHECK(m.arrived(1, 0, 1048));
+        CHECK(!m.arrived(2, 1, 1064));  // asked once, moved once
+    }
+    {  // the seat was taken, or the game did not do it: the old one stays ours, and a late change is the game's own
+        Moved m;
+        m.ask(5000);
+        CHECK(!m.arrived(0, 0, 5000 + kMovedMs - 1));
+        CHECK(!m.arrived(1, 0, 5000 + kMovedMs));
+        CHECK(!m.arrived(1, 0, 5016 + kMovedMs));
+    }
     std::printf("paxleave_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

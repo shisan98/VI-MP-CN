@@ -96,8 +96,9 @@ int main() {
         Use u{kFlashlight, true, 0x45F9C754u};
         Use back;
         check(readGadget(writeGadget(u), back) && back == u, "the GADGET node read back as sent");
-        check(sendable(Use{0x362C337Eu, true, 5}) == Use{}, "a gun in hand sends an empty one");
-        check(!sendable(Use{kRod, true, 5}).light && sendable(Use{kRod, true, 5}).itemState == 5, "only the flashlight has a light");
+        check(sendable(Use{0x362C337Eu, true, 5}) == Use{0x362C337Eu, true, 0}, "a gun goes with its light");
+        check(sendable(Use{0, true, 5}) == Use{}, "empty hands send nothing");
+        check(!sendable(Use{kRod, true, 5}).light && sendable(Use{kRod, true, 5}).itemState == 5, "a rod has no light");
     }
     {
         Copy c;
@@ -122,7 +123,18 @@ int main() {
         check(!c.drifted(8, 0), "another object: a first set, not a drift");
         Copy bin;
         bin.set(Use{kBinoculars, true, 0}, 0);
-        check(bin.lightToSet(7) == -1, "only the flashlight has a light");
+        check(bin.lightToSet(7) == -1 && bin.gunLight(1) == -1, "binoculars have no light");
+        Copy gun;
+        gun.set(Use{0x362C337Eu, false, 0}, 0);
+        gun.checked = 1000;
+        check(gun.due(1001), "a gun's is looked at every frame");
+        check(gun.gunLight(1) == 0, "its player's laser is off and the copy's was made lit: put out");
+        check(gun.gunLight(0) == -1 && gun.gunLight(-1) == -1, "dark, without one, or unread: left");
+        gun.set(Use{0x362C337Eu, true, 0}, 0);
+        check(gun.gunLight(0) == 1 && gun.gunLight(1) == -1, "lit with its player's");
+        Copy old;
+        old.set(Use{}, 0);
+        check(old.gunLight(1) == -1, "an older client says nothing of its gun: left as it is");
     }
     {
         Copy c;
@@ -196,6 +208,27 @@ int main() {
         q.on = true;
         q.step(0, 1, false);
         check(q.step(kPointLoadMs + 1, 1, false) == Pointing::GIVE_UP && !q.on, "a dictionary that never loads is given up");
+    }
+
+    {
+        // Carried weapons on a copy's body: the rifle just put away goes first, the one in hand never.
+        Body b;
+        check(!b.due(5000), "a copy never looked at: nothing to put");
+        b.holds(7, 0xA1, 0);
+        check(!b.due(999) && b.due(1000) && !b.due(1400) && b.due(1500), "looked at 1 s after its hand changed, then every 0.5 s");
+        check(b.order({0xA1, 0xB2}) == std::vector<uint32_t>{0xB2}, "the weapon in its hand is not put on its body");
+        b.holds(7, 0, 2000);
+        check(!b.due(2900) && b.due(3000), "putting it away starts over");
+        check((b.order({0x01, 0xA1, 0xB2}) == std::vector<uint32_t>{0xA1, 0x01, 0xB2}), "what it held last gets its place first");
+        check(b.mayTry(0xA1) && b.mayTry(0xA1) && b.mayTry(0xA1) && !b.mayTry(0xA1), "tried 3 times, then left");
+        check(b.mayTry(0xB2), "another one has its own tries");
+        b.holds(7, 0xB2, 4000);
+        check(b.mayTry(0xA1), "its hand changed: tried again");
+        b.holds(8, 0, 5000);
+        check(b.last == 0 && b.order({0xB2}).size() == 1, "a new copy held nothing before");
+        check(b.drawnDue(5000) && !b.drawnDue(5000 + kDrawnLookMs - 1) && b.drawnDue(5000 + kDrawnLookMs), "whether it is drawn: every 100 ms, with no wait");
+        for (int p : kBackPoints) check(objectPoint(p), "the back's points can hold an object");
+        check(objectPoint(9) && objectPoint(2) && !objectPoint(0) && !objectPoint(1) && !objectPoint(-1) && !objectPoint(14), "hands and points with no object are not the body");
     }
 
     printf("%s\n", fails ? "FAILED" : "all ok");

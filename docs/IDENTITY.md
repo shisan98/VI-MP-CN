@@ -49,13 +49,13 @@ All three are under the SIL Open Font License 1.1.
 
 ## The overlay
 
-ViceHook only draws rectangles, text in Segoe UI, and images. To use our own typeface and the slanted shapes,
+The overlay (`client/host/overlay.cpp`) only draws rectangles, text in Segoe UI, and images. To use our own typeface and the slanted shapes,
 `ui_kit.h` draws each string and each shape once with GDI+ into a small PNG (`%TEMP%\vimp-ui\<pid>`) and hands it to
-ViceHook as a texture. The fonts are embedded in `vimp.asi` (`ui_fonts.rc`), so installing it does not change.
+the overlay as a texture. The fonts are embedded in `vimp.dll` (`ui_fonts.rc`), so installing it does not change.
 
 - A new string is drawn the first time it appears (up to 24 per frame); for that frame it shows in Segoe UI.
-- ViceHook never frees textures. There is a cap of 6000 per session; past it, new strings show in Segoe UI. A long
-  chat would reach it: before building chat, ViceHook needs a `drawText` that takes a font, or a way to free
+- The overlay never frees textures. There is a cap of 6000 per session; past it, new strings show in Segoe UI. A long
+  chat would reach it: before building chat, it needs a `drawText` that takes a font, or a way to free
   textures.
 - `build\client\Release\ui_preview.exe <background.jpg> <out.png> [width height] [scene]` draws the same interface
   over an image, without the game (scene 0: everything; 1: connecting; 2: no answer; 3: refused).
@@ -67,7 +67,7 @@ ViceHook as a texture. The fonts are embedded in `vimp.asi` (`ui_fonts.rc`), so 
 `launcher/` is the whole window: a list with search, filters, favorites, server detail, direct connect, and keyboard
 control (arrows, Enter, Ctrl K). It does nothing on its own: it talks to the program that shows it.
 
-- The program calls `window.vimp.state({ profile, game, client, vicehook, servers })`, `window.vimp.server({ id, ... })`
+- The program calls `window.vimp.state({ profile, game, client, servers })`, `window.vimp.server({ id, ... })`
   when one changes, and `window.vimp.notice({ kind: 'ok'|'bad'|'info', text })` for a short notice. A server has:
   `id, name, addr, sub, mode, language, players, slots, ping (null: no answer), fav, recent, local, locked, photo,
   description, resources[], who[]`.

@@ -51,13 +51,13 @@ bool guardedTask(Entity p, int i, bool& out) {
 }
 bool guardedRead1(uint64_t hash, Entity p, int& out) {
     __try {
-        out = vh::invoke<int>(hash, p);
+        out = gta::invoke<int>(hash, p);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 bool guardedRead2(uint64_t hash, Entity p, int arg, int& out) {
     __try {
-        out = vh::invoke<int>(hash, p, arg);
+        out = gta::invoke<int>(hash, p, arg);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -65,31 +65,31 @@ bool guardedWeapon(Entity p, uint32_t& out) {
     __try {
         // This build's GET_CURRENT_PED_WEAPON takes (ped, out, int, BOOL), as currentWeapon() in vimp.cpp calls it.
         alignas(16) uint64_t h[4] = {0, 0, 0, 0};
-        if (!vh::invoke<BOOL>(0x465FE2ABC5781BB4ull, p, reinterpret_cast<Any>(h), 0, TRUE)) return false;
+        if (!gta::invoke<BOOL>(0x465FE2ABC5781BB4ull, p, reinterpret_cast<Any>(h), 0, TRUE)) return false;
         out = static_cast<uint32_t>(h[0]);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 bool guardedInCar(Entity p, bool& out) {
     __try {
-        out = PED::IS_PED_IN_ANY_VEHICLE(p, FALSE, FALSE, FALSE) != 0;
+        out = pedread::read(p, pedread::State::in_any_vehicle) != 0;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 bool guardedMeleeTarget(Entity p, bool& out) {
     __try {
-        Entity t = vh::invoke<Entity>(0xED6802C6E75C1611ull, p);  // GET_MELEE_TARGET_FOR_PED
+        Entity t = gta::invoke<Entity>(0xED6802C6E75C1611ull, p);  // GET_MELEE_TARGET_FOR_PED
         out = t.valid();
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
-// Names as rage.tools gives them, where ViceHook's differ (each handler read in the exe, 2026-12-18):
-// - 0x72CA8A3B6BECD283 (ViceHook: IS_PED_RUNNING_MELEE_TASK) is _IS_PED_RUNNING_BEHAVIOUR: bit 0 of byte +0x5A1 of
+// Names as rage.tools gives them, where the NativeDB's differ (each handler read in the exe, 2026-12-18):
+// - 0x72CA8A3B6BECD283 (NativeDB: IS_PED_RUNNING_MELEE_TASK) is _IS_PED_RUNNING_BEHAVIOUR: bit 0 of byte +0x5A1 of
 //   the ped's behaviour component, not only melee.
-// - 0x4A3A181499F79EF6 (ViceHook: IS_PED_DUCKING) is _IS_PED_EFFECT_ACTIVE: any value above 0 in a float array of
+// - 0x4A3A181499F79EF6 (NativeDB: IS_PED_DUCKING) is _IS_PED_EFFECT_ACTIVE: any value above 0 in a float array of
 //   the ped (+0x240), not a crouch (crouch.h).
-// - 0x294D59B6750719B8 (ViceHook: GET_PED_CROUCH_MOVEMENT) is not read here: rage.tools names it
+// - 0x294D59B6750719B8 (NativeDB: GET_PED_CROUCH_MOVEMENT) is not read here: rage.tools names it
 //   _GET_PED_CURRENT_FORMATION_INDEX, it takes the ped as its second argument and says nothing about an action.
 struct Flag { const char* name; const char* native; uint64_t hash; int args; };  // args 2: (ped, 0)
 const Flag kFlags[] = {
@@ -112,7 +112,7 @@ constexpr int kOffWeapon = kFlagCount, kOffTarget = kFlagCount + 1, kOffInCar = 
 double since(uint64_t now) { return (now - g.began) / 1000.0; }
 
 Ped pedOf(const Who& w) {
-    if (!w.id) return PLAYER::PLAYER_PED_ID();
+    if (!w.id) return pedread::local_ped();
     auto it = g_remotes.find(w.id);
     if (it == g_remotes.end() || !it->second.spawned || it->second.kind == ENTITY_VEHICLE) return Ped{};
     return it->second.ped;
@@ -223,7 +223,7 @@ void step(Ped me, uint64_t now) {
     Ped rp;
     if (g.hasRem) {
         rp = pedOf(g.rem);
-        if (!rp.valid() || !ENTITY::DOES_ENTITY_EXIST(rp)) {
+        if (!rp.valid() || !entity_view::exists(rp)) {
             logf("tasks: +%.3f s %s is gone; only ours from here", since(now), g.rem.label);
             g.hasRem = false;
         }
@@ -267,7 +267,7 @@ bool command(const std::string& line) {
 
 // The probe for s seconds; why: what started it (for the log); chat: whether the chat says so.
 void start(int s, const char* why, bool chat) {
-    Ped me = PLAYER::PLAYER_PED_ID();
+    Ped me = pedread::local_ped();
     if (!me.valid()) {
         logf("tasks: PLAYER_PED_ID invalid: nothing done");
         if (chat) kit::chatNote("tasks", "no ped of ours yet: nothing done", kit::kSun);
@@ -287,11 +287,11 @@ void start(int s, const char* why, bool chat) {
     g.sweeps = 0;
     g.hasRem = false;
     // The nearest remote player's copy (a person, not a car), kept for the whole window.
-    Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    Vector3 at = entity_view::coords(me, FALSE);
     float best = 1e9f;
     for (auto& [id, rm] : g_remotes) {
         if (!rm.spawned || rm.kind != ENTITY_PLAYER || !rm.ped.valid()) continue;
-        Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+        Vector3 c = entity_view::coords(rm.ped, FALSE);
         float d = std::sqrt((c.x - at.x) * (c.x - at.x) + (c.y - at.y) * (c.y - at.y) + (c.z - at.z) * (c.z - at.z));
         if (d < best) {
             best = d;

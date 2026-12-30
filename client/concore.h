@@ -39,6 +39,9 @@ inline Level levelOf(const std::string& s) {
     return INFO;
 }
 
+// Only explicit console output is visible by default. Everything written by the
+// client's file logger is opt-in, regardless of its text or guessed severity.
+enum class Source { Console, ClientLog };
 inline Level saidLevel(const std::string& s) {
     size_t i = 0;
     char colour = 0;
@@ -63,12 +66,24 @@ inline Level saidLevel(const std::string& s) {
     return colour == '1' ? ERR : colour == '3' ? WARN : INFO;
 }
 
-inline std::string withoutColours(const std::string& s) {
+// Where a colour starts in a line's shown text: `code` '0' to '9', FiveM's ^0 to ^9.
+struct Colour {
+    size_t at = 0;
+    char code = '7';
+};
+
+// The text without its ^0 to ^9, and where each one was.
+inline std::string takeColours(const std::string& s, std::vector<Colour>& colours) {
+    colours.clear();
     if (s.find('^') == std::string::npos) return s;
     std::string out;
     for (size_t i = 0; i < s.size(); ++i) {
-        if (s[i] == '^' && i + 1 < s.size() && s[i + 1] >= '0' && s[i + 1] <= '9') ++i;
-        else out += s[i];
+        if (s[i] == '^' && i + 1 < s.size() && s[i + 1] >= '0' && s[i + 1] <= '9') {
+            if (!colours.empty() && colours.back().at == out.size()) colours.pop_back();
+            colours.push_back({out.size(), s[++i]});
+        } else {
+            out += s[i];
+        }
     }
     return out;
 }
@@ -88,31 +103,50 @@ public:
 
     explicit Log(size_t max = 2000) : max_(max) {}
 
-    void push(const std::string& text, Level level, bool own = false) {
-        const std::time_t at = std::time(nullptr);
+    void push(const std::string& text, Level level, bool own = false, Source source = Source::Console) {
         std::lock_guard<std::mutex> lk(mu_);
-        lines_.push_back({next_++, text, level, own, at});
-        bytes_ += text.size();
-        while (lines_.size() > max_ || (bytes_ > kMaxBytes && lines_.size() > 1)) {
-            bytes_ -= lines_.front().text.size();
-            lines_.pop_front();
+        const Line line{next_++, text, level, own, std::time(nullptr)};
+        auto append = [&](auto& ring, size_t& bytes) {
+            ring.push_back(line);
+            bytes += text.size();
+            while (ring.size() > max_ || (bytes > kMaxBytes && ring.size() > 1)) {
+                bytes -= ring.front().text.size();
+                ring.pop_front();
+            }
+        };
+        append(lines_, bytes_);
+        if (source == Source::Console) {
+            append(normal_, normalBytes_);
         }
     }
     void push(const std::string& text) { push(text, levelOf(text)); }
+    void pushClientLog(const std::string& text) { push(text, levelOf(text), false, Source::ClientLog); }
 
-    std::vector<Line> since(uint64_t seq) const {
+    // Up to `n` lines that end `skip` lines before the newest, oldest first.
+    std::vector<Line> tail(size_t n, size_t skip = 0, bool includeClientLog = false) const {
         std::lock_guard<std::mutex> lk(mu_);
-        size_t from = lines_.size();
-        while (from > 0 && lines_[from - 1].seq > seq) --from;
-        return {lines_.begin() + static_cast<std::ptrdiff_t>(from), lines_.end()};
+        const auto& visible = includeClientLog ? lines_ : normal_;
+        std::vector<Line> out;
+        if (skip >= visible.size()) return out;
+        size_t end = visible.size() - skip, begin = end > n ? end - n : 0;
+        out.assign(visible.begin() + static_cast<std::ptrdiff_t>(begin), visible.begin() + static_cast<std::ptrdiff_t>(end));
+        return out;
     }
-    uint64_t first() const {
+    std::vector<Line> since(uint64_t seq, bool all = false) const {
         std::lock_guard<std::mutex> lk(mu_);
-        return lines_.empty() ? next_ : lines_.front().seq;
+        const auto& visible = all ? lines_ : normal_;
+        size_t from = visible.size();
+        while (from > 0 && visible[from - 1].seq > seq) --from;
+        return {visible.begin() + static_cast<std::ptrdiff_t>(from), visible.end()};
     }
-    size_t size() const {
+    uint64_t first(bool all = false) const {
         std::lock_guard<std::mutex> lk(mu_);
-        return lines_.size();
+        const auto& visible = all ? lines_ : normal_;
+        return visible.empty() ? next_ : visible.front().seq;
+    }
+    size_t size(bool includeClientLog = false) const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return includeClientLog ? lines_.size() : normal_.size();
     }
     // The newest line's number (0: none yet): the console scrolls to the end when it grows.
     uint64_t last() const {
@@ -122,13 +156,15 @@ public:
     void clear() {
         std::lock_guard<std::mutex> lk(mu_);
         lines_.clear();
+        normal_.clear();
         bytes_ = 0;
+        normalBytes_ = 0;
     }
 
 private:
     mutable std::mutex mu_;
-    std::deque<Line> lines_;
-    size_t max_, bytes_ = 0;
+    std::deque<Line> lines_, normal_;
+    size_t max_, bytes_ = 0, normalBytes_ = 0;
     uint64_t next_ = 1;
 };
 
@@ -167,6 +203,7 @@ inline size_t charAt(const std::string& s, size_t i, uint32_t& code) {
 struct TextRow {
     std::string text;
     bool more = false;
+    size_t at = 0;  // where it starts in the text it was cut from
     int node = -1;
     uint32_t depth = 0;
     size_t label = 0;
@@ -179,7 +216,7 @@ inline std::vector<TextRow> wrap(const std::string& s, float first, float rest, 
     size_t from = 0, space = std::string::npos, i = 0;
     float at = 0, atSpace = 0;
     bool more = false;
-    auto row = [&](size_t to) { out.push_back({s.substr(from, to - from), more}); };
+    auto row = [&](size_t to) { out.push_back({s.substr(from, to - from), more, from}); };
     while (i < s.size()) {
         uint32_t c = 0;
         const size_t n = charAt(s, i, c);
@@ -219,6 +256,7 @@ public:
         std::string low, stamp;
         std::vector<TextRow> rows;
         std::vector<Node> tree;
+        std::vector<Colour> colours;
         bool fits = true, read = false, open = false;
     };
     struct Shown {
@@ -226,16 +264,16 @@ public:
         size_t row;
     };
 
-    void sync(const Log& log) {
-        const uint64_t first = log.first();
+    void sync(const Log& log, bool all = false) {
+        const uint64_t first = log.first(all);
         while (!entries_.empty() && entries_.front().line.seq < first) entries_.pop_front();
-        for (Line& l : log.since(seen_)) {
+        for (Line& l : log.since(seen_, all)) {
             seen_ = l.seq;
             Entry e;
-            l.text = withoutColours(l.text);
             for (size_t t = l.text.find('\t'); t != std::string::npos; t = l.text.find('\t', t)) l.text.replace(t, 1, "    ");
             l.text.erase(std::remove(l.text.begin(), l.text.end(), '\r'), l.text.end());
             while (!l.text.empty() && l.text.back() == '\n') l.text.pop_back();
+            if (l.level != TYPED) l.text = takeColours(l.text, e.colours);  // what was typed is shown as typed
             e.low = lower(l.text);
             char b[16] = "";
             std::tm t{};
@@ -278,6 +316,26 @@ public:
         size_t n = 0;
         for (const Entry& e : entries_) n += e.fits;
         return n;
+    }
+
+    // The colour code at a row's byte `i`, 0 for none, and in `next` the byte where it may change. An object is shown
+    // shortened, so what follows its start in the line keeps the colour it had there.
+    static char colourAt(const Shown& s, size_t i, size_t& next) {
+        const Entry& e = *s.entry;
+        const TextRow& r = e.rows[s.row];
+        next = r.text.size();
+        if (r.node >= 0) return 0;
+        const size_t limit = e.tree.empty() ? std::string::npos : e.tree[0].at;
+        char code = 0;
+        for (const Colour& c : e.colours) {
+            if (c.at > limit) break;
+            if (c.at > r.at + i) {
+                next = std::min(next, c.at - r.at);
+                break;
+            }
+            code = c.code;
+        }
+        return code;
     }
 
     void scroll(int by) { scroll_ = std::max(0, scroll_ + by); }
@@ -479,10 +537,19 @@ inline const std::vector<Spec>& specs() {
         {"filter", "[errors | warnings] [text]", "only the lines with these words; alone: every line (Ctrl+F, Ctrl+E)", BUILTIN},
         {"resmon", "[0 | 1]", "what each resource takes: this game's, and the server's for its admins", BUILTIN},
         {"profiler", "record <frames> | nui [seconds] | view | help", "records script or in-frame NUI compositor performance", BUILTIN},
-        {"nui_devtools", "", "opens WebView2 DevTools for active resource pages (NUI)", BUILTIN},
+        {"nui_status", "", "shows local page-helper, registered-page and presentation counters (no capture)", BUILTIN},
+        {"nui_devtools", "", "opens Chromium DevTools for active resource pages (NUI)", BUILTIN},
         {"nui_gpu_diagnostics", "arm | status | off", "local one-shot device-loss diagnostics for the in-frame NUI compositor", BUILTIN},
+        {"console_log", "[0 | 1 | toggle]", "shows or hides the client log feed in F8; does not change vimp.log", BUILTIN},
+        {"open_log", "", "opens the local client log in the Windows text editor", BUILTIN},
+        {"nui_profile", "", "records or stops a 15-second native NUI timing trace", BUILTIN},
         {"settings", "", "the settings you can change here and their values", BUILTIN},
         {"cmdlist", "", "every command: the console's, the chat's, the resources' and the server's", BUILTIN},
+        {"connect", "<address[:port]>", "restarts the game on that server (port 7788 if none is given)", BUILTIN},
+        {"disconnect", "", "leaves the server and stays in the game", BUILTIN},
+        {"bind", "[<mapper> <key> <command>]", "runs a command with a key: bind keyboard F3 \"me waves\"; alone: the binds", BUILTIN},
+        {"unbind", "<mapper> <key>", "takes away what bind gave a key", BUILTIN},
+        {"exec", "<file.cfg>", "runs the commands of a file of the vimp-console folder", BUILTIN},
         {"say", "<text>", "a chat line, or a server command with /", BUILTIN},
         {"quit", "", "closes the game", BUILTIN},
         {"ents", "", "the remote players and cars, and marks over them", TEST},

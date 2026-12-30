@@ -48,15 +48,20 @@
 #sets gametype "Survival"
 
 # ---------------------------------------------------------------- Gameplay
-# World on each client: empty (default, players only + empty map sphere) or local (the game's own NPCs/traffic).
-#set vimp_world_mode "empty"
+# The game's own people (NPCs) and traffic (moving and parked cars, trains). How many: 0 is none, 100 the game's usual
+# number. Default: 0 with vimp_worldsync off, 50 with it on.
+#set vimp_npc_dense 100
+#set vimp_traffic_dense 100
+# Whether the players share them: on, everyone sees the same ones; off, each player has their own, which the others do
+# not see (a car of your traffic can hit you and nobody else sees it). Default: off.
+#set vimp_worldsync "on"
 # Who may hurt whom: on, opt-in, teams or off. Default: on.
 #   on = everyone can shoot everyone; opt-in = only players who typed /pvp;
 #   teams = /team N groups players and friendly fire is off; off = nobody gets hurt.
 # Players change it with /passive, /pvp, /pvp status (and /team N).
 #set vimp_pvp "on"
 # Whether a player may pull another player out of a car seat and take it (as in the game): on or off.
-# Off: that seat is refused, and the player is sent to a free seat. Default: on.
+# Off: that seat is refused, and the player is sent to a free seat. A dead player's seat can always be taken. Default: on.
 #set vimp_jacking "on"
 # Weapons dropped by players lie on the ground for everyone and the first to pick one up gets it: on or off.
 # Default: on.
@@ -76,17 +81,13 @@
 #set vimp_server_log_dir "server-logs"
 #set vimp_server_log_total_mb 500
 
-# The game's own people (NPCs), traffic and parked cars are not shared for now: each game deletes its own, so every
-# player sees players and their cars only. vimp_npc_sync, vimp_traffic_sync and vimp_parked_sync are ignored, and so
-# are vimp_npc_handover, vimp_npc_in_vehicles and vimp_traffic_handover (handing them over to another player is not
-# available for now).
-# Hits on a shared person's copy go to its owner, whose game hurts it (on by default; off: copies are invincible).
+# Hits on a shared person's copy (vimp_worldsync) go to its owner, whose game hurts it (on by default; off: copies are invincible).
 #set vimp_npc_damage "on"
 # Minutes a vehicle no one drives stays in everyone's game, kept by the server (left parked, or its owner left).
 # 0: until the server stops (256 at most). Default: 30.
 #set vimp_vehicle_keep 30
-# The world's clock and weather, the same in every game (on by default; off: each game keeps its own, as before; a
-# player can say no with world_sync=0). A resource that sets them (vimp-timeweather, a trainer) wins in the
+# The world's clock and weather, the same in every game (on by default; off: each game keeps its own, as before).
+# A player cannot turn it off. A resource that sets them (vimp-timeweather, a trainer) wins in the
 # games while it does. Each of these may also change while the server runs (SetConvar).
 # vimp_time: the time of day at the start (HH:MM), real (the server's clock plus vimp_time_utc_offset hours), or off
 #   (no clock: each game keeps its own). For a fixed clock, vimp_time_scale is real ms per game minute:
@@ -105,17 +106,19 @@
 #set vimp_weather_cycle 30
 #set vimp_weather_random "on"
 #set vimp_weather_blend 30
-# The game's full map for every player (game 1.0.2.1 only). vimp_big_map_key: the key that opens and closes it,
-#   also in freeroam with no save, where the pause menu has no map tab (a key a player set in vimp.ini stays theirs).
-#   vimp_map_reveal: on lifts the fog over the whole map, off keeps it for everyone; not set, each player's own
-#   map_reveal in vimp.ini decides. Not tried in a game yet.
-#set vimp_big_map_key "M"
-#set vimp_map_reveal "on"
+# The game's full map (game 1.0.2.1 only). vimp_big_map_key: the key that opens and closes it (M when not set; none
+#   leaves M to your resources; a player's own other key stays theirs). vimp_map_reveal: the fog over the map is
+#   lifted in a new game when not set; on lifts it for everyone, also over a player's own save; off keeps it.
+#set vimp_big_map_key "K"
+#set vimp_map_reveal "off"
 # Where freeroam players start: x,y,z or x,y,z,heading. Without it, where the game puts them (a new game: its
 # prologue's place). A beach in Vice City:
 set vimp_spawn "-2283.9,-5936.5,2.9,0"
 # Metres within which players see each other. 50 to 1000. Default: 300.
 #set vimp_range 300
+# Metres within which a plane or a helicopter with a pilot is seen and heard, with everyone in it, its missiles and their
+# explosions. 50 to 2400, and never less than vimp_range. Default: 1500.
+#set vimp_aircraft_range 1500
 # Streamed game files (a resource's stream/ folder, docs/MAPS.md): the largest file and the largest total a
 # server may publish, in MB. Defaults: 64 and 2048.
 #set vimp_stream_max_file_mb 64
@@ -133,10 +136,6 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 # Players send their pose 30 times a second, fixed since 0.3.3. Only older clients read vimp_pose_hz (default 20);
 # set it to 30 so they match.
 #setr vimp_pose_hz 30
-# How the players' copies follow them, for the players of this server (replicated: setr), in place of their vimp.ini
-# (ahead_cap; see client/vimp.ini.example). Default: 1. Unset: each player's vimp.ini. Clients before this version
-# ignore it.
-#setr vimp_ahead_cap 1
 # VI:MP's own interface, for the players of this server (replicated: setr), whatever their vimp.ini says. For a
 # server with an interface of its own (a chat page, its own name tags, a HUD). off: that part is not drawn.
 #   vimp_builtin_ui   all of the parts below
@@ -167,7 +166,12 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 #set vimp_server_keys 1
 # Game files: the server always checks the program files of its players' games (VI:MP's own files against the
 # release the player has; no other .asi/.dll/.exe in the game's mods folder; no unsigned DLL loaded from outside
-# the game's folder) and puts out a player who fails (docs/HOSTING.md, "Modified games"). These two lists tune it.
+# the game's folder), docs/HOSTING.md, "Modified games". A player who fails (a trainer, a changed client) is put out
+# with a text that names the files. true: mods are allowed; the player stays, and the server's log names the files.
+# The launcher asks for this before the game starts, and sets aside the mods that are not allowed.
+# Default: false.
+#set vimp_allow_mods true
+# These two lists tune the check.
 # Entries are SHA-256 hashes (64 hex digits) or file names, apart by spaces. Default: both empty.
 # Files taken besides VI:MP's own (a menu your server allows; your own build of vimp.asi):
 #set vimp_allowed_files ""
@@ -184,7 +188,7 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 # Phase 0 — Network transport, quantization, priority budget and anti-spoofing. Batching, adaptive retransmit,
 # quantized poses, the priority scheduler and the session token are always on (each is negotiated with the player's
 # game, so older games are served as before). What can be tuned:
-#set vimp_net_budget_kbps 512
+#set vimp_net_budget_kbps 512   # 2048 when not set and vimp_worldsync is on
 #set vimp_max_dgram_bytes 1200
 #set vimp_delay_max_ms 700
 # Remote cars are drawn where their driver is now, carried past their newest pose by at most vimp_car_predict_ms
@@ -200,9 +204,11 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 #set vimp_npc_outfit_ref 1
 #set vimp_player_outfit_ref 0   # players' copies are dressed from their outfit asset by default (1); 0: from the items, 2: both
 #
-# Shared traffic and parked cars are off for now (see above); their limits, for when they come back:
-#set vimp_traffic_max 12
-#set vimp_parked_max 16
+# With vimp_worldsync on: the most people, moving cars and parked cars one player shares, and from how far (metres).
+# Not set, they follow vimp_npc_dense and vimp_traffic_dense: at 100 these numbers, at 50 half of them.
+#set vimp_npc_max 255
+#set vimp_traffic_max 64
+#set vimp_parked_max 160
 #set vimp_traffic_radius 150
 #
 # Phase 6 — Live F4 diagnostic scoreboard (logs RTT, remotes, vehicles, NPCs, traffic, objects, crime):
@@ -214,7 +220,10 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 # 1 restarts a started resource when its files change. For development; leave off in production.
 #set vimp_autoreload 0
 # Seconds a resource's playerConnecting handler has to let a player in (deferrals). Default: 120.
+# A player filling in a form (presentCard) has at least 300.
 #set vimp_deferral_timeout 120
+# Default wait in milliseconds for Lua callback replies. Use setr for both server and clients.
+#setr vimp_callback_timeout_ms 5000
 
 # Resources to start, in this order. Each is a folder in the resources folder with an fxmanifest.lua.
 # "[category]" folders may group them. `stop <name>` here removes one from the list.
@@ -285,6 +294,12 @@ ensure admin
 # casual copying of the pages. Default: on. Clients before this version ignore it.
 #setr vimp_nui_devtools off
 #add_ace group.admin vimp.nui_devtools allow
+# The game client's test tools: the native console (the key left of 1, which calls any native: make a car, move the
+# player...), its vimp-natives.run file, the F8 console's test commands and the debug marks over other players. Not
+# set: only for a game on this same PC. on: for every player; off: nobody. vimp.dev_tools allows one group whatever
+# this says, from their next join. A tunnel (playit.gg, frp) makes players look local to the server: with one, set off.
+#set vimp_dev_tools off
+#add_ace group.admin vimp.dev_tools allow
 
 # ---------------------------------------------------------------- Server console (not cfg lines)
 # start/stop/restart/ensure <resource>, refresh, say <text>, kick <id|uid:n> [reason],

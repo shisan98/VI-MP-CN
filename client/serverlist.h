@@ -63,10 +63,10 @@ inline std::string title(const Server& s) { return s.online && !s.name.empty() ?
 
 // The value on the right of the row.
 inline std::string value(const Server& s) {
-    if (!s.online) return "offline";
+    if (!s.online) return "离线";
     std::string v = std::to_string(s.players) + "/" + std::to_string(s.max) + " · " + std::to_string(s.ping) + " ms";
-    if (s.locked) v += " · password";
-    if (!s.same) v += " · other version";
+    if (s.locked) v += " · 需密码";
+    if (!s.same) v += " · 版本不同";
     return v;
 }
 
@@ -107,10 +107,19 @@ inline std::wstring quoteArg(const std::wstring& a) {
 
 // `"<vimp.exe>" play "<addr>" --larp "<the layer's program>" --after-pid <pid>`: the game closes itself, and this
 // vimp.exe starts it again on that server (cli/src/main.rs, cmd_play).
-inline std::wstring playCommand(const std::wstring& vimpExe, const std::wstring& addr, const std::wstring& layerExe, uint32_t pid) {
+// `as`: what the launcher's page adds (launcherpage.h), as Connect in its window does.
+struct PlayAs {
+    std::wstring name, password;  // empty: not given
+    bool known = false;           // the server was played on before
+};
+inline std::wstring playCommand(const std::wstring& vimpExe, const std::wstring& addr, const std::wstring& layerExe, uint32_t pid,
+                                const PlayAs& as = {}) {
     std::wstring c = quoteArg(vimpExe) + L" play " + quoteArg(addr);
     if (!layerExe.empty()) c += L" --larp " + quoteArg(layerExe);
     c += L" --after-pid " + std::to_wstring(pid);
+    if (!as.name.empty()) c += L" --name " + quoteArg(as.name);
+    if (!as.password.empty()) c += L" --password " + quoteArg(as.password);
+    if (as.known) c += L" --known-server";
     return c;
 }
 

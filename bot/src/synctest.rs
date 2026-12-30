@@ -35,7 +35,10 @@
 //!   stopturn runs, stops in place, turns around, and strafes
 //!   injured  alternates normal and injured walking motion
 //!   engine   toggles the parked car's engine state
-//!   doors    opens and closes each of the six door/hood/trunk slots separately
+//!   doors    opens and closes each of the six door/hood/trunk slots separately, until a player opens or shuts one on
+//!            their copy of its car (KIND_VEH_DOORS): then it stays as they left it. With --open-doors it opens and shuts
+//!            the trunk of each player's car within 12 m of it
+//!   burnout  spins its parked car's wheels against the brake for 8 s, then rests 4 s
 //!   lights   cycles lights off, low beams and high beams
 //!   vehhealth stages body/engine health, then repairs
 //!   detach   detaches one door, then repairs it (not deformation or bumpers)
@@ -53,6 +56,8 @@
 //!            down with each one it is told of, it dies, and stands up again after 4 s
 //!   brawl, rival  a fist fight at arm's length with moves and hits both ways, then brawl draws a knife
 //!   grab, held    grab takes hold of held, drags them back 3 m and throws them to the ground
+//!   carry, carried  carry walks down its lane and back with carried on it: a script attached carried to it
+//!            (`AttachEntityToEntity`), then carried is let go and walks back to its own lane
 //!   throw    throws a grenade down its lane; it goes off where it landed 1.5 s later
 //!   fall     is put 6 m up and falls (a teleport, then the falling motion)
 //!   ragdoll  runs, is knocked down and slides, gets up and walks back
@@ -64,6 +69,11 @@
 //!   driveby, gunner  laps in one car: driveby drives and shoots out of its window, gunner sits beside and shoots too
 //!            (driveby can be alone; gunner needs it)
 //!   jumpout  gets in, drives off, jumps out at speed and rolls, then walks to its car and brings it back
+//!   emote    stands facing the player and plays animations as a resource does with TaskPlayAnim, each for its length,
+//!            the last one three times over: points, greets, cheers, dances
+//!   pose     the same with animations that last until they are stopped, 7 s each: dances, sits on the ground, leans,
+//!            looks at a phone, puts its hands up, does push-ups. The two lanes at once are two players at once
+//!   wave     greets again and again with its upper body only while it walks down its lane and back
 //!
 //! `synctest:go` [player, x, y, z, heading (degrees), length, gap, alone] places the lanes in front of a player
 //! standing at x, y, z facing that way and starts them over (`alone` 1: a place for this lane only, straight ahead); `synctest:stop` stops every bot where it is. All of it is what a
@@ -74,9 +84,9 @@
 
 use vimp_proto::client::Client;
 use vimp_proto::{
-    explosion, projectile, EVENT_EXPLOSION, EVENT_PROJECTILE, MOTION_DEAD,
-    appearance, controls, health, melee, motion, shot, shot_group, vehicle, weapon, Pose, ENTITY_VEHICLE, EVENT_ENTER_VEHICLE,
-    EVENT_JUMP, EVENT_LEAVE_VEHICLE, EVENT_MELEE, EVENT_RELOAD, EVENT_SHOOT, EVENT_TELEPORT, F_DUCK, F_JUMP, F_VEHICLE,
+    activity, emote, emote_how, held_by, NODE_HELD, explosion, projectile, EmoteHow, EVENT_EXPLOSION, EVENT_PROJECTILE, MOTION_DEAD, NODE_ACTIVITY, NODE_EMOTE,
+    appearance, controls, health, melee, speech, motion, shot, shot_group, vehicle, weapon, Pose, ENTITY_PED, ENTITY_VEHICLE, EVENT_ENTER_VEHICLE,
+    EVENT_JUMP, EVENT_LEAVE_VEHICLE, EVENT_MELEE, EVENT_RELOAD, EVENT_SHOOT, EVENT_SPEECH, EVENT_TELEPORT, F_DUCK, F_JUMP, F_VEHICLE,
     MB_DUCK, MB_ENTERING, MB_INJURED, MB_LEAVING, MOTION_IDLE, MOTION_JUMP, MOTION_RUN, MOTION_SPRINT, MOTION_VEHICLE, MOTION_WALK,
     blob, NODE_APPEARANCE, NODE_CONTROLS, NODE_HEALTH, NODE_PLATE,
     NODE_IDENTITY, NODE_LOADOUT, NODE_MOTION, NODE_VEHICLE, NODE_VEHSTATE, NODE_WEAPON,
@@ -109,6 +119,7 @@ pub enum Kind {
     Injured,
     Engine,
     Doors,
+    Burnout,
     Lights,
     VehHealth,
     Detach,
@@ -135,6 +146,12 @@ pub enum Kind {
     Drift,
     DriveBy,
     JumpOut,
+    Emote,
+    Wave,
+    Pose,
+    Hands,
+    Carry,
+    Carried,
 }
 
 /// Left to right, as the player sees them.
@@ -156,16 +173,17 @@ pub const LANES: [Kind; 15] = [
     Kind::Ambulance,
 ];
 
-const OPTIONAL_LANES: [Kind; 14] = [
+const OPTIONAL_LANES: [Kind; 15] = [
     Kind::Reload, Kind::Teleport, Kind::Turn, Kind::Gait, Kind::StopTurn, Kind::Injured, Kind::Engine,
-    Kind::Doors, Kind::Lights, Kind::VehHealth, Kind::Detach, Kind::TyreWindow, Kind::Dirt, Kind::Park,
+    Kind::Doors, Kind::Lights, Kind::VehHealth, Kind::Detach, Kind::TyreWindow, Kind::Dirt, Kind::Park, Kind::Burnout,
 ];
 
 /// The lanes that follow a script (stunts.rs), optional too. Pairs stand side by side.
-pub const STUNTS: [Kind; 20] = [
+pub const STUNTS: [Kind; 26] = [
     Kind::CrouchShoot, Kind::StrafeShoot, Kind::Swap, Kind::Duel, Kind::Victim, Kind::Brawl, Kind::Rival, Kind::Grab,
     Kind::Held, Kind::Throw, Kind::Fall, Kind::Ragdoll, Kind::Climb, Kind::Cover, Kind::Swim, Kind::Chute, Kind::Gunner,
-    Kind::Drift, Kind::DriveBy, Kind::JumpOut,
+    Kind::Drift, Kind::DriveBy, Kind::JumpOut, Kind::Emote, Kind::Pose, Kind::Wave, Kind::Hands,
+    Kind::Carry, Kind::Carried,
 ];
 
 /// Canonical left-to-right order; optional foot lanes go before all vehicle lanes.
@@ -182,6 +200,11 @@ pub fn suite_lanes() -> impl Iterator<Item = Kind> {
 }
 
 pub fn select_lanes(text: &str) -> Result<Vec<Kind>, String> {
+    select_lanes_for(text, false)
+}
+
+/// `partner_given`: the fighting lanes are told who to fight (--fights), so they need no partner lane.
+pub fn select_lanes_for(text: &str, partner_given: bool) -> Result<Vec<Kind>, String> {
     let mut requested = Vec::new();
     for name in text.split(',').map(str::trim) {
         let lane = available_lanes().find(|lane| lane.name() == name)
@@ -192,7 +215,7 @@ pub fn select_lanes(text: &str) -> Result<Vec<Kind>, String> {
         requested.push(lane);
     }
     for (lane, partner) in requested.iter().filter_map(|lane| Some((*lane, lane.partner()?))) {
-        if !requested.contains(&partner) {
+        if !partner_given && !requested.contains(&partner) {
             let (a, b) = (lane.name(), partner.name());
             return Err(format!("the {a} lane needs its {b} partner; select both {a} and {b}"));
         }
@@ -226,6 +249,7 @@ impl Kind {
             Kind::Injured => "injured",
             Kind::Engine => "engine",
             Kind::Doors => "doors",
+            Kind::Burnout => "burnout",
             Kind::Lights => "lights",
             Kind::VehHealth => "vehhealth",
             Kind::Detach => "detach",
@@ -252,6 +276,12 @@ impl Kind {
             Kind::Drift => "drift",
             Kind::DriveBy => "driveby",
             Kind::JumpOut => "jumpout",
+            Kind::Emote => "emote",
+            Kind::Pose => "pose",
+            Kind::Wave => "wave",
+            Kind::Hands => "hands",
+            Kind::Carry => "carry",
+            Kind::Carried => "carried",
         }
     }
     pub fn has_car(self) -> bool {
@@ -272,6 +302,8 @@ impl Kind {
             Kind::Rival => Some(Kind::Brawl),
             Kind::Grab => Some(Kind::Held),
             Kind::Held => Some(Kind::Grab),
+            Kind::Carry => Some(Kind::Carried),
+            Kind::Carried => Some(Kind::Carry),
             Kind::Gunner => Some(Kind::DriveBy),
             _ => None,
         }
@@ -287,7 +319,7 @@ impl Kind {
     fn vehicle_stimulus(self) -> bool {
         matches!(self,
             Kind::Hazards | Kind::Ambulance | Kind::Engine | Kind::Doors | Kind::Lights | Kind::VehHealth |
-            Kind::Detach | Kind::TyreWindow | Kind::Dirt)
+            Kind::Detach | Kind::TyreWindow | Kind::Dirt | Kind::Burnout)
     }
     /// It stays on its spot at the near end.
     fn stands(self) -> bool {
@@ -345,6 +377,8 @@ const TURN_MS: u64 = 700;
 const JUMP_MS: u64 = 700;
 const JUMP_HEIGHT: f32 = 0.55;
 const JUMP_EVERY_MS: u64 = 3_000;
+/// The line a player's ped says at a standing jump (joaat of JUMP, as a game reads it).
+pub const JUMP_LINE: u32 = 0x2E90_C5D5;
 const RUNJUMP_EVERY_MS: u64 = 2_500;
 /// runjump: its first jump this long after it sets off (it is at its running speed by then).
 const RUNJUMP_FIRST_MS: u64 = 1_200;
@@ -476,11 +510,12 @@ fn steer_at(t: u64) -> f32 {
 }
 
 /// ambulance: the model key of `ambulance` (the low 64 bits of MurmurHash3 x64_128 of the name, as every model key;
-/// ViceHook's spawn list has the same).
+/// the native console's spawn list has the same).
 const AMBULANCE: u64 = 0x3B06_70BE_A710_2573;
 /// ambulance: one round (ms).
 const SIREN_ROUND_MS: u64 = 18_000;
 // VEHSTATE (docs/PROTOCOL.md, client/vehstate.h): flags, and flags2 after the 11 bytes.
+const VS_BURNOUT: u8 = 1;
 const VS_LIGHTS: u8 = 2;
 const VS_HIGH_BEAMS: u8 = 4;
 const VS_SIREN: u8 = 8;
@@ -491,6 +526,10 @@ const VS2_HORN: u8 = 2;
 const VS2_ENGINE_ON: u8 = 4;
 const VS2_SIREN_AUDIO: u8 = 8;
 const VS2_BODY_KNOWN: u8 = 64;
+/// VS2_ENGINE_ON is what the game says of the engine (flags3).
+const VS3_ENGINE_KNOWN: u8 = 4;
+/// The mud follows, as the dirt in 0..15.
+const VS3_MUD_KNOWN: u8 = 128;
 const VEHSTAGE_MS: u64 = 4_000;
 const PARTS_INTACT: [u8; 6] = [0, 0, 0, 0, 250, 250];
 
@@ -502,6 +541,10 @@ struct VehicleStimulus {
     flags: u8,
     flags2: u8,
     dirt: Option<u8>,
+    flags3: u8,
+    mud: u8,
+    /// The lights of a plane or a helicopter for flying (client/vehstate.h, kFlightLow and kFlightNear). 0: not sent.
+    flight: u8,
     label: Option<&'static str>,
 }
 
@@ -514,16 +557,22 @@ impl VehicleStimulus {
             node.push(flags2);
         }
         if let Some(dirt) = self.dirt {
-            // The body extension follows flags2 when no radio or paint payload is present; flags3=0
-            // leaves the roof up and does not light the car on fire.
-            node.extend_from_slice(&[dirt, 0]);
+            // The body extension follows flags2 when no radio or paint payload is present; flags3 without its first
+            // two bits leaves the roof up and does not light the car on fire.
+            node.extend_from_slice(&[dirt, self.flags3]);
+            if self.flags3 & VS3_MUD_KNOWN != 0 {
+                node.push(self.mud);
+            }
+            if self.flight != 0 {
+                node.push(self.flight);
+            }
         }
         node
     }
 }
 
 fn vehicle_stimulus_at(kind: Kind, elapsed: u64, running: bool) -> VehicleStimulus {
-    let mut v = VehicleStimulus { parts: PARTS_INTACT, flags: 0, flags2: VS2_ENGINE_ON, dirt: None, label: None };
+    let mut v = VehicleStimulus { parts: PARTS_INTACT, flags: 0, flags2: VS2_ENGINE_ON, dirt: None, flags3: 0, mud: 0, flight: 0, label: None };
     let phase = if running { elapsed / VEHSTAGE_MS } else { 0 };
     v.label = Some(match kind {
         Kind::Doors => {
@@ -539,12 +588,18 @@ fn vehicle_stimulus_at(kind: Kind, elapsed: u64, running: bool) -> VehicleStimul
                  "door slot 4 open", "door slot 5 open"][slot as usize]
             }
         }
+        Kind::Burnout => match phase % 3 {
+            0 => "wheels still",
+            _ => { v.flags = VS_BURNOUT; "burnout" }
+        },
         Kind::Lights => {
             v.flags = VS_LIGHTS_KNOWN;
+            // An aircraft's lights for flying go with them: this car shows none of those, and has to carry them unharmed.
+            (v.dirt, v.flags3) = (Some(0), VS3_ENGINE_KNOWN);
             match phase % 3 {
                 0 => "headlights off",
-                1 => { v.flags |= VS_LIGHTS; "low beams" }
-                _ => { v.flags |= VS_LIGHTS | VS_HIGH_BEAMS; "high beams" }
+                1 => { v.flags |= VS_LIGHTS; v.flight = 1; "low beams" }
+                _ => { v.flags |= VS_LIGHTS | VS_HIGH_BEAMS; v.flight = 3; "high beams" }
             }
         }
         Kind::VehHealth => match phase % 4 {
@@ -566,12 +621,13 @@ fn vehicle_stimulus_at(kind: Kind, elapsed: u64, running: bool) -> VehicleStimul
             _ => { v.parts[2] = 1; v.parts[3] = 1; "tyre slot 0 burst and window slot 0 gone" }
         },
         Kind::Dirt => match phase % 4 {
-            0 | 3 => { v.dirt = Some(0); "dirt 0/15" }
-            1 => { v.dirt = Some(7); "dirt 7/15" }
-            _ => { v.dirt = Some(15); "dirt 15/15" }
+            0 | 3 => { (v.dirt, v.flags3, v.mud) = (Some(0), VS3_MUD_KNOWN, 0); "dirt and mud 0/15" }
+            1 => { (v.dirt, v.flags3, v.mud) = (Some(7), VS3_MUD_KNOWN, 5); "dirt 7/15, mud 5/15" }
+            _ => { (v.dirt, v.flags3, v.mud) = (Some(15), VS3_MUD_KNOWN, 15); "dirt and mud 15/15" }
         },
         Kind::Engine => {
             (v.flags, v.flags2) = engine_at(if running { elapsed } else { 0 });
+            (v.dirt, v.flags3) = (Some(0), VS3_ENGINE_KNOWN);
             if v.flags2 & VS2_ENGINE_ON != 0 { "engine on" } else { "engine off" }
         }
         Kind::Ambulance => {
@@ -953,9 +1009,18 @@ pub struct Lane {
     /// The server answered HELLO_VEH_HITS (only the `car` lane asks, after HELLO_VEHICLES): it is told what players break
     /// on their copies of its car, and with --hit-cars it breaks windows and tyres on players' cars near it.
     pub veh_hits_ready: bool,
+    /// The server answered HELLO_VEH_DOORS (only the `doors` lane asks).
+    pub veh_doors_ready: bool,
+    /// Its car's doors since a player moved one (KIND_VEH_DOORS).
+    doors_held: Option<u8>,
+    open_doors_at: u64,
+    trunk_open: bool,
     /// Windows and tyres players broke on its car (KIND_VEH_HIT): its VEHSTATE says them until the car goes.
     hits: (u8, u8),
+    engine_lost: u8,
     hit_cars_at: u64,
+    hit_people_at: u64,
+    hit_person: u16,
     hit_count: u32,
     dent_revision: u32,
     /// When it last sent its dents, and whether the server sent them back (accepted).
@@ -1071,8 +1136,15 @@ impl Lane {
             dent: None,
             dent_sent: false,
             veh_hits_ready: false,
+            veh_doors_ready: false,
+            doors_held: None,
+            open_doors_at: 0,
+            trunk_open: false,
             hits: (0, 0),
+            engine_lost: 0,
             hit_cars_at: 0,
+            hit_people_at: 0,
+            hit_person: 0,
             hit_count: 0,
             dent_revision: 0,
             dent_at: 0,
@@ -1157,18 +1229,67 @@ impl Lane {
     /// C12: a KIND_VEH_HIT for its car (a player broke these on their copy): broken on its own, as a player's game does
     /// (SMASH_VEHICLE_WINDOW, SET_VEHICLE_TYRE_BURST), so its VEHSTATE takes them to everyone.
     pub fn on_veh_hit(&mut self, cl: &mut Client, body: &[u8]) {
-        let Some((net, windows, tyres)) = blob::read_veh_hit(body) else { return };
+        let Some((net, blob::VehHit { windows, tyres, engine, .. })) = blob::read_veh_hit(body) else { return };
         if Some(net) != self.car.net {
             self.say(&format!("hit: vehicle {net} is not its car"));
             return;
         }
         self.hits = (self.hits.0 | windows, self.hits.1 | tyres);
+        self.engine_lost = self.engine_lost.saturating_add(engine).min(250);
         let mut parts = PARTS_INTACT;
         parts[3] = self.hits.0;
         parts[2] = self.hits.1;
-        let state = VehicleStimulus { parts, flags: 0, flags2: VS2_ENGINE_ON, dirt: None, label: None };
+        parts[5] = 250 - self.engine_lost;
+        let state = VehicleStimulus { parts, flags: 0, flags2: VS2_ENGINE_ON, dirt: None, flags3: 0, mud: 0, flight: 0, label: None };
         cl.set_node(net, NODE_VEHSTATE, state.encode());
-        self.say(&format!("hit: a player broke windows 0x{windows:02X} tyres 0x{tyres:02X} on its car: its VEHSTATE says windows 0x{:02X} tyres 0x{:02X}", self.hits.0, self.hits.1));
+        self.say(&format!("hit: a player broke windows 0x{windows:02X} tyres 0x{tyres:02X} engine -{engine} on its car: its VEHSTATE says windows 0x{:02X} tyres 0x{:02X} engine {}", self.hits.0, self.hits.1, parts[5]));
+    }
+
+    pub fn has_doors(&self) -> bool {
+        self.kind == Kind::Doors
+    }
+
+    /// D2: a KIND_VEH_DOORS for its car (a player opened or shut these on their copy): moved on its own, as a player's
+    /// game does, so its VEHSTATE takes them to everyone.
+    pub fn on_veh_doors(&mut self, body: &[u8]) {
+        let Some((net, moved, open)) = blob::read_veh_doors(body) else { return };
+        if Some(net) != self.car.net {
+            self.say(&format!("doors: vehicle {net} is not its car"));
+            return;
+        }
+        let was = self.doors_held.unwrap_or_else(|| self.vehstate_sent.map_or(0, |s| s.parts[0]));
+        let doors = (was & !moved) | (open & moved);
+        self.doors_held = Some(doors);
+        self.say(&format!("doors: a player moved 0x{moved:02X} on its car, open 0x{open:02X}: its VEHSTATE says 0x{doors:02X}"));
+    }
+
+    /// D2, with --open-doors: every 6 s it opens (or shuts) the trunk of each player's car within 12 m, told to the
+    /// server as a player's game tells a door it moved on a copy (KIND_VEH_DOORS): the owner's game moves it.
+    pub fn open_doors(&mut self, cl: &mut Client, now: u64) {
+        const TRUNK: u8 = 1 << 5;
+        if !self.veh_doors_ready || !self.has_doors() || self.field.is_none() || now.saturating_sub(self.open_doors_at) < 6000 {
+            return;
+        }
+        self.open_doors_at = now;
+        self.trunk_open = !self.trunk_open;
+        for (net, owner) in self.players_cars(cl, 12.0) {
+            cl.send_blob(blob::KIND_VEH_DOORS, &blob::veh_doors(net, TRUNK, if self.trunk_open { TRUNK } else { 0 }));
+            self.say(&format!("open-doors: vehicle {net} (owner {owner}): trunk {}", if self.trunk_open { "open" } else { "shut" }));
+        }
+    }
+
+    /// The vehicles others own within `reach` metres of its car: (net, owner).
+    fn players_cars(&self, cl: &Client, reach: f32) -> Vec<(u16, u16)> {
+        let at = self.car_pos();
+        cl.remotes
+            .iter()
+            .filter(|(net, r)| r.kind == ENTITY_VEHICLE && r.owner != 0 && Some(**net) != self.car.net)
+            .filter_map(|(net, r)| {
+                let (_, p) = r.timeline.nth(r.timeline.len().checked_sub(1)?)?;
+                let d2 = (p.pos[0] - at[0]).powi(2) + (p.pos[1] - at[1]).powi(2) + (p.pos[2] - at[2]).powi(2);
+                (d2 <= reach * reach).then_some((*net, r.owner))
+            })
+            .collect()
     }
 
     /// C12, with --hit-cars: every 6 s, a window (and every other time a tyre) of each player's car within 60 m of its
@@ -1178,24 +1299,46 @@ impl Lane {
             return;
         }
         self.hit_cars_at = now;
-        let at = self.car_pos();
-        let near: Vec<(u16, u16)> = cl
-            .remotes
-            .iter()
-            .filter(|(net, r)| r.kind == ENTITY_VEHICLE && r.owner != 0 && Some(**net) != self.car.net)
-            .filter_map(|(net, r)| {
-                let (_, p) = r.timeline.nth(r.timeline.len().checked_sub(1)?)?;
-                let d2 = (p.pos[0] - at[0]).powi(2) + (p.pos[1] - at[1]).powi(2) + (p.pos[2] - at[2]).powi(2);
-                (d2 <= 60.0 * 60.0).then_some((*net, r.owner))
-            })
-            .collect();
-        for (net, owner) in near {
+        for (net, owner) in self.players_cars(cl, 60.0) {
             let n = self.hit_count;
             self.hit_count += 1;
             let windows = 1u8 << (n % 4);
             let tyres = if n % 2 == 1 { 1u8 << ((n / 2) % 4) } else { 0 };
-            cl.send_blob(blob::KIND_VEH_HIT, &blob::veh_hit(net, windows, tyres));
-            self.say(&format!("hit-cars: vehicle {net} (owner {owner}): windows 0x{windows:02X} tyres 0x{tyres:02X}"));
+            let engine = if n < 4 { 20 } else { 0 };
+            cl.send_blob(blob::KIND_VEH_HIT, &blob::veh_hurt(net, &blob::VehHit { windows, tyres, engine, tank: 0 }));
+            self.say(&format!("hit-cars: vehicle {net} (owner {owner}): windows 0x{windows:02X} tyres 0x{tyres:02X} engine -{engine}"));
+        }
+    }
+
+    /// N5, with --hit-people: every 4 s, a little damage to one of the people a player's game shares within 60 m of its
+    /// lane, each in turn, told to the server as a player's game tells what it hit (KIND_NPC_HIT): the owner's game hurts the person.
+    pub fn hit_people(&mut self, cl: &mut Client, now: u64) {
+        let Some(at) = self.field.map(|f| f.origin) else { return };
+        if self.kind != Kind::Walk || now.saturating_sub(self.hit_people_at) < 4000 {
+            return;
+        }
+        if self.hit_people_at == 0 {
+            // The server takes hits on people only from those who say they know of them.
+            cl.send_blob(blob::KIND_HELLO_NPCS, &[]);
+        }
+        self.hit_people_at = now;
+        let mut people: Vec<(u16, u16, f32)> = cl
+            .remotes
+            .iter()
+            .filter(|(_, r)| r.kind == ENTITY_PED && r.owner != 0)
+            .filter_map(|(net, r)| {
+                let (_, p) = r.timeline.nth(r.timeline.len().checked_sub(1)?)?;
+                Some((*net, r.owner, (p.pos[0] - at[0]).hypot(p.pos[1] - at[1])))
+            })
+            .filter(|p| p.2 <= 60.0)
+            .collect();
+        people.sort_by_key(|p| p.0);
+        // The one after the last it hit, and from the first again.
+        let next = people.iter().find(|p| p.0 > self.hit_person).or(people.first()).copied();
+        if let Some((net, owner, off)) = next {
+            self.hit_person = net;
+            cl.send_blob(blob::KIND_NPC_HIT, &blob::hit(net, 3, 0));
+            self.say(&format!("hit-people: person {net} (owner {owner}), {off:.0} m from its lane"));
         }
     }
 
@@ -1265,6 +1408,7 @@ impl Lane {
         if k.fights() {
             cl.set_node(id, NODE_HEALTH, health(stunts::HEALTHY, false));
         }
+        self.end_emote(cl, id);
         self.step = match k {
             _ if k.is_stunt() => Step::Stand,
             _ if k.stands() => {
@@ -1302,6 +1446,7 @@ impl Lane {
         self.car.speed = 0.0;
         if self.kind.is_stunt() {
             self.script.stopped = true;
+            self.end_emote(cl, id);
             self.say("stopped");
             return;
         }
@@ -1310,6 +1455,19 @@ impl Lane {
         }
         self.step = Step::Idle;
         self.say("stopped");
+    }
+
+    /// emote, pose: whatever it played is over. carried: nothing holds it.
+    fn end_emote(&self, cl: &mut Client, id: u16) {
+        if !stunts::emotes(self.kind).is_empty() {
+            cl.set_node(id, NODE_EMOTE, emote(None));
+        }
+        if self.kind == Kind::Hands {
+            cl.set_node(id, NODE_ACTIVITY, activity(0, 0, 0, 0));
+        }
+        if self.kind == Kind::Carried {
+            cl.set_node(id, NODE_HELD, held_by(None));
+        }
     }
 
     fn lane_x(&self, f: Field) -> f32 {
@@ -1375,12 +1533,12 @@ impl Lane {
         let stop_in = v * v / (2.0 * CAR_BRAKE);
         let (throttle, brake);
         let nv = if left.abs() <= stop_in + v * dt {
-            // Stopping: the brake going forward, the throttle backing up (the brake there would back it up more).
+            // Stopping: the brake going forward, the throttle backing up.
             (throttle, brake) = if dir > 0.0 { (0.0, 1.0) } else { (1.0, 0.0) };
             (v - CAR_BRAKE * dt).max(0.0)
         } else {
-            // Backing up is the brake held, as in the game.
-            (throttle, brake) = if dir > 0.0 { (1.0, 0.0) } else { (0.0, 1.0) };
+            // Backing up is a throttle under 0 and no brake, as players' games say it (docs/PROTOCOL.md, CONTROLS).
+            (throttle, brake) = (dir, 0.0);
             (v + CAR_ACCEL * dt).min(top)
         };
         c.speed = nv * dir;
@@ -1515,6 +1673,7 @@ impl Lane {
                         self.next_jump = now + JUMP_EVERY_MS;
                         self.jump_at = now;
                         cl.event(id, EVENT_JUMP, vec![], now);
+                        cl.event(id, EVENT_SPEECH, speech(JUMP_LINE), now); // the grunt a player's ped gives
                     }
                 }
                 Kind::Shoot => {
@@ -1742,7 +1901,9 @@ impl Lane {
                 (mstate, mcar) = (MOTION_VEHICLE, car);
                 // The handbrake held, so the copy stays put whatever the wheel does.
                 let steer = if k == Kind::Steer { steer_at(now.saturating_sub(self.since)) } else { 0.0 };
-                controls_now = Some((steer, 0.0, 0.0, 1.0));
+                // A burnout is the throttle against the brake; the handbrake would hold the wheels that spin.
+                let spin = k == Kind::Burnout && vehicle_stimulus_at(k, now.saturating_sub(self.since), true).flags & VS_BURNOUT != 0;
+                controls_now = Some(if spin { (0.0, 1.0, 1.0, 0.0) } else { (steer, 0.0, 0.0, 1.0) });
             }
         }
 
@@ -1807,11 +1968,17 @@ impl Lane {
             if let Some((steer, t, b, hb)) = controls_now {
                 // Said again every second, as a player's game does (a copy uses them for 2 s after the last): a node
                 // goes only when its bytes change, so every other second the handbrake is one step (1/255) off.
-                let nudge = if (now / 1000) % 2 == 1 { if hb >= 0.5 { -1.0 / 255.0 } else { 1.0 / 255.0 } } else { 0.0 };
-                cl.set_node(net, NODE_CONTROLS, controls(steer, t, b, hb + nudge));
+                let nudge: f32 = if (now / 1000) % 2 == 1 { if hb >= 0.5 { -1.0 / 255.0 } else { 1.0 / 255.0 } } else { 0.0 };
+                // Never the handbrake in a burnout: the game burns nothing out with any of it on.
+                let (t, hb) = if k == Kind::Burnout && t > 0.0 { (t - nudge.abs(), hb) } else { (t, hb + nudge) };
+                cl.set_node(net, NODE_CONTROLS, controls(steer, t, b, hb));
             }
             if k.vehicle_stimulus() && self.car.seated {
-                let state = vehicle_stimulus_at(k, now.saturating_sub(self.since), self.step == Step::Parked);
+                let mut state = vehicle_stimulus_at(k, now.saturating_sub(self.since), self.step == Step::Parked);
+                if let Some(doors) = self.doors_held.filter(|_| k == Kind::Doors) {
+                    state.parts[0] = doors;
+                    state.label = Some("doors as a player left them");
+                }
                 if self.vehstate_sent != Some(state) {
                     self.vehstate_sent = Some(state);
                     if let Some(label) = state.label {
@@ -2076,6 +2243,23 @@ impl Lane {
             Cue::Teleport => {
                 cl.event(id, EVENT_TELEPORT, pos.iter().flat_map(|v| v.to_le_bytes()).collect(), now);
             }
+            Cue::Emote { clip, ms, upper } => {
+                let at = cl.server_now(now).unwrap_or(0);
+                let (dict, name) = (stunts::joaat(clip.dict), stunts::joaat(clip.name));
+                // As a game says it once it has measured the clip.
+                let how = EmoteHow { flags: if upper { 17 } else { 1 }, blend_in: 25, blend_out: 25, len: clip.ms };
+                cl.set_node(id, NODE_EMOTE, emote_how((dict, name, at, ms), how));
+                self.say(&format!("stimulus: emote 0x{dict:08X}/0x{name:08X} {ms} ms: {} {}", clip.dict, clip.name));
+                return;
+            }
+            Cue::EmoteEnd => cl.set_node(id, NODE_EMOTE, emote(None)),
+            Cue::Hands(up) => cl.set_node(id, NODE_ACTIVITY, activity(if up { 4 } else { 0 }, 0, 0, 0)),
+            // On its shoulder, as a carry script does it.
+            Cue::Hold(true) => {
+                let how = blob::Held { net: self.partner, bone: 0, off: stunts::CARRIED_AT, rot: [0.0; 3], bits: 9, order: 2 };
+                cl.set_node(id, NODE_HELD, held_by(Some(&how)));
+            }
+            Cue::Hold(false) => cl.set_node(id, NODE_HELD, held_by(None)),
         }
         self.say(&format!("stimulus: {cue:?}"));
     }
@@ -2165,6 +2349,7 @@ mod tests {
             assert!(select_lanes(name).is_err(), "{name:?}");
         }
         assert!(select_lanes("melee,shoot").is_ok());
+        assert!(select_lanes_for("brawl", true).is_ok(), "told who to fight, no partner lane");
         for kind in [Kind::Shoot, Kind::Car] {
             let lane = Lane::selected(kind, 0, 1, usize::from(!kind.has_car()), 1);
             assert_eq!(lane.lane_x(field()), 0.0);
@@ -2292,8 +2477,11 @@ mod tests {
             assert_eq!(where_byte(Kind::Doors, 2 * slot + 1, 0), 1 << slot);
         }
         assert_eq!(at(Kind::Doors, 12), at(Kind::Doors, 0));
+        assert_eq!([0, 1, 2, 3].map(|p| where_byte(Kind::Burnout, p, 6)), [0, VS_BURNOUT, VS_BURNOUT, 0]);
         assert_eq!(where_byte(Kind::Lights, 0, 6), VS_LIGHTS_KNOWN);
         assert_eq!(where_byte(Kind::Lights, 1, 6), VS_LIGHTS_KNOWN | VS_LIGHTS);
+        assert_eq!(&at(Kind::Lights, 0)[11..], &[VS2_ENGINE_ON | VS2_BODY_KNOWN, 0, VS3_ENGINE_KNOWN]);
+        assert_eq!(&at(Kind::Lights, 2)[11..], &[VS2_ENGINE_ON | VS2_BODY_KNOWN, 0, VS3_ENGINE_KNOWN, 3]);
         assert_eq!(where_byte(Kind::Lights, 2, 6), VS_LIGHTS_KNOWN | VS_LIGHTS | VS_HIGH_BEAMS);
         assert_eq!(&at(Kind::VehHealth, 3)[4..6], &[125, 5]);
         assert_eq!(&at(Kind::VehHealth, 4)[4..6], &[250, 250]);
@@ -2302,9 +2490,12 @@ mod tests {
         assert_eq!(&at(Kind::TyreWindow, 1)[2..4], &[1, 0]);
         assert_eq!(&at(Kind::TyreWindow, 2)[2..4], &[1, 1]);
         assert_eq!(&at(Kind::TyreWindow, 4)[2..4], &[0, 0]);
-        assert_eq!(&at(Kind::Dirt, 0)[11..], &[VS2_ENGINE_ON | VS2_BODY_KNOWN, 0, 0]);
-        assert_eq!(&at(Kind::Dirt, 2)[11..], &[VS2_ENGINE_ON | VS2_BODY_KNOWN, 15, 0]);
+        assert_eq!(&at(Kind::Dirt, 0)[11..], &[VS2_ENGINE_ON | VS2_BODY_KNOWN, 0, VS3_MUD_KNOWN, 0]);
+        assert_eq!(&at(Kind::Dirt, 2)[11..], &[VS2_ENGINE_ON | VS2_BODY_KNOWN, 15, VS3_MUD_KNOWN, 15]);
         assert_eq!(at(Kind::Dirt, 3), at(Kind::Dirt, 0));
+        let engine = |ms| vehicle_stimulus_at(Kind::Engine, ms, true).encode();
+        assert_eq!(&engine(0)[11..], &[VS2_ENGINE_ON | VS2_BODY_KNOWN, 0, VS3_ENGINE_KNOWN]);
+        assert_eq!(&engine(3_000)[11..], &[VS2_BODY_KNOWN, 0, VS3_ENGINE_KNOWN]);
         for kind in [Kind::Doors, Kind::Lights, Kind::VehHealth, Kind::Detach, Kind::TyreWindow, Kind::Dirt] {
             assert_eq!(vehicle_stimulus_at(kind, 99_000, false).encode(), at(kind, 0));
         }
@@ -2329,13 +2520,13 @@ mod tests {
             for dgram in cl.tick(now) {
                 if let Some(Msg::Rel { seq, item }) = Msg::decode(&dgram) {
                     if let Item::Node { net: 19, node: NODE_VEHSTATE, data, .. } = item {
-                        states.push(data[12]);
+                        states.push((data[12], data[14]));
                     }
                     cl.on_datagram(&Msg::Ack { upto: seq, mask: u32::MAX }.encode(), now);
                 }
             }
         }
-        assert_eq!(states, [0, 7, 15, 0]);
+        assert_eq!(states, [(0, 0), (7, 5), (15, 15), (0, 0)]);
     }
 
     /// runjump jumps only while it runs at its speed, never on the first step of a leg, and is down again before it

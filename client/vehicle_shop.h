@@ -43,15 +43,15 @@ struct Shop {
 
     const char* open() {
         if (faulted) return "tuning disabled after engine fault";
-        base = reinterpret_cast<uintptr_t>(getGameBase());
-        if (!base || getGameVersion() != 1794606036u || !headMatches(base, kObjectFromRef) ||
+        base = reinterpret_cast<uintptr_t>(vimp::host::gameBase());
+        if (!base || ::vimp::gamehost::runtime_info().game_build_stamp() != 1794606036u || !headMatches(base, kObjectFromRef) ||
             !headMatches(base, vsync::kLookComp) || !headMatches(base, kRead) ||
             !headMatches(base, kSlots) || !headMatches(base, kOptions) || !headMatches(base, kFree))
             return "unverified game build";
         __try {
             uintptr_t object = 0;
             if (!vehicle.valid() || !vehicleObject(vehicle, object, id) || !plausiblePtr(object) ||
-                !ENTITY::DOES_ENTITY_EXIST(vehicle)) return "invalid vehicle";
+                !entity_view::exists(vehicle)) return "invalid vehicle";
             component = reinterpret_cast<uintptr_t (*)(uint32_t)>(base + vsync::kLookComp.rva)(id);
             if (!plausiblePtr(component)) return "vehicle has no tuning component";
         } __except (EXCEPTION_EXECUTE_HANDLER) { return fault(); }
@@ -208,10 +208,11 @@ struct Shop {
     }
 
     const char* replace(uint32_t old, uint32_t item) const {
-        if (!nativeExists(item ? vsync::kFitModItem : vsync::kRemoveModItem))
+        const vimp::gamehost::NativeId native{item ? vsync::kFitModItem : vsync::kRemoveModItem};
+        if (!vimp::gamehost::has_native(native))
             return "tuning native unavailable";
         __try {
-            if (!item) vh::invoke<void>(vsync::kRemoveModItem, vehicle, static_cast<uint64_t>(old));
+            if (!item) gta::invoke<void>(vsync::kRemoveModItem, vehicle, static_cast<uint64_t>(old));
             else if (!vsync::fitMod(vehicle, item)) return fault();
         } __except (EXCEPTION_EXECUTE_HANDLER) { return fault(); }
         return nullptr;
@@ -224,9 +225,10 @@ tuning::Pace<Entity> pace;
 
 // The slot an item fits in, 0 for something that is not an item.
 uint32_t slotOf(uint32_t item) {
-    if (!item || faulted || getGameVersion() != 1794606036u || !nativeExists(kGetItemSlot)) return 0;
+    constexpr vimp::gamehost::NativeId native{kGetItemSlot};
+    if (!item || faulted || ::vimp::gamehost::runtime_info().game_build_stamp() != 1794606036u || !vimp::gamehost::has_native(native)) return 0;
     __try {
-        const uint32_t slot = vh::invoke<uint32_t>(kGetItemSlot, static_cast<uint64_t>(item));
+        const uint32_t slot = gta::invoke<uint32_t>(kGetItemSlot, static_cast<uint64_t>(item));
         return slot == UINT32_MAX ? 0 : slot;
     } __except (EXCEPTION_EXECUTE_HANDLER) { fault(); }
     return 0;

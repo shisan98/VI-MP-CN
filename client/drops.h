@@ -80,7 +80,7 @@ void sendDrop(uint64_t weapon, uint16_t ammo, const Vector3& at, const char* why
 
 // Our ped gets the weapon: the inventory's own add (what GiveWeaponToPed uses), then the game's give steps.
 void give(const Ground& g) {
-    Ped me = PLAYER::PLAYER_PED_ID();
+    Ped me = pedread::local_ped();
     uint32_t item = static_cast<uint32_t>(g.weapon);
     uint32_t ammo = g.ammo ? g.ammo : arm::kAmmo;
     bool ok = false;
@@ -94,7 +94,7 @@ void give(const Ground& g) {
     }
     if (ok) ++g_n.given;
     logf("drops: picked up #%u, %s (0x%08X, %u rounds): %s", g.id, nameOf(g.weapon).c_str(), item, ammo, how);
-    if (ok) ui::notice("Picked up", nameOf(g.weapon), kit::kSun);
+    if (ok) ui::notice("已拾取", nameOf(g.weapon), kit::kSun);
 }
 
 // Blobs 20, 22 and 24; false: not one of these.
@@ -145,14 +145,14 @@ bool onBlob(uint8_t kind, const std::vector<uint8_t>& b, uint64_t now) {
 
 bool guardedDropWeapon(Ped me, Entity& out) {
     __try {
-        out = vh::invoke<Entity>(kMakePedDropWeapon, me, FALSE, 0, TRUE, TRUE);  // MAKE_PED_DROP_WEAPON
+        out = gta::invoke<Entity>(kMakePedDropWeapon, me, FALSE, 0, TRUE, TRUE);  // MAKE_PED_DROP_WEAPON
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
 bool guardedHasWeapon(Ped me, uint32_t item, bool& out) {
     __try {
-        out = vh::invoke<BOOL>(kHasPedGotWeapon, me, item, 0, FALSE) != 0;  // HAS_PED_GOT_WEAPON
+        out = gta::invoke<BOOL>(kHasPedGotWeapon, me, item, 0, FALSE) != 0;  // HAS_PED_GOT_WEAPON
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -162,7 +162,7 @@ void deleteObject(Entity e) {
     ENTITY::SET_ENTITY_AS_MISSION_ENTITY(e, TRUE, TRUE);
     Entity ref = e;
     __try {
-        vh::invoke<void>(kDeleteEntity, reinterpret_cast<Any>(&ref));  // DELETE_ENTITY
+        gta::invoke<void>(kDeleteEntity, reinterpret_cast<Any>(&ref));  // DELETE_ENTITY
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
@@ -170,11 +170,11 @@ void deleteObject(Entity e) {
 void dropHeld(Ped me) {
     uint32_t item = static_cast<uint32_t>(wsync::sendable(me, currentWeapon(me)));
     if (!item || combat::isMelee(arm::normalize(item))) {
-        ui::notice("", "Nothing to drop (fists or a melee weapon)", kit::kMist);
+        ui::notice("", "空手或持近战武器时无法丢弃", kit::kMist);
         return;
     }
     if (g_dropNative < 0) {
-        g_dropNative = nativeExists(kMakePedDropWeapon) && nativeExists(kHasPedGotWeapon) ? 1 : 0;
+        g_dropNative = vimp::gamehost::has_native({kMakePedDropWeapon}) && vimp::gamehost::has_native({kHasPedGotWeapon}) ? 1 : 0;
         if (!g_dropNative) logf("drops: MAKE_PED_DROP_WEAPON or HAS_PED_GOT_WEAPON is not in this game: weapon_drop_key does nothing");
     }
     if (g_dropNative != 1) return;
@@ -188,7 +188,7 @@ void dropHeld(Ped me) {
     bool still = true;
     if (!guardedHasWeapon(me, item, still) || still) {
         logf("drops: MAKE_PED_DROP_WEAPON left %s (0x%08X) in our inventory: not dropped for the others", nameOf(item).c_str(), item);
-        ui::notice("", "The game would not let go of " + nameOf(item), kit::kMist);
+        ui::notice("", "无法丢弃 " + nameOf(item), kit::kMist);
         return;
     }
     deleteObject(obj);
@@ -221,7 +221,7 @@ void step(Ped me, uint64_t now) {
     }
     g_wasDead = dead;
     if (dead) return;
-    bool mayKey = gameInFront() && !ui::g_typing && !ui::g_menuOpen && !PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE);
+    bool mayKey = gameInFront() && !ui::g_typing && !ui::g_menuOpen && !pedread::read(me, pedread::State::in_any_vehicle);
     if (g_cfg.weaponDropKey) {
         bool down = mayKey && (GetAsyncKeyState(g_cfg.weaponDropKey) & 0x8000);
         if (down && !g_dropKeyDown) dropHeld(me);

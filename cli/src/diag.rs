@@ -121,7 +121,7 @@ pub fn start_report(client: Option<&str>, launcher: Option<&str>) -> String {
     let mut out = String::from("Start (the prologue)\n");
     let has = |t: Option<&str>, w: &str| t.is_some_and(|t| t.contains(w));
     let verdict = if client.is_none() {
-        "no vimp.log in the mods folder: VI:MP's client did not load in the game (ViceHook, the mods folder or an \
+        "no vimp.log: VI:MP's client did not load in the game (vimp-host.log, if there is one, says how far it got; the mods folder or an \
          antivirus), so a new game plays its prologue as without VI:MP"
     } else if has(client, "lobby: no server given") {
         "the game was opened without Connect (its own launcher): VI:MP stays offline and the story plays, its \
@@ -294,7 +294,7 @@ mod tests {
         assert!(start_report(Some(kept), None).contains("kept running it"));
         let never = "freeroam: on\nfreeroam: start report: prologue (F024C932) never seen (this game did not start it)";
         assert!(start_report(Some(never), None).contains("never started"));
-        let cut = "VI:MP client up (ViceHook 0x010203, game build stamp 1)\nfreeroam: on\n\
+        let cut = "VI:MP client up (game build stamp 1)\nfreeroam: on\n\
                    freeroam: start report: prologue (F024C932) ended 9 times, it stays ended; spawn: at the server's spawn point";
         let launcher = "2026-12-20 10:00:00 Connect: A (a:1) as X\n2026-12-20 10:00:01 vimp play:   cleared 2 autosave(s) from D\n\
                         2026-12-20 11:00:00 Connect: B (b:2) as Y\n2026-12-20 11:00:01 vimp play:   made D (no save game) from E\n\

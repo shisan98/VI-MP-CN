@@ -8,6 +8,7 @@ Start with the row that describes you. Every document is listed once, under the 
 | Host a server | [HOSTING.md](HOSTING.md) |
 | Write a resource (scripts) for a server | [RESOURCES.md](RESOURCES.md) |
 | Change VI:MP itself | [../CONTRIBUTING.md](../CONTRIBUTING.md), then [BUILDING.md](BUILDING.md) |
+| Test how other players look, with bots | [SYNC-TESTING.md](SYNC-TESTING.md) |
 | See what changed in a version | [releases/](releases/) |
 
 ## Players
@@ -41,9 +42,10 @@ Start with the row that describes you. Every document is listed once, under the 
 | [CLIENT-API.md](CLIENT-API.md) | Client functions, game helpers and client settings |
 | [NATIVES.md](NATIVES.md) | GTA VI natives and the VI:MP API. Searchable at [vimp.app/natives](https://vimp.app/natives) |
 | [NUI.md](NUI.md) | Resource pages (HTML menus and HUDs) |
+| [NUI-CEF.md](NUI-CEF.md) | CEF preview, browser profiling and in-game acceptance |
 | [LUA-SDK.md](LUA-SDK.md) | LuaLS autocomplete and side-aware checks for Lua resources |
 | [MAPS.md](MAPS.md) | Custom maps: map files (`map` in `fxmanifest.lua`), `CreateObject`, and streamed game files (`stream/`) |
-| [JAVASCRIPT.md](JAVASCRIPT.md), [CSHARP.md](CSHARP.md) | JavaScript and C# resources (both off by default) |
+| [JAVASCRIPT.md](JAVASCRIPT.md), [CSHARP.md](CSHARP.md) | JavaScript and C# resources: always on in servers; in games C# is on and JavaScript off by default |
 | [FIVEM-COMPAT.md](FIVEM-COMPAT.md), [FIVEM-NATIVES.md](FIVEM-NATIVES.md) | What of FiveM works today, counted from the code |
 
 ## Contributors to VI:MP
@@ -53,9 +55,11 @@ Rules first: [../CONTRIBUTING.md](../CONTRIBUTING.md) for people, [../AGENTS.md]
 | Document | About |
 |---|---|
 | [BUILDING.md](BUILDING.md) | Build, install, test, package; the repository layout |
+| [GAMEHOST.md](GAMEHOST.md) | The in-process client host contract, backend capabilities and compatibility checks |
 | [MACOS-LAUNCHER.md](MACOS-LAUNCHER.md) | Build and verify the macOS launcher, native NUI helpers and preview artifacts |
 | [PROTOCOL.md](PROTOCOL.md) | Every message on the wire. Read it before touching `proto/` or any networking |
 | [SYNC-V2.md](SYNC-V2.md) | The design of the sync: why VI:MP copies players through natives |
+| [SYNC-TESTING.md](SYNC-TESTING.md) | Testing the sync with bots or a friend, round by round, and sending the results. No code needed |
 | [SYNC-TEST-CHECKLIST.md](SYNC-TEST-CHECKLIST.md) | What to check in the game for each sync feature, and its switch |
 | [STATUS-SUITE.md](STATUS-SUITE.md) | Bot lane selection, evidence captures, and coverage by public sync ID |
 | [RECORDING.md](RECORDING.md) | `record` on the server and `vimp-bot --replay`: a bot that drives (or walks) the way you did |
@@ -63,9 +67,9 @@ Rules first: [../CONTRIBUTING.md](../CONTRIBUTING.md) for people, [../AGENTS.md]
 | [ROADMAP.md](ROADMAP.md) | What the team plans next (Now, Next, Later); shown in the Discord's #roadmap |
 | [SYNC-STATUS.md](SYNC-STATUS.md) | How far the sync has got, situation by situation; published as vimp.app/status |
 | [ENGINE-ADDRESSES.md](ENGINE-ADDRESSES.md) | Every fixed game address the client depends on, and how each is checked |
-| [NATIVE-HUNT.md](NATIVE-HUNT.md) | Finding what an unnamed native does: ViceHook's tracer and `tools/native_hunt.py` |
+| [NATIVE-HUNT.md](NATIVE-HUNT.md) | Finding what an unnamed native does: the native tracer and `tools/native_hunt.py` |
 | [TRACE.md](TRACE.md) | The client's trace channel (logs and sync snapshots as JSONL) |
-| [NETBENCH.md](NETBENCH.md), [NETBENCH-PHASE0.md](NETBENCH-PHASE0.md) | The network benchmark and its first report |
+| [NETBENCH.md](NETBENCH.md), [NETBENCH-PHASE0.md](NETBENCH-PHASE0.md) | The network benchmark (also with players on different pings) and its first report |
 | [UI.md](UI.md), [IDENTITY.md](IDENTITY.md) | The in-game interface and the visual identity (logo, palette, typefaces) |
 | [TRANSLATING.md](TRANSLATING.md) | Adding or fixing a launcher language |
 | [UPDATES.md](UPDATES.md) | The updater, the Stable and Beta channels, how a release is made |

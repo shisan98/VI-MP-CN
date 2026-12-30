@@ -28,6 +28,9 @@ button:focus-visible,canvas:focus-visible{outline:2px solid #5fd0c5}
 <div id="timersSection" hidden><h2>Server JavaScript timers</h2>
 <p>Whole-recording synchronous callback totals, not part of the frame timeline.</p>
 <table id="timers"></table><p id="timersDropped"></p></div>
+<div id="promisesSection" hidden><h2>Server JavaScript promises</h2>
+<p>Unattributed Node-wide continuations, including internal work. Only promises created during collection are tracked; totals are elapsed time and can overlap.</p>
+<table id="promises"></table><p id="promisesOmitted"></p></div>
 </div>
 </section><div id="tip"></div>
 <script>
@@ -130,6 +133,12 @@ if (timerData.jsTimers || timerData.jsTimerDropped || timerData.jsTimerError) {
 		.map(r => [r.resource, r.kind, r.count, ms(r.us)]));
 	if (timerData.jsTimerError) $('timersDropped').textContent = 'Timer collection failed; see the server console.';
 	else if (timerData.jsTimerDropped) $('timersDropped').textContent = `${timerData.jsTimerDropped} callbacks omitted: timer group limit reached.`;
+}
+if (timerData.jsPromises) {
+	const p = timerData.jsPromises;
+	$('promisesSection').hidden = false;
+	table($('promises'), ['Continuations', 'Total'], [[p.count, ms(p.us)]]);
+	if (p.omitted) $('promisesOmitted').textContent = `${p.omitted} promise resources were not tracked: limit reached.`;
 }
 const nui = TRACE && TRACE.otherData && TRACE.otherData.nui;
 if (nui) {

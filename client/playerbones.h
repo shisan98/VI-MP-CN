@@ -22,7 +22,7 @@ int parent(void* state, int id) {
     return reinterpret_cast<int (*)(void*, int)>(base + 0x04DA5A50)(state, id);
 }
 bool resolve(void*& ped, void*& state) {
-    Entity e = PLAYER::PLAYER_PED_ID();
+    Entity e = pedread::local_ped();
     if (!e.valid() || !PED::IS_PED_HUMAN(e)) return false;
     __try {
         ped = reinterpret_cast<void* (*)(const void*)>(base + 0x0526E340)(&e);
@@ -89,8 +89,8 @@ uintptr_t evaluate(void* state, float* frame, uint8_t* records, uintptr_t defaul
 }
 bool install() {
     if (original) return true;
-    base = reinterpret_cast<uintptr_t>(getGameBase());
-    if (!base || getGameVersion() != 1794606036u) return false;
+    base = reinterpret_cast<uintptr_t>(vimp::host::gameBase());
+    if (!base || ::vimp::gamehost::runtime_info().game_build_stamp() != 1794606036u) return false;
     struct Check { uintptr_t offset; uint8_t bytes[10]; };
     static constexpr Check checks[] = {
         {0x0526E340u, {0x56, 0x48, 0x83, 0xEC, 0x20, 0xE8, 0x86, 0x8F, 0x1C, 0xFB}},

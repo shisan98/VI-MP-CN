@@ -77,6 +77,14 @@ function ClearVimpPageTexture(slot) end
 ---@return integer #Unique incrementing submix handle usable with MumbleSetSubmixForServerId().
 function CreateAudioSubmix(name) end
 
+--- Opens a web page that is not on the screen, to be shown on an object of the world.
+--- Up to 8 at once for all the resources together. It goes with the resource that made it. GTA VI has no runtime textures: put it on an object with SetVimpDuiOnEntity.
+---@param url string #nui://<resource>/<file>, https://cfx-nui-<resource>/<file>, or any http(s) address.
+---@param width integer #Pixels, 16 to 4096.
+---@param height integer #Pixels, 16 to 4096.
+---@return integer #The DUI, or 0 when it could not be made (the reason is in vimp.log).
+function CreateDui(url, width, height) end
+
 --- Spawns a GTA VI vehicle asynchronously and yields the script thread until ready.
 --- Call from a thread that can yield. Both (model, x, y, z, heading, plate) and (model, vector3, heading, plate) accept an optional plate. FiveM's networking booleans after heading are ignored. A vehicle without plate support still spawns. Check the result with GetVehicleNumberPlateText.
 ---@overload fun(model: VimpModelKey|string, pos: VimpVector3, heading?: number, plate?: string): integer
@@ -111,12 +119,31 @@ function DeletePed(entity) end
 ---@param entity integer #Entity handle to delete.
 function DeleteVehicle(entity) end
 
---- Compatibility no-op stub for FiveM scripts.
---- Use GTA VI's native DisableControlAction / PAD natives via Citizen.InvokeNative when available for specific inputs.
+--- Closes the page of a DUI.
+--- Call it before you delete the object that shows it: the game frees the object's texture with it.
+---@param dui integer #What CreateDui returned.
+function DestroyDui(dui) end
+
+--- Turns one of the game's actions off for this frame, with its prompt.
+--- Call it every frame. 199 and 200 keep Escape from the game, for a pause menu of your own. FiveM's other control numbers do nothing.
 ---@param padIndex integer #Pad index.
----@param control integer #Control ID.
+---@param control string|integer #A GTA VI action ('INPUT_...' name or its joaat hash), or 199 / 200 for the pause key.
 ---@param disable boolean #Disable flag.
 function DisableControlAction(padIndex, control, disable) end
+
+--- Hides a key from the IsRawKey* functions until the next frame, and says whether it is held.
+--- Only scripts are affected: the game still gets the key (SetGameKeyboardBlocked blocks the whole keyboard). The IsDisabledRawKey* functions still see it.
+---@param vkCode integer #Windows virtual-key code (e.g. 0x45 for 'E').
+---@return boolean #Whether the key is held.
+function DisableRawKeyThisFrame(vkCode) end
+
+--- Puts a weapon the local player carries in the hand, by the inventory item itself.
+--- For an item that is in the inventory but on no place of the body, for which SetCurrentPedWeapon does nothing. True means the game was asked: read GetCurrentPedWeapon a moment later. With several items of the weapon each call starts at the next one. Not defined in older clients.
+---@param ped integer #Must be the local player's ped (PlayerPedId()).
+---@param weapon string|integer #GTA VI inventory weapon item name ('WEAPONSPEC_...') or its joaat hash.
+---@return boolean #True once the game was asked to put the weapon in the hand, false on failure.
+---@return string|nil #Failure reason ('not carried', 'refused', 'not allowed') when ok is false.
+function DrawPedWeapon(ped, weapon) end
 
 --- Returns all active player indices known to the client.
 --- Only includes remote players currently in scope.
@@ -127,6 +154,20 @@ function GetActivePlayers() end
 --- IPv6 addresses use brackets, as in [::1]:7788. The address may be private, so avoid sending it to telemetry.
 ---@return string|nil #Numeric UDP address and port, or nil when disconnected.
 function GetCurrentServerEndpoint() end
+
+--- FiveM's name for the picture of a DUI.
+--- In FiveM it goes to CreateRuntimeTextureFromDuiHandle, which VI:MP does not have; use SetVimpDuiOnEntity.
+---@param dui integer #What CreateDui returned.
+---@return string #'dui_' and the number.
+function GetDuiHandle(dui) end
+
+--- Reads the two controller sticks in the range -1 to 1.
+--- Returns nil when the game lacks focus or no controller is connected. The same merged pad as GetGamepadButtons is available to focused pages. Apply a dead zone in the resource. Check for the function on older clients.
+---@return number|nil #Left stick horizontal axis, positive right.
+---@return number|nil #Left stick vertical axis, positive up.
+---@return number|nil #Right stick horizontal axis, positive right.
+---@return number|nil #Right stick vertical axis, positive up.
+function GetGamepadAxes() end
 
 --- Finds the ground Z elevation beneath a 3D world position.
 --- Wraps GTA VI's GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD to return (found, z) like FiveM.
@@ -206,6 +247,37 @@ function GetRenderingCam() end
 ---@return integer|nil #Hash of the slot the item fits in, or nil if this game has no such item.
 function GetTuningPartSlot(item) end
 
+--- Reads a vehicle's clutch.
+--- 0 when the vehicle cannot be read. See GetVehicleDrivetrain.
+---@param vehicle integer #Local vehicle handle.
+---@return number #1.0 engaged, 0.0 open.
+function GetVehicleClutch(vehicle) end
+
+--- Reads the gear a vehicle is in.
+--- 0 when the vehicle cannot be read. See GetVehicleDrivetrain.
+---@param vehicle integer #Local vehicle handle.
+---@return integer #The gear engaged; 0 is reverse.
+function GetVehicleCurrentGear(vehicle) end
+
+--- Reads the engine speed as a fraction of its maximum.
+--- 0 when the vehicle cannot be read. See GetVehicleDrivetrain.
+---@param vehicle integer #Local vehicle handle.
+---@return number #0.0 to 1.0 of the engine's maximum rpm.
+function GetVehicleCurrentRpm(vehicle) end
+
+--- Reads a vehicle's engine and gearbox.
+--- Read-only, build 1.0.2.1. turbo is the level of its sound, not a pressure.
+---@param vehicle integer #Local vehicle handle.
+---@return table|nil #gear, nextGear (-1 reverse), gears, hasReverse, ratios, finalDrive, clutch, slipping, wheelRpm, rpm, idleRpm, maxRpm, load, temperature, electric, turbo; nil on failure.
+---@return string|nil #Reason if the read failed.
+function GetVehicleDrivetrain(vehicle) end
+
+--- Reads the engine's temperature.
+--- 0 when the vehicle cannot be read. See GetVehicleDrivetrain.
+---@param vehicle integer #Local vehicle handle.
+---@return number #Celsius.
+function GetVehicleEngineTemperature(vehicle) end
+
 --- Reads litres of fuel; a valid empty tank returns zero.
 --- Local fuel only (build 1.0.2.1); no network synchronization or persistence.
 ---@param vehicle integer #Local vehicle handle.
@@ -217,6 +289,25 @@ function GetVehicleFuelLevel(vehicle) end
 ---@param vehicle integer #Local vehicle handle.
 ---@return table|nil #capacity and level in litres, fraction in 0..1; nil if unavailable.
 function GetVehicleFuelState(vehicle) end
+
+--- Reads the ratio of a forward gear.
+--- 0 when the vehicle cannot be read. See GetVehicleDrivetrain.
+---@param vehicle integer #Local vehicle handle.
+---@param gear integer #Forward gear, from 1.
+---@return number #Ratio without the final drive; 0.0 for a gear it does not have.
+function GetVehicleGearRatio(vehicle, gear) end
+
+--- Reads how many forward gears a vehicle has.
+--- 0 when the vehicle cannot be read. See GetVehicleDrivetrain.
+---@param vehicle integer #Local vehicle handle.
+---@return integer #Number of forward gears.
+function GetVehicleHighGear(vehicle) end
+
+--- Reads the gear a vehicle is changing to.
+--- 0 when the vehicle cannot be read. See GetVehicleDrivetrain.
+---@param vehicle integer #Local vehicle handle.
+---@return integer #The gear asked for; 0 is reverse.
+function GetVehicleNextGear(vehicle) end
 
 --- Returns the vehicle a ped is currently inside (or last used).
 --- Built on top of IsPedInAnyVehicle, GetVehiclePedIsUsing, and GetPlayersLastVehicle.
@@ -263,7 +354,7 @@ function GetVimpPageTextureCopies(slot) end
 function GetVimpPageTextureInfo() end
 
 --- Adds a GTA VI weapon item to the local player's inventory.
---- GTA VI stores weapons as inventory items rather than GTA V weapon hashes. Remote players see the weapon once drawn.
+--- GTA VI stores weapons as inventory items rather than GTA V weapon hashes. Remote players see the weapon once drawn. Refused with rounds, it is asked again with no ammo, for an item that has none. It also gives the game's car tools, 'tool_slim_jim' and 'tool_key_cloner', one per call: the game then offers its own way into a locked car, with its minigame (game build 1.0.2.1).
 ---@param ped integer #Must be the local player's ped (PlayerPedId()).
 ---@param weapon string|integer #GTA VI inventory weapon item name ('WEAPONSPEC_...') or its joaat hash.
 ---@param ammo? integer #Ammo count (default 120).
@@ -281,6 +372,32 @@ function GiveWeaponToPed(ped, weapon, ammo) end
 ---@return boolean #True once the game took it, false on failure.
 ---@return string|nil #Why not, when ok is false (see the table in CLIENT-API.md).
 function InsertListMenuItemText(text, visible, enabled, selectable, index) end
+
+--- As IsRawKeyDown, also for a key DisableRawKeyThisFrame hid this frame.
+---@param vkCode integer #Windows virtual-key code (e.g. 0x45 for 'E').
+---@return boolean #Whether the key is held.
+function IsDisabledRawKeyDown(vkCode) end
+
+--- As IsRawKeyPressed, also for a key DisableRawKeyThisFrame hid this frame.
+---@param vkCode integer #Windows virtual-key code (e.g. 0x45 for 'E').
+---@return boolean #Whether the key went down this frame.
+function IsDisabledRawKeyPressed(vkCode) end
+
+--- As IsRawKeyReleased, also for a key DisableRawKeyThisFrame hid this frame.
+---@param vkCode integer #Windows virtual-key code (e.g. 0x45 for 'E').
+---@return boolean #Whether the key was let go this frame.
+function IsDisabledRawKeyReleased(vkCode) end
+
+--- As IsRawKeyUp, also for a key DisableRawKeyThisFrame hid this frame.
+---@param vkCode integer #Windows virtual-key code (e.g. 0x45 for 'E').
+---@return boolean #Whether the key is not held.
+function IsDisabledRawKeyUp(vkCode) end
+
+--- Whether a DUI has a picture to show.
+--- Messages sent earlier wait for the page.
+---@param dui integer #What CreateDui returned.
+---@return boolean #True once its page has loaded and draws.
+function IsDuiAvailable(dui) end
 
 --- Says whether the idle camera is allowed.
 ---@return boolean #Whether a resource turned the idle camera on.
@@ -304,6 +421,30 @@ function IsPauseMenuActive() end
 ---@param playerIndex integer #Client player index (-1 or PlayerId() for local player).
 ---@return boolean #True if the local player is dead; currently returns false for remote indices.
 function IsPlayerDead(playerIndex) end
+
+--- Whether a key is held, while the game has the keyboard.
+--- Read once a frame from the first call on; a key held when the game gets the keyboard back counts as up until it is let go. A key DisableRawKeyThisFrame hid this frame is up here.
+---@param vkCode integer #Windows virtual-key code (e.g. 0x45 for 'E').
+---@return boolean #Whether the key is held.
+function IsRawKeyDown(vkCode) end
+
+--- Whether a key went down this frame, while the game has the keyboard.
+--- Read once a frame from the first call on; a key held when the game gets the keyboard back counts as up until it is let go. A key DisableRawKeyThisFrame hid this frame is up here.
+---@param vkCode integer #Windows virtual-key code (e.g. 0x45 for 'E').
+---@return boolean #Whether the key went down this frame.
+function IsRawKeyPressed(vkCode) end
+
+--- Whether a key was let go this frame, while the game has the keyboard.
+--- Read once a frame from the first call on; a key held when the game gets the keyboard back counts as up until it is let go. A key DisableRawKeyThisFrame hid this frame is up here.
+---@param vkCode integer #Windows virtual-key code (e.g. 0x45 for 'E').
+---@return boolean #Whether the key was let go this frame.
+function IsRawKeyReleased(vkCode) end
+
+--- Whether a key is not held, while the game has the keyboard.
+--- A key DisableRawKeyThisFrame hid this frame is up here. An index out of range gives false.
+---@param vkCode integer #Windows virtual-key code (e.g. 0x45 for 'E').
+---@return boolean #Whether the key is not held.
+function IsRawKeyUp(vkCode) end
 
 --- Shorthand for Player(-1) on the client, exposing LocalPlayer.state.
 ---@type VimpStateOwner
@@ -341,6 +482,17 @@ function MumbleClearVoiceTargetChannels(targetId) end
 --- Documented with MumbleClearVoiceTargetChannels; this alias has no separate typed signature.
 ---@type function
 MumbleClearVoiceTargetPlayers = function(...) end
+
+--- Does nothing: VI:MP's voice channels need no making.
+--- Kept so FiveM voice resources that call it run.
+---@param channel integer #Voice channel number.
+function MumbleCreateChannel(channel) end
+
+--- Whether a voice channel exists.
+--- VI:MP's channels are numbers that need no making, so every one from 0 up exists.
+---@param channel integer #Voice channel number.
+---@return boolean #True for every channel from 0 up.
+function MumbleDoesChannelExist(channel) end
 
 --- Returns the current script-configured proximity voice distance.
 ---@return number #Current talker proximity distance in meters (default 3.0 when script-driven).
@@ -409,7 +561,7 @@ function MumbleSetSubmixForServerId(serverId, submixId) end
 function MumbleSetTalkerProximity(distance) end
 
 --- Places the local player into a voice channel.
---- Handed to vimp.asi's Opus voice engine once per frame when changed.
+--- Handed to vimp.dll's Opus voice engine once per frame when changed.
 ---@param channel integer #Voice channel ID (0 = default/none).
 function MumbleSetVoiceChannel(channel) end
 
@@ -488,8 +640,20 @@ function PlayerId() end
 ---@return boolean #False for any other key, or when no module of the game reads the keyboard through VI:MP's filter.
 function PressVimpGameKey(vk) end
 
+--- VI:MP extension: builds what the local player wears again as a whole.
+--- For pieces put on one by one with SetPlayerOutfitPiece(): a hair colour on an NPC model shows only after the build. Once a second at most ('busy' before that, or while a piece is loading). Not defined in older clients.
+---@return boolean #True once the game started the build.
+---@return string #Why not, when false.
+function RebuildPlayerOutfit() end
+
+--- Registers a Lua callback that the server can call in this resource.
+--- The server must treat client results as untrusted.
+---@param name string #Callback name in this resource, 1 to 128 bytes.
+---@param fn function #Handler receiving (...). May yield and return multiple values.
+function RegisterClientCallback(name, fn) end
+
 --- Binds a keyboard key to a client command registered with RegisterCommand().
---- Avoid F4 (ViceHook), F5-F10 (game layer / VODKA), and OEM_3/` (ViceHook console) because the game layer also receives those keys.
+--- Avoid F5-F10 (game layer / VODKA), and OEM_3/` (the native console) because the game layer also receives those keys.
 ---@param commandString string #Command to execute (prefix '+' runs +cmd on press and -cmd on release).
 ---@param description string #Human-readable key description.
 ---@param defaultMapper string #Input mapper ('keyboard'; pad and mouse not yet supported).
@@ -520,6 +684,12 @@ function RegisterNuiCallbackType(name) end
 ---@param onUp function #Callback fired when the virtual key is released.
 ---@param vkCode integer #Windows virtual-key code (e.g. 0x45 for 'E').
 function RegisterRawKeymap(name, onDown, onUp, vkCode) end
+
+--- Registers a raw NUI HTTP callback.
+--- The request includes method, path with query, headers, rawHeaders, body bytes and optional resource. Reply with a table containing optional status, headers and body. Requires an updated NUI helper.
+---@param name string #Callback type or first path segment.
+---@param cb function #Handler called with the raw request and a response callback.
+function RegisterRawNuiCallback(name, cb) end
 
 --- Frees a tuning capture without changing the vehicle.
 ---@param token integer #Token from CaptureVehicleTuning in this resource instance.
@@ -555,6 +725,38 @@ function ResetPedBody(ped) end
 ---@return boolean|nil #True if the equipment already matched or the refit was submitted.
 ---@return string|nil #Reason if the request failed.
 function RestoreVehicleTuning(vehicle, token) end
+
+--- Sends a message event to the page of a DUI.
+--- The page receives it as window's 'message' event, with the value in event.data.
+---@param dui integer #What CreateDui returned.
+---@param jsonString string #JSON text. VI:MP also takes a table.
+function SendDuiMessage(dui, jsonString) end
+
+--- Presses a mouse button in a DUI, where its mouse is.
+--- A click is a SendDuiMouseDown and a SendDuiMouseUp.
+---@param dui integer #What CreateDui returned.
+---@param button string #'left', 'right' or 'middle'.
+function SendDuiMouseDown(dui, button) end
+
+--- Moves the mouse of a DUI.
+--- The page sees a mouse of its own; the player's cursor does not move.
+---@param dui integer #What CreateDui returned.
+---@param x integer #Pixels from the left of the DUI.
+---@param y integer #Pixels from its top.
+function SendDuiMouseMove(dui, x, y) end
+
+--- Lets go of a mouse button in a DUI.
+--- A click is a SendDuiMouseDown and a SendDuiMouseUp.
+---@param dui integer #What CreateDui returned.
+---@param button string #'left', 'right' or 'middle'.
+function SendDuiMouseUp(dui, button) end
+
+--- Turns the mouse wheel in a DUI, where its mouse is.
+--- 120 is one step of a wheel.
+---@param dui integer #What CreateDui returned.
+---@param deltaY integer #Vertical: 120 is a step up.
+---@param deltaX integer #Horizontal.
+function SendDuiMouseWheel(dui, deltaY, deltaX) end
 
 --- Sends a message to the server's loading screen page (the resource with `loadscreen` in its fxmanifest).
 --- The page shows from the first moment of the join (docs/NUI.md). Received in JS via window.addEventListener('message', ...).
@@ -632,6 +834,12 @@ function SetDiscordRichPresenceAssetSmallText(text) end
 ---@param text string #Tooltip, up to 128 characters.
 function SetDiscordRichPresenceAssetText(text) end
 
+--- Opens another address in a DUI.
+--- An address that is not allowed changes nothing.
+---@param dui integer #What CreateDui returned.
+---@param url string #As in CreateDui.
+function SetDuiUrl(dui, url) end
+
 --- Turns the game's idle camera on or off for the local player.
 --- Off unless a resource turns it on, and off again when that resource stops. Slow-motion crash and kill cameras stay off either way.
 ---@param enabled boolean #True lets the camera circle an idle player.
@@ -647,6 +855,11 @@ function SetNuiFocus(hasFocus, hasCursor) end
 --- With SetNuiFocus(false, true), the NUI window takes mouse clicks via WS_EX_NOACTIVATE while the game keeps raw keyboard movement. With SetNuiFocus(true, ...), RegisterKeyMapping and voice PTT remain active.
 ---@param keepInput boolean #True to keep game/keymap input flowing while NUI has focus.
 function SetNuiFocusKeepInput(keepInput) end
+
+--- Sets the calling resource's NUI drawing layer without changing input focus.
+--- Higher layers draw above lower ones; unset pages use layer 0 and ties follow creation order. While no page has an explicit layer, the focused page draws on top. The layer is cleared when the resource stops. Guard the function on older clients.
+---@param index integer #Signed 32-bit drawing layer.
+function SetNuiZindex(index) end
 
 --- VI:MP extension: holds a ped's size on this client.
 --- The result stays between 0.942 and 1.15 of a full-sized body. Held until the ped is gone or the resource stops. Not defined in older clients.
@@ -715,6 +928,14 @@ function SetPlayerOutfitRefs(snapshot) end
 ---@param state? string #Optional second line, up to 128 characters. Omit to clear the previous state.
 function SetRichPresence(text, state) end
 
+--- Holds a vehicle's clutch open or slipping.
+--- It lapses after 250 ms: call it every frame. One vehicle at a time, build 1.0.2.1; nothing is sent to other players.
+---@param vehicle integer #Local vehicle handle.
+---@param clutch number #0.0 open to 1.0 engaged; 1.0 gives it back to the game.
+---@return boolean #True if the clutch is held, or given back.
+---@return string|nil #Reason if it failed.
+function SetVehicleClutch(vehicle, clutch) end
+
 --- Sets a locally controlled tank to a fraction of its capacity.
 --- Local fuel only (build 1.0.2.1); no network synchronization or persistence.
 ---@param vehicle integer #Local vehicle handle.
@@ -744,6 +965,26 @@ function SetVehicleSignText(vehicle, text) end
 ---@return boolean|nil #True if the slot already matched or the client submitted the request.
 ---@return string|nil #Reason if the request failed.
 function SetVehicleTuningPart(vehicle, slot, item) end
+
+--- Shows a DUI on the screen of an object, in place of FiveM's runtime textures.
+--- The object's model must have a screen the game can draw on (_GET_RENDERTARGET_HASH_OF_ENTITY). One DUI can be on several objects. Before you delete the object call SetVimpDuiTexture(dui) or DestroyDui(dui).
+---@param dui integer #What CreateDui returned.
+---@param entity integer #An object with a screen, such as a television made with CreateObject.
+---@param target? integer #Which of the object's screens (default 0).
+---@param perSecond? integer #New pictures a second (default 30).
+---@return boolean #True when it is set.
+---@return string #Why not, when ok is false.
+function SetVimpDuiOnEntity(dui, entity, target, perSecond) end
+
+--- Shows a DUI in every game texture of the given size, for a render target the script made itself.
+--- Use a size nothing else in the game has (not 1280x720, for one). The whole DUI is shown, scaled to it. Without a size it takes the DUI off, which is needed before the object that shows it is deleted.
+---@param dui integer #What CreateDui returned.
+---@param texWidth? integer #Width in pixels of the game textures to fill; nothing takes the DUI off every texture.
+---@param texHeight? integer #Height in pixels of the game textures to fill.
+---@param perSecond? integer #New pictures a second (default 30).
+---@return boolean #True when it is set.
+---@return string #Why not, when ok is false.
+function SetVimpDuiTexture(dui, texWidth, texHeight, perSecond) end
 
 --- Gives one object a screen texture of its own (_SET_ENTITY_RENDER_TARGETS), which the game renders every frame.
 --- Script render targets (_ALLOCATE_RENDER_TARGET) are one texture for every object of a script; this one is the object's. With SetVimpPageTexture slots of the same sizes, each television shows its own page. Clear the slot before deleting the object: the game frees the texture with it.
@@ -781,6 +1022,222 @@ function SetVimpPhonePose(state) end
 --- With `loadscreen_manual_shutdown 'yes'` only this closes it (or VI:MP, three minutes after the player is in). ShutdownLoadingScreen() is the game's own native and does not touch the page.
 function ShutdownLoadingScreenNui() end
 
+--- Starts a looped particle effect at a place, for everyone near.
+--- Name the asset with UseParticleFxAsset before each start. It goes on until StopParticleFxLooped or RemoveParticleFx, or until the resource stops. The players near this one see it too, at most 8 at once.
+---@param effect string|integer #The effect's name in the asset, or its hash.
+---@param x number #X in meters.
+---@param y number #Y in meters.
+---@param z number #Z in meters.
+---@param rotX number #Turn around X in degrees.
+---@param rotY number #Turn around Y in degrees.
+---@param rotZ number #Turn around Z in degrees.
+---@param scale number #Above 0, at most 100.
+---@param flipX boolean #Turns the X axis over.
+---@param flipY boolean #Turns the Y axis over.
+---@param flipZ boolean #Turns the Z axis over.
+---@return integer #Its handle, 0 when it did not start.
+---@return string|nil #Why it did not start.
+function StartNetworkedParticleFxLoopedAtCoord(effect, x, y, z, rotX, rotY, rotZ, scale, flipX, flipY, flipZ) end
+
+--- Starts a looped particle effect on an entity, for everyone near.
+--- Name the asset with UseParticleFxAsset before each start. It goes on until StopParticleFxLooped or RemoveParticleFx, or until the resource stops. The players near this one see it too, at most 8 at once. The entity must be a player or a shared car or person.
+---@param effect string|integer #The effect's name in the asset, or its hash.
+---@param entity VimpEntityHandle #What it is on.
+---@param offX number #Offset X in meters.
+---@param offY number #Offset Y in meters.
+---@param offZ number #Offset Z in meters.
+---@param rotX number #Turn around X in degrees.
+---@param rotY number #Turn around Y in degrees.
+---@param rotZ number #Turn around Z in degrees.
+---@param scale number #Above 0, at most 100.
+---@param flipX boolean #Turns the X axis over.
+---@param flipY boolean #Turns the Y axis over.
+---@param flipZ boolean #Turns the Z axis over.
+---@return integer #Its handle, 0 when it did not start.
+---@return string|nil #Why it did not start.
+function StartNetworkedParticleFxLoopedOnEntity(effect, entity, offX, offY, offZ, rotX, rotY, rotZ, scale, flipX, flipY, flipZ) end
+
+--- Starts a looped particle effect on a bone of an entity, for everyone near.
+--- Name the asset with UseParticleFxAsset before each start. It goes on until StopParticleFxLooped or RemoveParticleFx, or until the resource stops. The players near this one see it too, at most 8 at once. The entity must be a player or a shared car or person.
+---@param effect string|integer #The effect's name in the asset, or its hash.
+---@param entity VimpEntityHandle #What it is on.
+---@param offX number #Offset X in meters.
+---@param offY number #Offset Y in meters.
+---@param offZ number #Offset Z in meters.
+---@param rotX number #Turn around X in degrees.
+---@param rotY number #Turn around Y in degrees.
+---@param rotZ number #Turn around Z in degrees.
+---@param boneIndex integer #The bone's index; -1 for none.
+---@param scale number #Above 0, at most 100.
+---@param flipX boolean #Turns the X axis over.
+---@param flipY boolean #Turns the Y axis over.
+---@param flipZ boolean #Turns the Z axis over.
+---@return integer #Its handle, 0 when it did not start.
+---@return string|nil #Why it did not start.
+function StartNetworkedParticleFxLoopedOnEntityBone(effect, entity, offX, offY, offZ, rotX, rotY, rotZ, boneIndex, scale, flipX, flipY, flipZ) end
+
+--- Plays a particle effect once at a place, for everyone near.
+--- Name the asset with UseParticleFxAsset before each start. The players near this one see it too, at most 20 a second.
+---@param effect string|integer #The effect's name in the asset, or its hash.
+---@param x number #X in meters.
+---@param y number #Y in meters.
+---@param z number #Z in meters.
+---@param rotX number #Turn around X in degrees.
+---@param rotY number #Turn around Y in degrees.
+---@param rotZ number #Turn around Z in degrees.
+---@param scale number #Above 0, at most 100.
+---@param flipX boolean #Turns the X axis over.
+---@param flipY boolean #Turns the Y axis over.
+---@param flipZ boolean #Turns the Z axis over.
+---@return boolean #True once the game was asked for it.
+---@return string|nil #Why it did not start.
+function StartNetworkedParticleFxNonLoopedAtCoord(effect, x, y, z, rotX, rotY, rotZ, scale, flipX, flipY, flipZ) end
+
+--- Plays a particle effect once on an entity, for everyone near.
+--- Name the asset with UseParticleFxAsset before each start. The players near this one see it too, at most 20 a second. The entity must be a player or a shared car or person.
+---@param effect string|integer #The effect's name in the asset, or its hash.
+---@param entity VimpEntityHandle #What it is on.
+---@param offX number #Offset X in meters.
+---@param offY number #Offset Y in meters.
+---@param offZ number #Offset Z in meters.
+---@param rotX number #Turn around X in degrees.
+---@param rotY number #Turn around Y in degrees.
+---@param rotZ number #Turn around Z in degrees.
+---@param scale number #Above 0, at most 100.
+---@param flipX boolean #Turns the X axis over.
+---@param flipY boolean #Turns the Y axis over.
+---@param flipZ boolean #Turns the Z axis over.
+---@return boolean #True once the game was asked for it.
+---@return string|nil #Why it did not start.
+function StartNetworkedParticleFxNonLoopedOnEntity(effect, entity, offX, offY, offZ, rotX, rotY, rotZ, scale, flipX, flipY, flipZ) end
+
+--- Plays a particle effect once on a bone of an entity, for everyone near.
+--- Name the asset with UseParticleFxAsset before each start. The players near this one see it too, at most 20 a second. The entity must be a player or a shared car or person.
+---@param effect string|integer #The effect's name in the asset, or its hash.
+---@param entity VimpEntityHandle #What it is on.
+---@param offX number #Offset X in meters.
+---@param offY number #Offset Y in meters.
+---@param offZ number #Offset Z in meters.
+---@param rotX number #Turn around X in degrees.
+---@param rotY number #Turn around Y in degrees.
+---@param rotZ number #Turn around Z in degrees.
+---@param boneIndex integer #The bone's index; -1 for none.
+---@param scale number #Above 0, at most 100.
+---@param flipX boolean #Turns the X axis over.
+---@param flipY boolean #Turns the Y axis over.
+---@param flipZ boolean #Turns the Z axis over.
+---@return boolean #True once the game was asked for it.
+---@return string|nil #Why it did not start.
+function StartNetworkedParticleFxNonLoopedOnEntityBone(effect, entity, offX, offY, offZ, rotX, rotY, rotZ, boneIndex, scale, flipX, flipY, flipZ) end
+
+--- Starts a looped particle effect at a place, in this game only.
+--- Name the asset with UseParticleFxAsset before each start. It goes on until StopParticleFxLooped or RemoveParticleFx, or until the resource stops.
+---@param effect string|integer #The effect's name in the asset, or its hash.
+---@param x number #X in meters.
+---@param y number #Y in meters.
+---@param z number #Z in meters.
+---@param rotX number #Turn around X in degrees.
+---@param rotY number #Turn around Y in degrees.
+---@param rotZ number #Turn around Z in degrees.
+---@param scale number #Above 0, at most 100.
+---@param flipX boolean #Turns the X axis over.
+---@param flipY boolean #Turns the Y axis over.
+---@param flipZ boolean #Turns the Z axis over.
+---@return integer #Its handle, 0 when it did not start.
+---@return string|nil #Why it did not start.
+function StartParticleFxLoopedAtCoord(effect, x, y, z, rotX, rotY, rotZ, scale, flipX, flipY, flipZ) end
+
+--- Starts a looped particle effect on an entity, in this game only.
+--- Name the asset with UseParticleFxAsset before each start. It goes on until StopParticleFxLooped or RemoveParticleFx, or until the resource stops.
+---@param effect string|integer #The effect's name in the asset, or its hash.
+---@param entity VimpEntityHandle #What it is on.
+---@param offX number #Offset X in meters.
+---@param offY number #Offset Y in meters.
+---@param offZ number #Offset Z in meters.
+---@param rotX number #Turn around X in degrees.
+---@param rotY number #Turn around Y in degrees.
+---@param rotZ number #Turn around Z in degrees.
+---@param scale number #Above 0, at most 100.
+---@param flipX boolean #Turns the X axis over.
+---@param flipY boolean #Turns the Y axis over.
+---@param flipZ boolean #Turns the Z axis over.
+---@return integer #Its handle, 0 when it did not start.
+---@return string|nil #Why it did not start.
+function StartParticleFxLoopedOnEntity(effect, entity, offX, offY, offZ, rotX, rotY, rotZ, scale, flipX, flipY, flipZ) end
+
+--- Starts a looped particle effect on a bone of an entity, in this game only.
+--- Name the asset with UseParticleFxAsset before each start. It goes on until StopParticleFxLooped or RemoveParticleFx, or until the resource stops.
+---@param effect string|integer #The effect's name in the asset, or its hash.
+---@param entity VimpEntityHandle #What it is on.
+---@param offX number #Offset X in meters.
+---@param offY number #Offset Y in meters.
+---@param offZ number #Offset Z in meters.
+---@param rotX number #Turn around X in degrees.
+---@param rotY number #Turn around Y in degrees.
+---@param rotZ number #Turn around Z in degrees.
+---@param boneIndex integer #The bone's index; -1 for none.
+---@param scale number #Above 0, at most 100.
+---@param flipX boolean #Turns the X axis over.
+---@param flipY boolean #Turns the Y axis over.
+---@param flipZ boolean #Turns the Z axis over.
+---@return integer #Its handle, 0 when it did not start.
+---@return string|nil #Why it did not start.
+function StartParticleFxLoopedOnEntityBone(effect, entity, offX, offY, offZ, rotX, rotY, rotZ, boneIndex, scale, flipX, flipY, flipZ) end
+
+--- Plays a particle effect once at a place, in this game only.
+--- Name the asset with UseParticleFxAsset before each start.
+---@param effect string|integer #The effect's name in the asset, or its hash.
+---@param x number #X in meters.
+---@param y number #Y in meters.
+---@param z number #Z in meters.
+---@param rotX number #Turn around X in degrees.
+---@param rotY number #Turn around Y in degrees.
+---@param rotZ number #Turn around Z in degrees.
+---@param scale number #Above 0, at most 100.
+---@param flipX boolean #Turns the X axis over.
+---@param flipY boolean #Turns the Y axis over.
+---@param flipZ boolean #Turns the Z axis over.
+---@return boolean #True once the game was asked for it.
+---@return string|nil #Why it did not start.
+function StartParticleFxNonLoopedAtCoord(effect, x, y, z, rotX, rotY, rotZ, scale, flipX, flipY, flipZ) end
+
+--- Plays a particle effect once on an entity, in this game only.
+--- Name the asset with UseParticleFxAsset before each start.
+---@param effect string|integer #The effect's name in the asset, or its hash.
+---@param entity VimpEntityHandle #What it is on.
+---@param offX number #Offset X in meters.
+---@param offY number #Offset Y in meters.
+---@param offZ number #Offset Z in meters.
+---@param rotX number #Turn around X in degrees.
+---@param rotY number #Turn around Y in degrees.
+---@param rotZ number #Turn around Z in degrees.
+---@param scale number #Above 0, at most 100.
+---@param flipX boolean #Turns the X axis over.
+---@param flipY boolean #Turns the Y axis over.
+---@param flipZ boolean #Turns the Z axis over.
+---@return boolean #True once the game was asked for it.
+---@return string|nil #Why it did not start.
+function StartParticleFxNonLoopedOnEntity(effect, entity, offX, offY, offZ, rotX, rotY, rotZ, scale, flipX, flipY, flipZ) end
+
+--- Plays a particle effect once on a bone of an entity, in this game only.
+--- Name the asset with UseParticleFxAsset before each start.
+---@param effect string|integer #The effect's name in the asset, or its hash.
+---@param entity VimpEntityHandle #What it is on.
+---@param offX number #Offset X in meters.
+---@param offY number #Offset Y in meters.
+---@param offZ number #Offset Z in meters.
+---@param rotX number #Turn around X in degrees.
+---@param rotY number #Turn around Y in degrees.
+---@param rotZ number #Turn around Z in degrees.
+---@param boneIndex integer #The bone's index; -1 for none.
+---@param scale number #Above 0, at most 100.
+---@param flipX boolean #Turns the X axis over.
+---@param flipY boolean #Turns the Y axis over.
+---@param flipZ boolean #Turns the Z axis over.
+---@return boolean #True once the game was asked for it.
+---@return string|nil #Why it did not start.
+function StartParticleFxNonLoopedOnEntityBone(effect, entity, offX, offY, offZ, rotX, rotY, rotZ, boneIndex, scale, flipX, flipY, flipZ) end
+
 --- Streams a large client-to-server event in rate-limited chunks.
 --- Prevents big client uploads from spiking latency or tripping burst limits.
 ---@param eventName string #Server event name.
@@ -796,6 +1253,20 @@ function TriggerLatentServerEvent(eventName, bps, ...) end
 ---@param bps integer #Maximum upload rate in bytes per second (0 defaults to 25000).
 function TriggerLatentServerEventInternal(eventName, payload, len, bps) end
 
+--- Calls a server Lua callback and passes the result to fn. Timeout and cooldown are optional.
+--- Timeout accepts 1 to 2147483647 ms and defaults to vimp_callback_timeout_ms or 5000 ms. A positive cooldown (up to 2147483647 ms) limits calls locally per resource, callback name and peer. While it is active, another call with a positive cooldown calls fn(nil, 'cooldown') without sending a request. Omit cooldown or set it to 0 to bypass it. Both durations must be integers.
+---@param name string|VimpCallbackOptions #Callback name in this resource (1 to 128 bytes) or a table with name and optional timeout and cooldown in milliseconds.
+---@param fn function #Receives the returned values or nil and an error code.
+---@param ... any #MessagePack arguments.
+function TriggerServerCallback(name, fn, ...) end
+
+--- Calls a server Lua callback with optional timeout and cooldown, waiting in the current coroutine.
+--- Timeout accepts 1 to 2147483647 ms and defaults to vimp_callback_timeout_ms or 5000 ms. A positive cooldown (up to 2147483647 ms) limits calls locally per resource, callback name and peer. While it is active, another call with a positive cooldown returns nil, 'cooldown' without sending a request. Omit cooldown or set it to 0 to bypass it. Both durations must be integers.
+---@param name string|VimpCallbackOptions #Callback name in this resource (1 to 128 bytes) or a table with name and optional timeout and cooldown in milliseconds.
+---@param ... any #MessagePack arguments.
+---@return any #Returned values, or nil and an error code.
+function TriggerServerCallbackAwait(name, ...) end
+
 --- Sends a reliable network event from the client to the server.
 --- Subject to server rate limiters (rateLimiter_netEvent_rate, rateLimiter_netEventFlood_rate, rateLimiter_netEventSize_rate).
 ---@param eventName string #Server event name (must be registered with RegisterNetEvent on the server).
@@ -809,13 +1280,28 @@ function TriggerServerEvent(eventName, ...) end
 ---@param len integer #Payload length.
 function TriggerServerEventInternal(eventName, payload, len) end
 
+--- Removes every NUI callback registered for a type.
+--- This also removes normal callbacks and callback types under the same name.
+---@param name string #Callback type to remove.
+function UnregisterRawNuiCallback(name) end
+
+--- Names the asset the next particle effect comes from.
+--- Load it first with RequestNamedPtfxAsset and wait for HasNamedPtfxAssetLoaded. Name it again before each start.
+---@param asset string|integer #The asset's name or its hash.
+function UseParticleFxAsset(asset) end
+
+--- Names the asset the next particle effect comes from.
+--- Load it first with RequestNamedPtfxAsset and wait for HasNamedPtfxAssetLoaded. Name it again before each start.
+---@param asset string|integer #The asset's name or its hash.
+function UseParticleFxAssetNextCall(asset) end
+
 --- Whether the server's loading screen page still covers the game.
 --- VI:MP's own. FiveM's GetIsLoadingScreenActive() is the game's native.
 ---@return boolean #Whether the server's loading screen still shows.
 function VimpIsLoadingScreenShown() end
 
 --- Client runtime catalogue seed. Game-native names: ScriptHook VI NativeDB
---- (CC BY 4.0, https://github.com/modpapi/scripthook-vi), via ViceHook.
+--- (CC BY 4.0, https://github.com/modpapi/scripthook-vi).
 --- Adapted here to VI:MP Lua ABI and editor annotations.
 
 --- Client native from the runtime catalogue (corroborated).

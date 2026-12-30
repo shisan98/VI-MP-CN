@@ -39,6 +39,7 @@ struct Item {
     float pos[3] = {};
     float rot[3] = {};  // pitch, roll, yaw (degrees)
     bool frozen = true, collision = true, visible = true, invincible = true;
+    bool exactPivot = false;  // MAPLOADER_WORLD 3 P lines store the model origin.
     int lod = 0;  // 0: the model's own draw distance
 };
 
@@ -227,6 +228,7 @@ inline Map parseRmp(const std::string& text, RmpDiagnostics* diag = nullptr) {
                          (col == 0 || col == 1) && (dmg == 0 || dmg == 1) && lod >= 30 && lod <= 155;
                     it.collision = col == 1;
                     it.invincible = dmg == 0;
+                    it.exactPivot = version == 3;
                     it.lod = lod;
                 }
             } else if (ok) {

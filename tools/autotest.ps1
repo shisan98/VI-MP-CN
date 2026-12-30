@@ -1,13 +1,12 @@
 # ViMP's game test, with nobody playing (a test tool: it sets VIMP_DEV=1).
-# Opens Larp 1 with its launcher profile's environment (instances.json) and VIMP_AUTOTEST=1: vimp.asi takes the
+# Opens Larp 1 with its launcher profile's environment (instances.json) and VIMP_AUTOTEST=1: vimp.dll takes the
 # player along a fixed route (standing, jumps, walk, zigzag run, sprint) and measures the mirror in each part.
 # Takes screenshots, waits for "autotest: done", closes the game and leaves everything in runs\autotest\<date>.
 # Its own vimp-server on -Server (127.0.0.1:7799 by default, so a server someone else runs on 7788 is left alone).
 #
-#   powershell -ExecutionPolicy Bypass -File tools\autotest.ps1 [-Move lead] [-JumpMode 5] [-Minutes 12] [-Extra 'VIMP_X=1;...']
+#   powershell -ExecutionPolicy Bypass -File tools\autotest.ps1 [-Move lead] [-Minutes 12] [-Extra 'VIMP_X=1;...']
 param(
     [string]$Move = 'blend',
-    [string]$JumpMode = '5',
     [int]$Minutes = 12,
     [string]$Profile = 'Larp 1',
     [int]$ShotEverySec = 20,
@@ -54,15 +53,16 @@ while ((Test-Path $lock) -or (Test-Path ($lock -replace '\.txt$', '2.txt')) -or 
 }
 "ViMP autotest, thread sincronizacion ($Move) - $(Get-Date -Format s), up to ~15 min" | Set-Content $lock
 
-# Our vimp.asi: another thread may have installed its own. With the lock taken, this checkout's goes in.
-$own = "$repo\build\client\Release\vimp.asi"; $inst = 'C:\Projects\VIctory-runs\larp-runtime\mods\vimp.asi'
+# Our vimp.dll: another thread may have installed its own. With the lock taken, this checkout's goes in.
+$own = "$repo\build\client\Release\vimp.dll"; $inst = 'C:\Projects\VIctory-runs\larp-runtime\mods\vimp.dll'
 if ((Test-Path $own) -and ((-not (Test-Path $inst)) -or (Get-FileHash $own).Hash -ne (Get-FileHash $inst).Hash)) {
     # Keep the one that was there, to put it back when the run ends.
-    $prev = "$out\vimp.asi.antes"
+    $prev = "$out\vimp.dll.antes"
     if (Test-Path $inst) { Copy-Item $inst $prev -Force }
-    Copy-Item $own $inst -Force; Note 'vimp.asi installed (the one in mods was not this checkout''s)'
+    Copy-Item $own $inst -Force; Note 'vimp.dll installed (the one in mods was not this checkout''s)'
 }
-Note ("vimp.asi " + (Get-FileHash $inst).Hash.Substring(0, 12))
+Remove-Item (Join-Path (Split-Path $inst) 'vimp.asi') -ErrorAction SilentlyContinue  # an older VI:MP's: vimp.dll leaves the game to it
+Note ("vimp.dll " + (Get-FileHash $inst).Hash.Substring(0, 12))
 
 # Our own vimp-server on $Server, unless one already answers there (stopped at the end only if we started it).
 $srvHost, $srvPort = $Server.Split(':')
@@ -99,9 +99,10 @@ if ($p.Controls -eq 'mnk' -and (Test-Path "$runner\controls.ini")) { $envs.LARP_
 foreach ($line in ("$($p.ExtraEnv)" -split "`n")) { $t = $line.Trim(); $i = $t.IndexOf('='); if ($i -gt 0 -and -not $t.StartsWith('#')) { $envs[$t.Substring(0, $i).Trim()] = $t.Substring($i + 1).Trim() } }
 $vlog = "vimp-autotest-$stamp.log"
 $envs.VIMP_SERVER = $Server; $envs.VIMP_NAME = $Profile; $envs.VIMP_LOG = $vlog
-$envs.VIMP_DEV = '1'; $envs.VIMP_AUTOTEST = '1'; $envs.VIMP_MOVE = $Move; $envs.VIMP_JUMP_MODE = $JumpMode; $envs.VIMP_MIRROR = '1'
+$envs.VIMP_DATA_DIR = $mods  # its vimp.ini and logs, where this script looks for them (client\datadir.h)
+$envs.VIMP_DEV = '1'; $envs.VIMP_AUTOTEST = '1'; $envs.VIMP_MOVE = $Move; $envs.VIMP_MIRROR = '1'
 if ($Vista) {
-    # Light, to capture fast; the top camera and the route in the 40 x 40 m square (vista=1 in vimp.asi).
+    # Light, to capture fast; the top camera and the route in the 40 x 40 m square (vista=1 in vimp.dll).
     $envs.VIMP_VISTA = '1'; $envs.LARP_RESOLUTION = '1920x1080'; $envs.LARP_FRAME_RATE = '60'; $envs.LARP_FRAME_GENERATION = 'off'
 }
 foreach ($kv in ($Extra -split ';')) { $i = $kv.IndexOf('='); if ($i -gt 0) { $envs[$kv.Substring(0, $i).Trim()] = $kv.Substring($i + 1).Trim() } }
@@ -113,7 +114,7 @@ $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.WorkingDirector
 foreach ($k in @($psi.EnvironmentVariables.Keys)) { if ($k -like 'LARP_*' -or $k -like 'VIMP_*') { $psi.EnvironmentVariables.Remove($k) } }
 foreach ($e in $envs.GetEnumerator()) { $psi.EnvironmentVariables[$e.Key] = "$($e.Value)" }
 $cmd = [System.Diagnostics.Process]::Start($psi)
-Note "Larp open ($Profile, move=$Move, jump_mode=$JumpMode, server $Server). Log: $mods\$vlog"
+Note "Larp open ($Profile, move=$Move, server $Server). Log: $mods\$vlog"
 
 function Game { Get-Process larp -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1 }
 function Shot($name) {
@@ -124,7 +125,7 @@ function Shot($name) {
     $gr = [System.Drawing.Graphics]::FromImage($bmp); $gr.CopyFromScreen($r.L, $r.T, 0, 0, $bmp.Size)
     $bmp.Save("$out\$name.png", [System.Drawing.Imaging.ImageFormat]::Png); $gr.Dispose(); $bmp.Dispose()
 }
-# Top view: a small frame (1280 px) in JPEG, captioned with the time and the part (vimp.asi writes vimp-tramo.txt).
+# Top view: a small frame (1280 px) in JPEG, captioned with the time and the part (vimp.dll writes vimp-tramo.txt).
 $script:fr = 0; $script:skipped = 0
 $jpg = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
 $jp = New-Object System.Drawing.Imaging.EncoderParameters 1
@@ -172,7 +173,7 @@ while ((Get-Date) -lt $deadline) {
     $log = "$mods\$vlog"
     $text = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
     if ($text -match 'autotest: (the mirror is here|ready)' -and -not $fronted) { $fronted = Front; Note "Game in front: $fronted" }
-    # Until vimp.asi starts (in the world): the start screen wants Space (PLAYER) and maybe Enter.
+    # Until vimp.dll starts (in the world): the start screen wants Space (PLAYER) and maybe Enter.
     if (-not ($text -match 'autotest: (the mirror is here|ready)|mirror: a copy|created in') -and (Game) -and ((Get-Date) - $lastKey).TotalSeconds -ge 8) {
         if (Front) { $keys++; $k = if ($keys % 3 -eq 0) { 0x0D } else { 0x20 }; [W]::Tap($k); Note ("Key {0} on the start screen" -f $(if ($k -eq 0x0D) { 'Enter' } else { 'Space' })) }
         $lastKey = Get-Date
@@ -190,8 +191,8 @@ Note $(if ($done) { 'Test done.' } else { 'Not done in time.' })
 Get-Process larp -ErrorAction SilentlyContinue | Stop-Process -Force
 try { if (-not $cmd.HasExited) { $cmd.Kill() } } catch {}
 Start-Sleep 2
-if ((Test-Path "$out\vimp.asi.antes") -and -not (Get-Process larp -ErrorAction SilentlyContinue)) {
-    Copy-Item "$out\vimp.asi.antes" $inst -Force; Note 'the vimp.asi that was there is back in mods'
+if ((Test-Path "$out\vimp.dll.antes") -and -not (Get-Process larp -ErrorAction SilentlyContinue)) {
+    Copy-Item "$out\vimp.dll.antes" $inst -Force; Note 'the vimp.dll that was there is back in mods'
 }
 if ($script:ownServer) { Stop-Process -Id $script:ownServer.Id -Force -ErrorAction SilentlyContinue }
 Remove-Item $lock -ErrorAction SilentlyContinue

@@ -5,6 +5,13 @@
 --- Server-only. Used in cancelable server events such as chatMessage, weaponDamageEvent, and playerConnecting, or custom TriggerEvent chains checked via WasEventCanceled().
 function CancelEvent() end
 
+--- Takes a player's wanted stars away.
+--- The same as SetPlayerWantedLevel(player, 0).
+---@param player integer #Server player ID.
+---@return boolean #True once the player's game was told.
+---@return string #Why not.
+function ClearPlayerWantedLevel(player) end
+
 --- Deletes a vehicle for everyone, its owner's game included.
 --- A client from before this keeps the vehicle for its own player, and no one else sees it.
 ---@param entity integer #Vehicle network id.
@@ -53,6 +60,14 @@ function FindKvp(handle) end
 
 --- No-op on the server because every KVP write is committed to SQLite immediately.
 function FlushResourceKvp() end
+
+--- Holds a player still until told otherwise.
+--- Players only. It lasts over a change of body and ends when the player leaves the server. An older client does nothing.
+---@param ped integer #The player's ped on the server: GetPlayerPed(id).
+---@param on boolean #True holds the player still, false lets it move.
+---@return boolean #True once the player's game was told.
+---@return string #Why not.
+function FreezeEntityPosition(ped, on) end
 
 --- Returns server IDs for all connected player peds.
 --- Server-only.
@@ -148,6 +163,12 @@ function GetPlayerPing(playerId) end
 ---@return integer #Current routing bucket ID (0 by default).
 function GetPlayerRoutingBucket(playerId) end
 
+--- The wanted stars a player's own game shows them.
+--- 0 for a client that does not say them (0.3.9 and older).
+---@param player integer #Server player ID.
+---@return integer #0 to 5.
+function GetPlayerWantedLevel(player) end
+
 --- Returns a list of all currently connected player IDs.
 --- Matches FiveM's behavior of returning string IDs.
 ---@return table #Array of connected player server IDs as strings (e.g. {'1', '2'}).
@@ -183,6 +204,15 @@ function GetStateBagKeys(bagName) end
 ---@param vehicle integer #Vehicle network ID.
 ---@return table|nil #Hash of every item fitted, or nil while its owner has not reported any.
 function GetVehicleTuningParts(vehicle) end
+
+--- Gives a player a weapon.
+--- It waits up to a minute for a player who is still joining. An older client does nothing.
+---@param ped integer #The player's ped on the server: GetPlayerPed(id).
+---@param weapon string|integer #A WEAPONSPEC_* name or its hash.
+---@param ammo? integer #Rounds, 0 to 9999 (default 120).
+---@return boolean #True once the player's game was told.
+---@return string #Why not.
+function GiveWeaponToPed(ped, weapon, ammo) end
 
 --- Checks ACE permission for the current execution context (active player source or current resource).
 --- Server-only.
@@ -238,6 +268,27 @@ function NetworkGetNetworkIdFromEntity(entity) end
 ---@param listener function #Callback(channel, message): 'script:<resource>' or 'server', and the line ending with a newline.
 function RegisterConsoleListener(listener) end
 
+--- Registers a Lua callback that the client can call in this resource.
+--- Validate all input on the server.
+---@param name string #Callback name in this resource, 1 to 128 bytes.
+---@param fn function #Handler receiving (playerId, ...). May yield and return multiple values.
+function RegisterServerCallback(name, fn) end
+
+--- Takes every weapon from a player.
+--- The game keeps the ones that came with the save. An older client does nothing.
+---@param ped integer #The player's ped on the server: GetPlayerPed(id).
+---@return boolean #True once the player's game was told.
+---@return string #Why not.
+function RemoveAllPedWeapons(ped) end
+
+--- Takes a weapon from a player.
+--- The game keeps the ones that came with the save. An older client does nothing.
+---@param ped integer #The player's ped on the server: GetPlayerPed(id).
+---@param weapon string|integer #A WEAPONSPEC_* name or its hash.
+---@return boolean #True once the player's game was told.
+---@return string #Why not.
+function RemoveWeaponFromPed(ped, weapon) end
+
 --- Writes a file inside a started server resource directory.
 --- Server-only. Creates parent subdirectories automatically. With vimp_autoreload 1, writing inside a resource's own folder triggers a hot restart — use KVP/SQLite or a separate data resource instead.
 ---@param resourceName string #Name of a started resource.
@@ -265,11 +316,29 @@ function SetConvarReplicated(name, value) end
 ---@param value string #New value replicated to all connected and future clients.
 function SetConvarServerInfo(name, value) end
 
+--- Moves a player or a vehicle: the server tells their game, or the vehicle's owner's, which does it.
+--- Whoever is in a vehicle moves with it; one the server keeps because no one is near answers false. Not for NPCs. No VimpAllowTeleport is needed. After more than 150 m the player is held still for 1.5 s while the ground loads. An older client does nothing.
+---@param ped integer #The player's ped on the server (GetPlayerPed(id)), or a vehicle.
+---@param x number|VimpVector3 #Metres, or the whole place as a vector3.
+---@param y number #Metres.
+---@param z number #Metres.
+---@return boolean #True once the player's game was told.
+---@return string #Why not.
+function SetEntityCoords(ped, x, y, z) end
+
 --- Sets how far away observers in the same routing bucket can see this entity.
 --- Overrides SetPlayerCullingRadius for this entity until reset or removal.
 ---@param entity integer #Server entity network ID.
 ---@param radius number #Radius in metres, or 0 to use each observer's range.
 function SetEntityDistanceCullingRadius(entity, radius) end
+
+--- Turns a player.
+--- Players only. An older client does nothing.
+---@param ped integer #The player's ped on the server: GetPlayerPed(id).
+---@param heading number #As in a client script.
+---@return boolean #True once the player's game was told.
+---@return string #Why not.
+function SetEntityHeading(ped, heading) end
 
 --- Assigns a synced entity to an isolated routing bucket.
 ---@param entity integer #Server entity network ID.
@@ -280,6 +349,14 @@ function SetEntityRoutingBucket(entity, bucket) end
 --- req: address, method, path (what follows the resource's name, with the query), headers, setDataHandler(function(body) end), setCancelHandler(function() end). res: writeHead(status, headers), write(data), send(data). sv_password does not cover these pages and behind a proxy req.address is the proxy's: check a secret header or a signature. Limits are in docs/SERVER-API.md.
 ---@param handler function #Callback(req, res) for each web request, or nil to stop answering. It runs in a thread, so it may Wait before it answers.
 function SetHttpHandler(handler) end
+
+--- Sets the armour on each piece of body armour a player wears.
+--- A player who wears none gets none. An older client does nothing.
+---@param ped integer #The player's ped on the server: GetPlayerPed(id).
+---@param amount integer #0 to 100.
+---@return boolean #True once the player's game was told.
+---@return string #Why not.
+function SetPedArmour(ped, amount) end
 
 --- Sets how far this player sees synced players, vehicles and NPCs in the same routing bucket.
 --- An entity's own radius takes precedence. Entities leave scope 50 m beyond the entry radius.
@@ -292,6 +369,14 @@ function SetPlayerCullingRadius(playerId, radius) end
 ---@param playerId integer|string #Player server ID.
 ---@param bucket integer #Routing bucket / dimension ID (default 0).
 function SetPlayerRoutingBucket(playerId, bucket) end
+
+--- Gives a player that many wanted stars.
+--- Going down clears them first. The game may change them again. An older client does nothing.
+---@param player integer #Server player ID.
+---@param level integer #0 to 5 stars.
+---@return boolean #True once the player's game was told.
+---@return string #Why not.
+function SetPlayerWantedLevel(player, level) end
 
 --- Asks the game that owns a vehicle to fit parts on it; the rest stays.
 --- At most 64 items and slots in all. The request waits up to 10 seconds for an owner that can fit them and follows the vehicle to a new one. Read GetVehicleTuningParts to know what was fitted.
@@ -324,6 +409,22 @@ function StopResource(resourceName) end
 ---@param playerId integer|string #Player server ID.
 ---@param reason string #Ban reason.
 function TempBanPlayer(playerId, reason) end
+
+--- Calls a client Lua callback and passes the result to fn. Timeout and cooldown are optional.
+--- Timeout accepts 1 to 2147483647 ms and defaults to vimp_callback_timeout_ms or 5000 ms. A positive cooldown (up to 2147483647 ms) limits calls locally per resource, callback name and peer. While it is active, another call with a positive cooldown calls fn(nil, 'cooldown') without sending a request. Omit cooldown or set it to 0 to bypass it. Both durations must be integers.
+---@param name string|VimpCallbackOptions #Callback name in this resource (1 to 128 bytes) or a table with name and optional timeout and cooldown in milliseconds.
+---@param target integer|string #One connected player ID. Broadcasting is not supported.
+---@param fn function #Receives the returned values or nil and an error code.
+---@param ... any #MessagePack arguments.
+function TriggerClientCallback(name, target, fn, ...) end
+
+--- Calls a client Lua callback with optional timeout and cooldown, waiting in the current coroutine.
+--- Timeout accepts 1 to 2147483647 ms and defaults to vimp_callback_timeout_ms or 5000 ms. A positive cooldown (up to 2147483647 ms) limits calls locally per resource, callback name and peer. While it is active, another call with a positive cooldown returns nil, 'cooldown' without sending a request. Omit cooldown or set it to 0 to bypass it. Both durations must be integers.
+---@param name string|VimpCallbackOptions #Callback name in this resource (1 to 128 bytes) or a table with name and optional timeout and cooldown in milliseconds.
+---@param target integer|string #One connected player ID. Broadcasting is not supported.
+---@param ... any #MessagePack arguments.
+---@return any #Returned values, or nil and an error code.
+function TriggerClientCallbackAwait(name, target, ...) end
 
 --- Sends a reliable network event from the server to one client or all clients (-1).
 --- TriggerClientEvent('chat:addMessage', target, msg) also prints directly into VI:MP's built-in chat (string or table with args, truncated at 150 chars).

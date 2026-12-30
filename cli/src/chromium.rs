@@ -136,7 +136,7 @@ fn fetch(w: &Wanted, part: &Path, progress: &mut impl FnMut(u64) -> bool) -> Res
 
 /// Downloads, checks and puts in place what `missing` found. Anything that goes wrong leaves WebView2 in charge.
 pub fn install(dir: &Path, w: &Wanted, mut progress: impl FnMut(u64, u64) -> bool) -> Result<(), String> {
-    let work = std::env::temp_dir().join("vimp-chromium").join(&w.sha256);
+    let work = dir.join(".vimp-chromium").join(&w.sha256);
     std::fs::create_dir_all(&work).map_err(|e| format!("cannot make {}: {e}", work.display()))?;
     let part = work.join("chromium.zip");
     let mut last = Instant::now();
@@ -157,6 +157,7 @@ pub fn install(dir: &Path, w: &Wanted, mut progress: impl FnMut(u64, u64) -> boo
     std::fs::create_dir_all(&files).map_err(|e| format!("cannot make {}: {e}", files.display()))?;
     let out = update::tool("tar").arg("-xf").arg(&part).arg("-C").arg(&files).output().map_err(|e| format!("cannot run tar.exe: {e}"))?;
     if !out.status.success() {
+        let _ = std::fs::remove_dir_all(&files);
         return Err(format!("cannot unzip {}: {}", w.asset, String::from_utf8_lossy(&out.stderr).trim()));
     }
     if let Some(f) = NEEDED.iter().find(|f| !files.join(FOLDER).join(f).is_file()) {
@@ -173,7 +174,7 @@ pub fn install(dir: &Path, w: &Wanted, mut progress: impl FnMut(u64, u64) -> boo
     }
     update::install_chromium(&files, dir)?;
     std::fs::write(&stamp, format!("{}\n", w.version)).map_err(|e| format!("cannot write {}: {e}", stamp.display()))?;
-    let _ = std::fs::remove_dir_all(std::env::temp_dir().join("vimp-chromium"));
+    let _ = std::fs::remove_dir_all(&work);
     Ok(())
 }
 
@@ -222,7 +223,7 @@ mod tests {
     fn chromium_live() {
         let dir = PathBuf::from(std::env::var_os("VIMP_TEST_INSTALL").unwrap());
         let wanted = missing(&dir).expect("Chromium is missing");
-        let part = std::env::temp_dir().join("vimp-chromium").join(&wanted.sha256).join("chromium.zip");
+        let part = dir.join(".vimp-chromium").join(&wanted.sha256).join("chromium.zip");
         let _ = std::fs::remove_file(&part); // a whole one from an earlier run would leave nothing to stop
         assert_eq!(install(&dir, &wanted, |_, _| false).unwrap_err(), "stopped");
         let first = std::fs::metadata(&part).unwrap().len().min(wanted.size / 2); // a disk may be done before it stops

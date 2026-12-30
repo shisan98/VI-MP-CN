@@ -1504,8 +1504,11 @@
   const pct = (p) => `${Math.round((p || 0) * 100)}%`;
   function updNote() {
     const u = st.update; if (!u) return '';
+    if (u.status === 'downloading' && !u.progress) return t('upd.connect');
+    if (u.status === 'downloading' && u.progress >= 1) return t('upd.verify');
+    if (u.extracting) return t('upd.extract');
     // upd.<status>: {cur} is upd.you, {latest} the new version.
-    const v = { current: u.current, latest: u.latest, progress: pct(u.progress), error: u.error || t('upd.noanswer') };
+    const v = { current: u.current, latest: u.latest, progress: u.bytes ? ((u.bytes / 1e6).toFixed(2) + ' / ' + (u.size / 1e6).toFixed(1) + ' MB · ' + pct(u.progress)) : pct(u.progress), error: u.error || t('upd.noanswer') };
     const cur = t('upd.you', v);
     const k = u.status === 'current' && u.pin ? 'current.pin' : u.status;
     return ['checking', 'current', 'current.pin', 'no_release', 'available', 'pinned', 'downloading', 'installing', 'restarting', 'updated', 'error', 'off', 'dev'].includes(k)
@@ -1524,7 +1527,7 @@
   }
   function updFooter() {
     const u = st.update; if (!u) return '';
-    const v = { version: u.latest, progress: pct(u.progress) };
+    const v = { version: u.latest, progress: u.progress ? pct(u.progress) : '…' };
     const link = u.status === 'available' ? `<a class="upd new" id="upd-install">${th('hub.update', v)}</a>`
       : u.status === 'pinned' ? `<span class="upd-pin">${th('updf.out', v)}</span> · <a class="upd new" id="upd-resume" title="${esc(t('updf.resume.title'))}">${esc(t('updf.resume'))}</a>`
       : u.pin && ['current','no_release'].includes(u.status) ? `<a class="upd" id="upd-resume" title="${esc(t('updf.resume.title'))}">${esc(t('updf.resume'))}</a>`
@@ -2208,7 +2211,7 @@
       if (worded) n = { ...n, text: t(n.key, n.vars) };
       if (st.join) {
         if (n.kind === 'bad') return endJoin(n.text, worded && !mac);
-        if (n.kind === 'ok' && /game|starting/i.test(n.text || '')) {
+        if (n.kind === 'ok' && /game|starting|游戏正在启动/i.test(n.text || '')) {
           st.join.progress = Math.max(st.join.progress || 0, 0.94);
           st.join.log = [...(st.join.log || []), n.text];
           drawJoin();

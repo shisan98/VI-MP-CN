@@ -1774,12 +1774,12 @@ impl Host {
                 let Some(addr) = field(msg, if cmd == "play" { "id" } else { "addr" }) else { return };
                 let addr = addr.trim().to_string();
                 if resolve(&addr).is_none() {
-                    return self.notice("bad", &format!("{addr} is not an address (IP or name, and :port)"));
+                    return self.notice_key("bad", "notice.address", &[("addr", &addr.to_string())], &format!("{addr} is not an address (IP or name, and :port)"));
                 }
                 // One game at a time until it is in (or gone): a second Connect while it starts is not a second game.
                 let free = |s| s != STAGE_LAUNCHING && s != STAGE_STARTING;
                 if self.stage.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |s| free(s).then_some(STAGE_LAUNCHING)).is_err() {
-                    return self.notice("info", "The game is starting already: it takes a minute or two.");
+                    return self.notice_key("info", "notice.starting", &[], "The game is starting already: it takes a minute or two.");
                 }
                 let addr = if addr.contains(':') { addr } else { format!("{addr}:{DEFAULT_PORT}") };
                 let label = field(msg, "serverName").filter(|s| !s.is_empty());
@@ -1824,7 +1824,7 @@ impl Host {
                 if field(msg, "on").as_deref() == Some("false") {
                     let Some(addr) = field(msg, "addr") else { return };
                     if ctx.cfg.remove(MANUAL, &addr) {
-                        self.notice("info", &format!("{addr} removed from the list."));
+                        self.notice_key("info", "notice.removed", &[("addr", &addr.to_string())], &format!("{addr} removed from the list."));
                     }
                 } else {
                     let addr = match manual_addr(&field(msg, "host").unwrap_or_default(), &field(msg, "port").unwrap_or_default()) {
@@ -1832,12 +1832,12 @@ impl Host {
                         Err(e) => return self.notice("bad", &e),
                     };
                     if resolve(&addr).is_none() {
-                        return self.notice("bad", &format!("Cannot find {addr}: check the name, or use the IP."));
+                        return self.notice_key("bad", "notice.resolve", &[("addr", &addr.to_string())], &format!("Cannot find {addr}: check the name, or use the IP."));
                     }
                     let name: String =
                         field(msg, "name").unwrap_or_default().chars().filter(|c| !"=[]\r\n".contains(*c)).collect::<String>().trim().to_string();
                     ctx.cfg.set(MANUAL, &addr, &name);
-                    self.notice("ok", &format!("{addr} added. It stays in the list until you remove it."));
+                    self.notice_key("ok", "notice.add", &[("addr", &addr.to_string())], &format!("{addr} added. It stays in the list until you remove it."));
                 }
                 if let Err(e) = ctx.save() {
                     self.notice("bad", &e);
@@ -1847,7 +1847,7 @@ impl Host {
             "open" => {
                 let Some(url) = field(msg, "link").as_deref().and_then(link_url) else { return };
                 if !open_url(url) {
-                    self.notice("bad", &format!("Could not open {url}"));
+                    self.notice_key("bad", "notice.open", &[("url", &url.to_string())], &format!("Could not open {url}"));
                 }
             }
             "diag" => {
@@ -1856,13 +1856,13 @@ impl Host {
             }
             "logs_open" => {
                 if !show_in_explorer(&diag::dir(), false) {
-                    self.notice("bad", &format!("Could not open {}", diag::dir().display()));
+                    self.notice_key("bad", "notice.logdir", &[("path", &diag::dir().display().to_string())], &format!("Could not open {}", diag::dir().display()));
                 }
             }
             "copy" => {
                 if let Some(t) = field(msg, "text") {
                     if clipboard(&t) {
-                        self.notice("ok", &format!("{t} copied"));
+                        self.notice_key("ok", "notice.copy", &[("t", &t.to_string())], &format!("{t} copied"));
                     }
                 }
             }
@@ -1889,7 +1889,7 @@ impl Host {
                 let ctx = Ctx::load();
                 let (cfg, bad) = host_cfg_from(msg, host_cfg(&ctx));
                 if !bad.is_empty() {
-                    return self.notice("bad", &format!("Not saved. {}.", bad.join(". ")));
+                    return self.notice_key("bad", "notice.unsaved", &[("error", &bad.join("。"))], &format!("Not saved. {}.", bad.join(". ")));
                 }
                 let path = host_cfg_path();
                 let wrote = path
@@ -1910,7 +1910,7 @@ impl Host {
                         let _ = me.refresh.send(());
                     });
                 } else {
-                    self.notice("ok", &format!("Saved to {}.", path.display()));
+                    self.notice_key("ok", "notice.savedpath", &[("path", &path.display().to_string())], &format!("Saved to {}.", path.display()));
                     let _ = self.refresh.send(());
                 }
             }
@@ -1976,7 +1976,7 @@ impl Host {
             }
             "host_stop" => {
                 if self.stop_hosted() {
-                    self.notice("info", "The server stopped.");
+                    self.notice_key("info", "notice.stopped", &[], "The server stopped.");
                 }
                 let _ = self.refresh.send(());
             }
@@ -2032,9 +2032,9 @@ impl Host {
                 }
                 match ctx.save() {
                     Err(e) => self.notice("bad", &e),
-                    Ok(()) if bad.is_empty() && setup => self.notice("ok", "All set. Pick a server and press Connect."),
-                    Ok(()) if bad.is_empty() => self.notice("ok", "Settings saved."),
-                    Ok(()) => self.notice("bad", &format!("Saved the rest. {}", bad.join(". "))),
+                    Ok(()) if bad.is_empty() && setup => self.notice_key("ok", "notice.setup", &[], "All set. Pick a server and press Connect."),
+                    Ok(()) if bad.is_empty() => self.notice_key("ok", "notice.saved", &[], "Settings saved."),
+                    Ok(()) => self.notice_key("bad", "notice.partial", &[("error", &bad.join("。"))], &format!("Saved the rest. {}", bad.join(". "))),
                 }
                 // Another channel: look again there (stable and beta can have different latest releases).
                 if update::channel(Ctx::load().get("update_channel")) != channel_was {
@@ -2145,14 +2145,14 @@ impl Host {
                 let link = self.news.lock().unwrap().list.iter().find(|i| i.id == id).and_then(|i| i.link.clone());
                 if let Some(url) = link {
                     if !open_url(&url) {
-                        self.notice("bad", &format!("Could not open {url}"));
+                        self.notice_key("bad", "notice.open", &[("url", &url.to_string())], &format!("Could not open {url}"));
                     }
                 }
             }
             "hub_install" | "hub_remove" => {
                 let Some(name) = field(msg, "name").filter(|n| hub::valid_name(n)) else { return };
                 if self.hub_busy.swap(true, Ordering::SeqCst) {
-                    return self.notice("info", "One resource at a time: wait for the one in progress.");
+                    return self.notice_key("info", "notice.busy", &[], "One resource at a time: wait for the one in progress.");
                 }
                 let me = self.clone();
                 let install = cmd == "hub_install";
@@ -2171,13 +2171,13 @@ impl Host {
             "discord_link" => {
                 static BUSY: AtomicBool = AtomicBool::new(false);
                 if BUSY.swap(true, Ordering::SeqCst) {
-                    return self.notice("info", "Finish linking in the browser first.");
+                    return self.notice_key("info", "notice.link", &[], "Finish linking in the browser first.");
                 }
                 let me = self.clone();
                 std::thread::spawn(move || {
                     match crate::gamelink::link(&hub_base(), open_url) {
-                        Ok(name) if name.is_empty() => me.notice("ok", "Linked to Discord."),
-                        Ok(name) => me.notice("ok", &format!("Linked to Discord as {name}.")),
+                        Ok(name) if name.is_empty() => me.notice_key("ok", "notice.linked", &[], "Linked to Discord."),
+                        Ok(name) => me.notice_key("ok", "notice.discord", &[("name", &name.to_string())], &format!("Linked to Discord as {name}.")),
                         Err(e) => me.notice("bad", &e),
                     }
                     BUSY.store(false, Ordering::SeqCst);
@@ -2188,7 +2188,7 @@ impl Host {
                 let me = self.clone();
                 std::thread::spawn(move || {
                     crate::gamelink::unlink(&hub_base());
-                    me.notice("ok", "This PC is no longer linked to Discord.");
+                    me.notice_key("ok", "notice.unlink", &[], "This PC is no longer linked to Discord.");
                     let _ = me.refresh.send(());
                 });
             }
@@ -2199,7 +2199,7 @@ impl Host {
                 }
                 let Some(url) = hub::page_url(&hub_base(), name.as_deref()) else { return };
                 if !open_url(&url) {
-                    self.notice("bad", &format!("Could not open {url}"));
+                    self.notice_key("bad", "notice.open", &[("url", &url.to_string())], &format!("Could not open {url}"));
                 }
             }
             "link_seen" => {
@@ -2237,7 +2237,7 @@ impl Host {
                 let n = ctx.cfg.clear(MANUAL);
                 match ctx.save() {
                     Err(e) => self.notice("bad", &e),
-                    Ok(()) if n > 0 => self.notice("ok", &format!("Removed {n} server{} you added.", if n == 1 { "" } else { "s" })),
+                    Ok(()) if n > 0 => self.notice_key("ok", "notice.removedmany", &[("n", &n.to_string())], "Servers removed."),
                     Ok(()) => {}
                 }
                 let _ = self.refresh.send(());
@@ -2252,7 +2252,7 @@ impl Host {
                 };
                 match ctx.save() {
                     Err(e) => self.notice("bad", &e),
-                    Ok(()) if n > 0 => self.notice("info", if n == 1 { "Taken out of Recent." } else { "Recent is empty." }),
+                    Ok(()) if n > 0 => self.notice_key("info", if n == 1 { "notice.recent" } else { "notice.empty" }, &[], "Recent updated."),
                     Ok(()) => {}
                 }
                 let _ = self.refresh.send(());
@@ -2528,7 +2528,7 @@ impl Host {
         if update::dev_build(&exe_dir()) {
             self.set_update("dev", &[]);
             if manual {
-                self.notice("info", "This vimp.exe was built from the repo, so it does not update itself. Releases do.");
+                self.notice_key("info", "notice.dev", &[], "This vimp.exe was built from the repo, so it does not update itself. Releases do.");
             }
             return;
         }
@@ -2644,7 +2644,7 @@ impl Host {
                 return self.notice("bad", &e);
             }
         }
-        self.notice("ok", &format!("VI:MP {} is no longer pinned: updates are back on.", update::current()));
+        self.notice_key("ok", "notice.resume", &[("version", &update::current())], &format!("VI:MP {} is no longer pinned: updates are back on.", update::current()));
         self.send_versions(false);
         let _ = self.refresh.send(());
         self.check_update(false);
@@ -2704,7 +2704,7 @@ impl Host {
             return;
         }
         if update::dev_build(&exe_dir()) {
-            return self.notice("info", "This vimp.exe was built from the repo, so it does not switch versions. Releases do.");
+            return self.notice_key("info", "notice.devswitch", &[], "This vimp.exe was built from the repo, so it does not switch versions. Releases do.");
         }
         let want = match update::want(to) {
             Ok(w) => w,
@@ -2712,7 +2712,7 @@ impl Host {
         };
         let list = match self.release_list(false) {
             Ok(l) => l,
-            Err(e) => return self.notice("bad", &format!("Cannot ask GitHub for its versions: {e}")),
+            Err(e) => return self.notice_key("bad", "notice.versions", &[("e", &e.to_string())], &format!("Cannot ask GitHub for its versions: {e}")),
         };
         let rel = match update::pick(&list, &want) {
             Ok(r) => r.clone(),
@@ -2728,14 +2728,14 @@ impl Host {
         };
         if update::compare(&rel.tag, &update::current()) == std::cmp::Ordering::Equal {
             save();
-            self.notice("ok", &format!("You have VI:MP {} already.", update::current()));
+            self.notice_key("ok", "notice.same", &[("version", &update::current())], &format!("You have VI:MP {} already.", update::current()));
             *self.release.lock().unwrap() = None;
             self.send_versions(false);
             let _ = self.refresh.send(());
             // The footer and Settings follow the new channel or pin.
             return self.check_update(false);
         }
-        self.notice("info", &format!("Switching to VI:MP {}...", rel.tag.trim_start_matches('v')));
+        self.notice_key("info", "notice.switch", &[("version", &rel.tag.trim_start_matches('v'))], &format!("Switching to VI:MP {}...", rel.tag.trim_start_matches('v')));
         *self.release.lock().unwrap() = Some(rel.clone());
         self.install(rel, save);
     }
@@ -2745,6 +2745,7 @@ impl Host {
         if self.updating.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.set_update("downloading", &[]);
         self.release_client_hold();
         let dir = exe_dir();
         let last = Mutex::new(Instant::now());
@@ -2752,7 +2753,9 @@ impl Host {
             &rel,
             &dir,
             |step| {
-                if step.starts_with("Installing") {
+                if step.starts_with("Checked") {
+                    self.set_update("installing", &[("extracting", "true".into())]);
+                } else if step.starts_with("Installing") {
                     self.set_update("installing", &[]);
                 }
             },
@@ -2761,7 +2764,7 @@ impl Host {
                 if l.elapsed() >= Duration::from_millis(200) || done == total {
                     *l = Instant::now();
                     let p = if total > 0 { done as f64 / total as f64 } else { 0.0 };
-                    self.set_update("downloading", &[("progress", format!("{p:.3}"))]);
+                    self.set_update("downloading", &[("progress", format!("{p:.7}")), ("bytes", done.to_string()), ("size", total.to_string())]);
                 }
             },
         );
@@ -2777,12 +2780,12 @@ impl Host {
                 self.acquire_client_hold();
                 if update::newer(&rel.tag, &update::current()) {
                     self.set_update("available", &[("error", jstr(&e))]);
-                    self.notice("bad", &format!("The update failed: {e}"));
+                    self.notice_key("bad", "notice.failed", &[("e", &e.to_string())], &format!("The update failed: {e}"));
                 } else {
                     // Going back failed: this version stays, as it was.
                     *self.release.lock().unwrap() = None;
                     self.set_update("current", &[]);
-                    self.notice("bad", &format!("Could not switch to {}: {e}", rel.tag));
+                    self.notice_key("bad", "notice.switchfail", &[("version", &rel.tag), ("e", &e)], &format!("Could not switch to {}: {e}", rel.tag));
                 }
             }
         }
@@ -2797,18 +2800,16 @@ impl Host {
             return;
         }
         let Some(wanted) = crate::chromium::missing(&dir).filter(|_| !self.updating.load(Ordering::SeqCst)) else { return };
-        self.notice(
-            "info",
-            &format!(
-                "Downloading Chromium for servers' pages ({:.0} MB, only this once). You can play meanwhile.",
-                wanted.size as f64 / 1e6
-            ),
-        );
+        self.notice_key("info", "notice.cef", &[("size", &format!("{:.0}", wanted.size as f64 / 1e6))], "Downloading Chromium.");
         match crate::chromium::install(&dir, &wanted, |_, _| !self.updating.load(Ordering::SeqCst)) {
-            Ok(()) => self.notice("ok", "Chromium is ready: servers' pages use it from the next time you play."),
+            Ok(()) => self.notice_key("ok", "notice.cefready", &[], "Chromium is ready: servers' pages use it from the next time you play."),
             Err(_) if self.updating.load(Ordering::SeqCst) => {}
             Err(e) => {
-                self.notice("bad", &format!("Chromium was not installed, so servers' pages keep using WebView2. VI:MP tries again when it opens. {e}"))
+                diag::log(&format!("Chromium: {e}"));
+                let key = if e.contains("No space left") || e.contains("os error 112") || e.contains("磁盘空间不足") {
+                    "notice.space"
+                } else { "notice.ceferror" };
+                self.notice_key("bad", key, &[], "Chromium installation failed.");
             }
         }
     }
@@ -2855,7 +2856,7 @@ impl Host {
     fn check_client(&self) {
         let lines = crate::mods_cleanup();
         if !lines.is_empty() {
-            self.notice("info", &format!("Took out what an earlier game left in the mods: {}.", lines.join("; ")));
+            self.notice_key("info", "notice.recovery", &[("files", &lines.join("; "))], &format!("Took out what an earlier game left in the mods: {}.", lines.join("; ")));
         }
     }
 
@@ -2876,7 +2877,7 @@ impl Host {
             diag::log(&format!("Connect: {label} ({addr}) as {name}"));
             me.join_progress("Preparing client", "Checking client files beside vimp.exe…", 0.06, &log);
             me.prefetch(&addr, password.as_deref(), &mut log);
-            me.notice("info", &format!("Starting the game on {addr} as {name}..."));
+            me.notice_key("info", "notice.launch", &[("addr", &addr), ("name", &name)], &format!("Starting the game on {addr} as {name}..."));
             log.push("Starting vimp play…".into());
             me.join_progress("Installing mods", &format!("Joining {label}"), 0.86, &log);
             // Inherited by the game via "vimp play". Each launch has its own local section.
@@ -2904,7 +2905,7 @@ impl Host {
                     me.join_progress("Starting game", "The in-game load screen takes over from here.", 0.96, &log);
                     me.stage.store(STAGE_STARTING, Ordering::SeqCst);
                     me.set_session(STAGE_STARTING, &addr, label);
-                    me.notice("ok", "The game is starting: it takes a minute or two to reach the street.");
+                    me.notice_key("ok", "notice.game", &[], "The game is starting: it takes a minute or two to reach the street.");
                     me.eval("window.vimp.join&&window.vimp.join({active:false})".into());
                     let _ = me.refresh.send(());
                     me.watch_game(my_gen, &addr, label);
@@ -2919,7 +2920,7 @@ impl Host {
                         None => me.notice("bad", if err.is_empty() { "vimp play failed" } else { err }),
                     }
                 }
-                Err(e) => me.notice("bad", &format!("cannot run vimp play: {e}")),
+                Err(e) => me.notice_key("bad", "notice.playfail", &[("e", &e.to_string())], &format!("cannot run vimp play: {e}")),
             }
             me.stage.store(STAGE_NONE, Ordering::SeqCst);
             me.set_session(STAGE_NONE, "", "");
@@ -3102,7 +3103,7 @@ impl Host {
     /// Settings > Save diagnostics: VI:MP's logs and a summary of this setup in one .zip beside config.ini
     /// (diag.rs), shown in Explorer, to send to whoever helps.
     fn save_diagnostics(&self) {
-        self.notice("info", "Saving diagnostics...");
+        self.notice_key("info", "notice.diagnostics", &[], "Saving diagnostics...");
         let ctx = Ctx::load();
         let dir = diag::dir();
         let mut parts = vec![
@@ -3174,17 +3175,17 @@ impl Host {
         summary.push_str(&format!("Running now\n{}\n", running_programs(&names)));
         let out = dir.join("diagnostics").join(format!("vimp-diagnostics-{}", diag::stamp(now_ms()).replace([' ', ':'], "-")));
         if let Err(e) = diag::gather(&out, &summary, &parts) {
-            self.notice("bad", &format!("Could not save diagnostics: {e}"));
+            self.notice_key("bad", "notice.diagfail", &[("e", &e.to_string())], &format!("Could not save diagnostics: {e}"));
             return;
         }
         match diag::zip(&out) {
             Ok(zip) => {
                 show_in_explorer(&zip, true);
-                self.notice("ok", &format!("Diagnostics saved: {}. Send that file to whoever helps you.", zip.display()));
+                self.notice_key("ok", "notice.diagzip", &[("path", &zip.display().to_string())], &format!("Diagnostics saved: {}. Send that file to whoever helps you.", zip.display()));
             }
             Err(e) => {
                 show_in_explorer(&out, false);
-                self.notice("info", &format!("Diagnostics saved in {} (no .zip: {e}). Send that folder.", out.display()));
+                self.notice_key("info", "notice.diagfolder", &[("path", &out.display().to_string()), ("e", &e.to_string())], &format!("Diagnostics saved in {} (no .zip: {e}). Send that folder.", out.display()));
             }
         }
     }
@@ -3720,7 +3721,7 @@ impl Host {
                     host.check_client();
                 }
                 if let Some(from) = updated_from.take() {
-                    host.notice("ok", &format!("Updated: VI:MP {from} to {}.", update::current()));
+                    host.notice_key("ok", "notice.updated", &[("from", &from), ("to", &update::current())], "Update complete.");
                 }
                 let h = host.clone();
                 std::thread::spawn(move || {

@@ -578,11 +578,11 @@ pub fn releases() -> Result<Vec<Release>, String> {
 
 // ---- download -----------------------------------------------------------------------------------
 
-fn work_dir(tag:&str)->PathBuf {
+fn work_dir(to:&Path,tag:&str)->PathBuf {
     use std::sync::atomic::{AtomicU64,Ordering};
     static NEXT:AtomicU64=AtomicU64::new(0);
     let tag:String=tag.chars().filter(|c|c.is_ascii_alphanumeric()||".-_".contains(*c)).collect();
-    std::env::temp_dir().join(format!("vimp-cn-update-{tag}-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)))
+    to.join(format!("vimp-cn-update-{tag}-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)))
 }
 
 /// Official checksum on the exact CN release.
@@ -608,18 +608,18 @@ fn fetch_small(url:&str,name:&str)->Result<Vec<u8>,String>{
 
 /// Downloads the release's zip; `progress(done, total)` while it comes. Refuses an address that `origin`
 /// does, then checks size and SHA-256 (`expected_sha256`): a file that does not match is deleted.
-pub fn download(rel: &Release, mut progress: impl FnMut(u64, u64)) -> Result<PathBuf, String> {
+pub fn download(rel: &Release, to: &Path, mut progress: impl FnMut(u64, u64)) -> Result<PathBuf, String> {
     origin(rel)?;
     let sums = fetch_sums(rel)?;
     let want = expected_sha256(rel.sha256.as_deref(), sums.as_deref(), &rel.asset)?;
-    let dir = work_dir(&rel.tag);
+    let dir = work_dir(to,&rel.tag);
     std::fs::create_dir(&dir).map_err(|e| format!("cannot make {}: {e}",dir.display()))?;
     struct OwnedDownload(Option<PathBuf>);
     impl Drop for OwnedDownload {fn drop(&mut self){if let Some(p)=self.0.take(){let _=std::fs::remove_dir_all(p);}}}
     let mut cleanup=OwnedDownload(Some(dir.clone()));
     let zip = dir.join("release.zip");
     let mut child = curl(&rel.url)
-        .args(["--max-time","900","--max-filesize",&rel.size.to_string(),"--write-out","%{url_effective}","-o"])
+        .args(["--connect-timeout","10","--speed-limit","1024","--speed-time","45","--max-time","900","--max-filesize",&rel.size.to_string(),"--write-out","%{url_effective}","-o"])
         .arg(&zip)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1054,7 +1054,7 @@ pub fn clean_downloads() { /* per-operation owned directory cleanup only */ }
 /// (done, total) bytes while downloading.
 pub fn update(rel: &Release, to: &Path, mut step: impl FnMut(&str), progress: impl FnMut(u64, u64)) -> Result<Installed, String> {
     step(&format!("Downloading {} ({:.1} MB)...", rel.asset, rel.size as f64 / 1e6));
-    let zip = download(rel, progress)?;
+    let zip = download(rel, to, progress)?;
     step("Checked (SHA-256). Unzipping...");
     let done=(||{let root=extract(&zip)?;validate_payload(&root)?;step("Installing...");install(&root,to)})();
     if let Some(dir)=zip.parent(){let _=std::fs::remove_dir_all(dir);}

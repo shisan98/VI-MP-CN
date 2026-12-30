@@ -2502,7 +2502,7 @@ impl Host {
         let health = crate::update_health::load(&ctx.cfg_path, channel);
         let mut f = vec![
             format!("\"status\":{}", jstr(status)),
-            format!("\"current\":{}", jstr(&update::current())),
+            format!("\"current\":{}", jstr(&update::revision())),
             format!("\"mode\":{}", jstr(update::mode(ctx.get("auto_update")))),
             format!("\"channel\":{}", jstr(channel)),
             format!("\"pin\":{}", pin.as_deref().map(jstr).unwrap_or_else(|| "null".into())),
@@ -2542,7 +2542,7 @@ impl Host {
             return self.set_update("off", &[]);
         }
         self.set_update("checking", &[]);
-        let cur = update::current();
+        let cur = update::revision();
         let channel=update::channel(ctx.get("update_channel"));
         let result=update::latest(channel);
         // A channel or user preference can change while the HTTPS check is in flight.
@@ -2644,7 +2644,7 @@ impl Host {
                 return self.notice("bad", &e);
             }
         }
-        self.notice_key("ok", "notice.resume", &[("version", &update::current())], &format!("VI:MP {} is no longer pinned: updates are back on.", update::current()));
+        self.notice_key("ok", "notice.resume", &[("version", &update::revision())], &format!("VI:MP {} is no longer pinned: updates are back on.", update::revision()));
         self.send_versions(false);
         let _ = self.refresh.send(());
         self.check_update(false);
@@ -2670,7 +2670,7 @@ impl Host {
         let pin = crate::pinned(&ctx);
         let head = format!(
             "\"current\":{},\"channel\":{},\"pin\":{},\"dev\":{}",
-            jstr(&update::current()),
+            jstr(&update::revision()),
             jstr(update::channel(ctx.get("update_channel"))),
             pin.as_deref().map(jstr).unwrap_or_else(|| "null".into()),
             update::dev_build(&exe_dir()),
@@ -2726,9 +2726,9 @@ impl Host {
                 eprintln!("version pick: {e}");
             }
         };
-        if update::compare(&rel.tag, &update::current()) == std::cmp::Ordering::Equal {
+        if update::compare(&rel.tag, &update::revision()) == std::cmp::Ordering::Equal {
             save();
-            self.notice_key("ok", "notice.same", &[("version", &update::current())], &format!("You have VI:MP {} already.", update::current()));
+            self.notice_key("ok", "notice.same", &[("version", &update::revision())], &format!("You have VI:MP {} already.", update::revision()));
             *self.release.lock().unwrap() = None;
             self.send_versions(false);
             let _ = self.refresh.send(());
@@ -2778,7 +2778,7 @@ impl Host {
             Err(e) => {
                 self.updating.store(false, Ordering::SeqCst);
                 self.acquire_client_hold();
-                if update::newer(&rel.tag, &update::current()) {
+                if update::newer(&rel.tag, &update::revision()) {
                     self.set_update("available", &[("error", jstr(&e))]);
                     self.notice_key("bad", "notice.failed", &[("e", &e.to_string())], &format!("The update failed: {e}"));
                 } else {
@@ -3116,7 +3116,7 @@ impl Host {
         let mut summary = format!(
             "VI:MP diagnostics, {} UTC\nVI:MP {} ({})\nWindows: {}\nconfig.ini: {}\n",
             diag::stamp(now_ms()),
-            update::current(),
+            update::revision(),
             std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
             windows_version(),
             ctx.cfg_path.display()
@@ -3387,7 +3387,7 @@ extern "system" {
 /// opens it instead (without VIMP_WAIT_PID: the new one then finds this one still closing, which is fine).
 fn relaunch(exe: &Path) -> Result<(), String> {
     let direct = Command::new(exe)
-        .env("VIMP_UPDATED_FROM", update::current())
+        .env("VIMP_UPDATED_FROM", update::revision())
         .env("VIMP_WAIT_PID", std::process::id().to_string())
         .env_remove("VIMP_FAKE_VERSION")
         .current_dir(exe.parent().unwrap_or(Path::new(".")))
@@ -3721,7 +3721,7 @@ impl Host {
                     host.check_client();
                 }
                 if let Some(from) = updated_from.take() {
-                    host.notice_key("ok", "notice.updated", &[("from", &from), ("to", &update::current())], "Update complete.");
+                    host.notice_key("ok", "notice.updated", &[("from", &from), ("to", &update::revision())], "Update complete.");
                 }
                 let h = host.clone();
                 std::thread::spawn(move || {
@@ -3778,7 +3778,7 @@ pub fn run(from_explorer: bool, link: Option<String>) -> Result<(), String> {
     diag::rotate(&diag::launcher_log());
     diag::log(&format!(
         "VI:MP {} opened: {}",
-        update::current(),
+        update::revision(),
         std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()
     ));
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
@@ -3804,7 +3804,7 @@ pub fn run(from_explorer: bool, link: Option<String>) -> Result<(), String> {
             if let Ok(exe) = std::env::current_exe() {
                 crate::link::register(&exe);
             }
-            crate::link::note_version(&exe_dir(), &update::current());
+            crate::link::note_version(&exe_dir(), &update::revision());
         });
     }
     // Links opened while this window is up: another vimp.exe leaves the server here (link::hand_over).

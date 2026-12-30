@@ -19,6 +19,11 @@ pub fn current() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// Chinese launcher revision only. Game compatibility and Chromium use the upstream version.
+pub fn revision() -> String {
+    format!("{}.cn.1", current())
+}
+
 /// What `update_channel` says: "stable" or "beta".
 pub fn channel(value: Option<String>) -> &'static str {
     match value.unwrap_or_default().trim().to_ascii_lowercase().as_str() {
@@ -1067,6 +1072,8 @@ mod tests {
 
     #[test]
     fn versions() {
+        assert!(newer("v0.4.0-beta.3.cn.1", "0.4.0-beta.3"));
+        assert!(newer("v0.4.0-beta.4", "0.4.0-beta.3.cn.1"));
         assert!(newer("v0.2.2", "0.2.1"));
         assert!(newer("v0.10.0", "0.9.9"));
         assert!(newer("1.0", "0.99.99"));

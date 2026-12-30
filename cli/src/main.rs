@@ -2071,7 +2071,7 @@ fn unpin(ctx: &mut Ctx) -> bool {
 /// `drop_stale_pin`'s to take away, when VI:MP starts. A window that has just installed the version picked
 /// still runs as the version it was, so a pin it reads then is the new one's, not a stale one.
 fn pinned(ctx: &Ctx) -> Option<String> {
-    pinned_at(ctx, &update::current())
+    pinned_at(ctx, &update::revision())
 }
 
 fn pinned_at(ctx: &Ctx, cur: &str) -> Option<String> {
@@ -2084,7 +2084,7 @@ fn pinned_at(ctx: &Ctx, cur: &str) -> Option<String> {
 /// and auto_update gets its mode back. Saved. Never call it after installing another version in the same
 /// process: the pin just written is that version's.
 fn drop_stale_pin(ctx: &mut Ctx) {
-    if drop_stale_pin_at(ctx, &update::current()) {
+    if drop_stale_pin_at(ctx, &update::revision()) {
         let _ = ctx.save();
     }
 }
@@ -2099,7 +2099,7 @@ fn drop_stale_pin_at(ctx: &mut Ctx, cur: &str) -> bool {
 /// `vimp update --to` and `--list`. `for_server`: `to` is a server's version, picked by its channel when it is the
 /// newest there (update::pick_for).
 fn cmd_pick(ctx: &mut Ctx, to: Option<String>, check: bool, force: bool, for_server: bool) -> ExitCode {
-    let cur = update::current();
+    let cur = update::revision();
     println!("VI:MP {cur}: asking for its releases...");
     let list = match update::releases() {
         Ok(l) => l,
@@ -2231,7 +2231,7 @@ fn cmd_update(ctx: &mut Ctx, a: &mut Args) -> ExitCode {
     };
     a.done();
     let dir = exe_dir();
-    let cur = update::current();
+    let cur = update::revision();
     if update::dev_build(&dir) && !force {
         return fail(format!(
             "this vimp.exe was built from the repo ({}), so it does not update itself (--force installs the release over it)",

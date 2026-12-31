@@ -8,26 +8,26 @@
 
 VI:MP 是 GTA VI 的社区多人模式，支持专用服务器、文字和语音聊天，以及采用 FiveM 模式的 Lua 资源。VI-MP-CN 跟随上游稳定版，提供简体中文启动器和游戏内界面，保留原版 VI:MP 标识。
 
-当前汉化版基于 [VI:MP v0.3.8](docs/releases/v0.3.8.md)。启动器的 622 个语言键已翻译。服务器自定义内容、第三方资源和部分运行时消息可能仍显示原文。
+本页的构建说明对应历史源码 v0.3.8。新版客户端请前往 [Releases](https://github.com/shisan98/VI-MP-CN/releases) 下载，版本和使用说明以各发行页为准。
 
 > **先备份存档。** 项目仍处于实验阶段。请自备游戏和运行环境。下载包不含游戏文件、存档或开服程序。
 
 ## 下载与连接
 
 1. 准备 64 位 Windows 10 或 11、Microsoft Edge WebView2 运行时，以及 GTA VI Xbox Series 版 1.0.2.1。支持 larp 及其分支（如 Vodka）、VIctory 及其分支和 Darner。不同运行环境的兼容程度见[运行环境说明](docs/RUNTIMES.md)。
-2. 在 [Releases](https://github.com/shisan98/VI-MP-CN/releases) 的 **Assets** 中下载 `VI-MP-CN-v0.3.8-windows-x64.zip`。GitHub 自动生成的 **Source code** 是源码，不能直接运行。
+2. 在 [Releases](https://github.com/shisan98/VI-MP-CN/releases) 的 **Assets** 中下载对应版本的 Windows x64 客户端 ZIP。GitHub 自动生成的 **Source code** 仅包含标签所指向的仓库快照，不能直接运行。
 3. 将 ZIP 完整解压到独立目录。保留 `loader` 子目录和 `client.sha256`，双击 `vimp.exe`。首次设置时选择运行程序和玩家名，必要时指定 `game_scarlett_master.exe`。
 4. 请保留随包提供的 config.ini，默认使用简体中文。若界面为英文，打开 **Settings → Language**，选择 **简体中文** 并保存。
 5. 在服务器列表选择服务器，或输入 `地址:端口` 直接连接。默认端口为 `7788`。公共列表置顶自由城，主列表超时时仍会尝试查询该服务器。
 
 **记住密码**　连接需要密码的服务器时可勾选「记住密码」。密码按服务器地址和端口保存在本机当前用户的 Windows 凭据管理器中。下次留空即可连接，取消勾选可删除记录。请勿在共享电脑上勾选。
 
-**保留汉化**　发行包默认关闭自动更新。安装上游更新可能覆盖汉化，请从本仓库 Releases 获取新版。
+**保留汉化**　请使用本仓库的汉化发行包更新。安装上游原版可能覆盖汉化。
 
 **核对下载**　在下载目录运行以下命令，将输出与对应 Release 公布的 SHA-256 逐位比较。
 
 ```powershell
-Get-FileHash .\VI-MP-CN-v0.3.8-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\VI-MP-CN-v*-windows-x64.zip -Algorithm SHA256
 ```
 
 ### 游戏内快捷键
@@ -108,3 +108,11 @@ powershell -ExecutionPolicy Bypass -File tools\fetch-opus.ps1
 本项目遵循 [GPL-3.0-or-later](LICENSE)。第三方代码、字体和许可见 [THIRD_PARTY.md](THIRD_PARTY.md)。感谢上游 VI:MP 项目及所有贡献者。
 
 本项目由社区独立维护，与 Rockstar Games 和 Take-Two Interactive 无隶属或授权关系。Grand Theft Auto 和 Rockstar Games 商标归各自权利人所有。
+
+## 源码与发行说明
+
+本仓库保留历史源码，后续不再向 GitHub 推送新版客户端源码，仅通过 [Releases](https://github.com/shisan98/VI-MP-CN/releases) 发布获准分发的客户端发行包。
+
+- `main` 分支的客户端源码停留在 v0.3.8。
+- 最后公开的汉化源码标签为 [cn-0.4.0-beta.3.cn.1](https://github.com/shisan98/VI-MP-CN/tree/cn-0.4.0-beta.3.cn.1)，基于 VI:MP v0.4.0-beta.3。
+- 历史版本的许可保持不变。
